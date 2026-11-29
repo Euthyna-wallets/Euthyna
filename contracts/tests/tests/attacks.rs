@@ -12,16 +12,15 @@
 mod vault_common;
 
 use anyhow::Result;
-use ed25519_dalek::SigningKey;
 use near_workspaces::Account;
 use near_workspaces::result::ExecutionFinalResult;
 use near_workspaces::types::Gas;
 use serde_json::{Value, json};
 use serial_test::serial;
 use vault_common::{
-    ALLOWANCE_KEY, CHAIN_ID, Fixture, ROLE, TOKEN, apply_rule_change, approval, approval_signed_by,
-    assert_failure_contains, authorize, erc20_transfer, execute_near, get_operation, near_request,
-    near_setup, prepare, request, setup, status_report, status_report_signed_by,
+    ALLOWANCE_KEY, CHAIN_ID, Fixture, ROLE, TOKEN, apply_rule_change, assert_failure_contains,
+    authorize, erc20_transfer, execute_near, get_operation, near_request, near_setup, prepare,
+    request, setup,
 };
 
 const ATTACKER: [u8; 20] = [0xba; 20];
@@ -34,19 +33,6 @@ const REVENUE_BUDGET: u128 = 10_000_000_000_000_000; // 0.01 ETH
 fn blocked(attack: &str, lock: &str, outcome: &ExecutionFinalResult, code: &str) {
     assert_failure_contains(outcome, code);
     println!("BLOCKED | {attack} | {lock} | {code}");
-}
-
-fn attacker_key() -> SigningKey {
-    SigningKey::from_bytes(&[0x66; 32])
-}
-
-async fn visa_expiry(fixture: &Fixture) -> Result<u64> {
-    Ok(fixture
-        .worker
-        .view_block()
-        .await?
-        .timestamp()
-        .saturating_add(30_000_000_000))
 }
 
 async fn try_prepare(
@@ -62,29 +48,18 @@ async fn try_prepare(
         .await?)
 }
 
-/// Prepare, Guard visa, MPC signature, then the worker's confirmation.
+/// Prepare, authorize, MPC signature, then settlement on NEAR MPC's attestation.
 async fn pay_and_confirm(
     fixture: &Fixture,
     reference: &str,
     amount: u128,
     nonce: u64,
 ) -> Result<Value> {
+    let _ = nonce;
     let operation = prepare(fixture, reference, amount).await?;
-    let visa = approval(
-        fixture,
-        &operation,
-        nonce,
-        visa_expiry(fixture).await?,
-        None,
-    );
-    authorize(fixture, &operation, visa).await?.into_result()?;
+    authorize(fixture, &operation).await?.into_result()?;
     let signed = get_operation(fixture, &operation).await?;
-    fixture
-        .outsider
-        .call(fixture.vault.id(), "report_status")
-        .args_json(status_report(fixture, &signed, nonce, true))
-        .gas(Gas::from_tgas(100))
-        .transact()
+    vault_common::prove(fixture, &signed, false)
         .await?
         .into_result()?;
     Ok(operation)
@@ -187,81 +162,6 @@ async fn injected_agent_cannot_send_funds_outside_its_role() -> Result<()> {
 
 #[tokio::test]
 #[serial]
-async fn agent_cannot_skip_forge_or_replay_the_guard() -> Result<()> {
-    let fixture = setup().await?;
-    let expiry = visa_expiry(&fixture).await?;
-    let operation = prepare(&fixture, "VISA-A", 100).await?;
-
-    let forged = approval_signed_by(&fixture, &attacker_key(), &operation, 1, expiry, None);
-    blocked(
-        "agent signs its own visa to skip the Guard",
-        "vault: Guard signature",
-        &authorize(&fixture, &operation, forged).await?,
-        "ERR_VISA_SIGNATURE",
-    );
-
-    let with_status_key =
-        approval_signed_by(&fixture, &fixture.status_guard, &operation, 2, expiry, None);
-    blocked(
-        "visa forged with the worker's status key",
-        "vault: one key per purpose",
-        &authorize(&fixture, &operation, with_status_key).await?,
-        "ERR_VISA_SIGNATURE",
-    );
-
-    let other_digest = approval(&fixture, &operation, 3, expiry, Some([9u8; 32]));
-    blocked(
-        "visa issued for another transaction",
-        "vault: visa bound to the transaction digest",
-        &authorize(&fixture, &operation, other_digest).await?,
-        "ERR_VISA_DIGEST",
-    );
-
-    let valid = approval(&fixture, &operation, 4, expiry, None);
-    authorize(&fixture, &operation, valid.clone())
-        .await?
-        .into_result()?;
-    blocked(
-        "same visa sent twice",
-        "vault: operation state",
-        &authorize(&fixture, &operation, valid.clone()).await?,
-        "ERR_NOT_PREPARED",
-    );
-
-    // Release the wallet, then try the old visa on a new operation.
-    let signed = get_operation(&fixture, &operation).await?;
-    blocked(
-        "agent fakes the confirmation to free the wallet",
-        "vault: worker status signature",
-        &fixture
-            .agent
-            .call(fixture.vault.id(), "report_status")
-            .args_json(status_report_signed_by(&attacker_key(), &signed, 1, true))
-            .gas(Gas::from_tgas(100))
-            .transact()
-            .await?,
-        "ERR_REPORT_SIGNATURE",
-    );
-    fixture
-        .outsider
-        .call(fixture.vault.id(), "report_status")
-        .args_json(status_report(&fixture, &signed, 1, true))
-        .gas(Gas::from_tgas(100))
-        .transact()
-        .await?
-        .into_result()?;
-    let next = prepare(&fixture, "VISA-B", 100).await?;
-    blocked(
-        "visa of a paid operation replayed on a new one",
-        "vault: visa bound to the operation",
-        &authorize(&fixture, &next, valid).await?,
-        "ERR_VISA_OP_ID",
-    );
-    Ok(())
-}
-
-#[tokio::test]
-#[serial]
 async fn same_invoice_cannot_be_paid_twice_or_split() -> Result<()> {
     let fixture = setup().await?;
     pay_and_confirm(&fixture, "INV-2026-001", 250, 1).await?;
@@ -286,27 +186,25 @@ async fn same_invoice_cannot_be_paid_twice_or_split() -> Result<()> {
 
 #[tokio::test]
 #[serial]
-async fn stolen_guard_key_stays_inside_the_role() -> Result<()> {
+async fn a_stolen_agent_key_stays_inside_the_role() -> Result<()> {
     let fixture = setup().await?;
-    let expiry = visa_expiry(&fixture).await?;
 
-    // With the Guard key, the attacker can sign visas. The vault still decides.
-    let mut to_attacker = request("GUARD-KEY-1", 100);
+    // With the agent's key, the attacker calls the vault directly. The role decides.
+    let mut to_attacker = request("AGENT-KEY-1", 100);
     to_attacker["calldata"] = json!(erc20_transfer(ATTACKER, 100));
     blocked(
-        "stolen Guard key: pay the attacker",
-        "vault: role conditions run before any visa",
+        "stolen agent key: pay the attacker",
+        "vault: role conditions run at prepare",
         &try_prepare(&fixture, &fixture.agent, to_attacker).await?,
         "parameterNotAllowed",
     );
 
     // Above the co-sign threshold, a human member must co-sign first.
-    let large = prepare(&fixture, "GUARD-KEY-2", 400).await?;
-    let visa = approval(&fixture, &large, 1, expiry, None);
+    let large = prepare(&fixture, "AGENT-KEY-2", 400).await?;
     blocked(
-        "stolen Guard key: large payment without a human",
+        "stolen agent key: large payment without a human",
         "vault: human co-signature",
-        &authorize(&fixture, &large, visa).await?,
+        &authorize(&fixture, &large).await?,
         "ERR_COSIGN_REQUIRED",
     );
     blocked(

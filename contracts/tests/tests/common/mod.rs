@@ -78,8 +78,6 @@ pub async fn setup_with_threshold(threshold: Value) -> Result<Fixture> {
             "client_id": "acme",
             "owner_id": dao.id(),
             "mpc_contract_id": mpc.id(),
-            "visa_public_key": STANDARD.encode([0u8; 32]),
-            "status_public_key": STANDARD.encode([1u8; 32]),
             "policy_version": 1,
             "registry_version": 1,
             "operation_ttl_ns": 120_000_000_000u64,

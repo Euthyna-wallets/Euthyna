@@ -64,8 +64,6 @@ async fn nomos_creates_keyless_vaults_and_only_the_dao_upgrades_them() -> Result
         "client_id": "acme",
         "owner_id": dao.id(),
         "mpc_contract_id": mpc.id(),
-        "visa_public_key": STANDARD.encode([7u8; 32]),
-        "status_public_key": STANDARD.encode([8u8; 32]),
         "policy_version": 1,
         "registry_version": 1,
         "operation_ttl_ns": 120_000_000_000u64,

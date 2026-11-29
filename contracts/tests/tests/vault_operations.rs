@@ -1,37 +1,23 @@
 mod vault_common;
 
 use anyhow::Result;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use near_workspaces::types::Gas;
 use serde_json::{Value, json};
 use serial_test::serial;
 use vault_common::{
     ALLOWANCE_BALANCE, ALLOWANCE_KEY, CHAIN_ID, MAX_PER_OPERATION, RECIPIENT, ROLE, TOKEN,
-    apply_rule_change, approval, assert_failure_contains, authorize, erc20_transfer, get_operation,
-    op_id, prepare, request, role_config, setup, status_report,
+    apply_rule_change, assert_failure_contains, authorize, erc20_transfer, get_operation, op_id,
+    prepare, request, role_config, setup,
 };
-
-async fn visa_expiry(fixture: &vault_common::Fixture) -> Result<u64> {
-    Ok(fixture
-        .worker
-        .view_block()
-        .await?
-        .timestamp()
-        .saturating_add(30_000_000_000))
-}
 
 async fn confirm(
     fixture: &vault_common::Fixture,
     operation: &Value,
     report_nonce: u64,
 ) -> Result<Value> {
+    let _ = report_nonce;
     let signed = get_operation(fixture, operation).await?;
-    fixture
-        .outsider
-        .call(fixture.vault.id(), "report_status")
-        .args_json(status_report(fixture, &signed, report_nonce, true))
-        .gas(Gas::from_tgas(100))
-        .transact()
+    vault_common::prove(fixture, &signed, false)
         .await?
         .into_result()?;
     get_operation(fixture, operation).await
@@ -238,11 +224,7 @@ async fn tracks_allowance_reservation_spend_and_refill() -> Result<()> {
         .expect("allowance");
     assert_eq!(reserved["balance"], ALLOWANCE_BALANCE.to_string());
     assert_eq!(reserved["reserved"], "100");
-
-    let approval = approval(&fixture, &operation, 1, visa_expiry(&fixture).await?, None);
-    authorize(&fixture, &operation, approval)
-        .await?
-        .into_result()?;
+    authorize(&fixture, &operation).await?.into_result()?;
     let confirmed = confirm(&fixture, &operation, 1).await?;
     assert_eq!(confirmed["state"], "Confirmed");
     let spent: Value = fixture
@@ -343,8 +325,7 @@ async fn queues_rule_changes_and_vetoes_only_the_selected_entry() -> Result<()> 
 async fn requires_cosignature_and_delays_high_value_operations_before_mpc() -> Result<()> {
     let fixture = setup().await?;
     let operation = prepare(&fixture, "HIGH-1", MAX_PER_OPERATION + 100).await?;
-    let approval = approval(&fixture, &operation, 1, visa_expiry(&fixture).await?, None);
-    let without_cosign = authorize(&fixture, &operation, approval.clone()).await?;
+    let without_cosign = authorize(&fixture, &operation).await?;
     assert_failure_contains(&without_cosign, "ERR_COSIGN_REQUIRED");
     fixture
         .cosigner
@@ -353,9 +334,7 @@ async fn requires_cosignature_and_delays_high_value_operations_before_mpc() -> R
         .transact()
         .await?
         .into_result()?;
-    authorize(&fixture, &operation, approval)
-        .await?
-        .into_result()?;
+    authorize(&fixture, &operation).await?.into_result()?;
     let queued = get_operation(&fixture, &operation).await?;
     assert_eq!(queued["state"], "Queued");
     assert!(queued["signed_transaction"].is_null());
@@ -493,10 +472,7 @@ async fn council_veto_releases_one_delayed_operation_and_wallet_queue() -> Resul
         .transact()
         .await?
         .into_result()?;
-    let approval = approval(&fixture, &operation, 1, visa_expiry(&fixture).await?, None);
-    authorize(&fixture, &operation, approval)
-        .await?
-        .into_result()?;
+    authorize(&fixture, &operation).await?.into_result()?;
     fixture
         .council
         .call(fixture.vault.id(), "veto_operation")
@@ -525,8 +501,7 @@ async fn enforces_velocity_and_one_unsigned_operation_per_wallet() -> Result<()>
         .transact()
         .await?;
     assert_failure_contains(&blocked, "ERR_WALLET_QUEUE_BUSY");
-    let approval = approval(&fixture, &first, 1, visa_expiry(&fixture).await?, None);
-    authorize(&fixture, &first, approval).await?.into_result()?;
+    authorize(&fixture, &first).await?.into_result()?;
     confirm(&fixture, &first, 1).await?;
 
     let velocity = fixture
@@ -665,36 +640,18 @@ async fn unmeasured_operations_hit_delay_and_cosign_thresholds() -> Result<()> {
         .json()?;
     assert_eq!(operation["measured_value"], Value::Null);
     assert!(!operation["execute_after_ns"].is_null(), "delay applies");
-    let expiry = visa_expiry(&fixture).await?;
-    let without_cosign = authorize(
-        &fixture,
-        &operation,
-        approval(&fixture, &operation, 77, expiry, None),
-    )
-    .await?;
+    let without_cosign = authorize(&fixture, &operation).await?;
     assert_failure_contains(&without_cosign, "ERR_COSIGN_REQUIRED");
     Ok(())
 }
 
 #[tokio::test]
 #[serial]
-async fn rejects_modified_replayed_visas_and_invalid_mpc_signatures() -> Result<()> {
+async fn authorizes_once_and_rejects_invalid_mpc_signatures() -> Result<()> {
     let fixture = setup().await?;
-    let operation = prepare(&fixture, "VISA-1", 100).await?;
-    let expiry = visa_expiry(&fixture).await?;
-    let modified = approval(&fixture, &operation, 1, expiry, Some([9u8; 32]));
-    let rejected = authorize(&fixture, &operation, modified).await?;
-    assert_failure_contains(&rejected, "ERR_VISA_DIGEST");
-    let valid = approval(&fixture, &operation, 1, expiry, None);
-    authorize(&fixture, &operation, valid.clone())
-        .await?
-        .into_result()?;
-    let replay = fixture
-        .agent
-        .call(fixture.vault.id(), "authorize")
-        .args_json(json!({"op_id": operation["op_id"], "approval": valid}))
-        .transact()
-        .await?;
+    let operation = prepare(&fixture, "AUTH-1", 100).await?;
+    authorize(&fixture, &operation).await?.into_result()?;
+    let replay = authorize(&fixture, &operation).await?;
     assert_failure_contains(&replay, "ERR_NOT_PREPARED");
 
     let stored = get_operation(&fixture, &operation).await?;
@@ -707,31 +664,6 @@ async fn rejects_modified_replayed_visas_and_invalid_mpc_signatures() -> Result<
         .transact()
         .await?;
     assert_failure_contains(&duplicate, "ERR_SIGNATURE_MISMATCH");
-    Ok(())
-}
-
-#[tokio::test]
-#[serial]
-async fn trusted_failure_report_cannot_release_reservations() -> Result<()> {
-    let fixture = setup().await?;
-    let operation = prepare(&fixture, "FAILED-1", 100).await?;
-    let approval = approval(&fixture, &operation, 1, visa_expiry(&fixture).await?, None);
-    authorize(&fixture, &operation, approval)
-        .await?
-        .into_result()?;
-    let signed = get_operation(&fixture, &operation).await?;
-    let rejected = fixture
-        .outsider
-        .call(fixture.vault.id(), "report_status")
-        .args_json(status_report(&fixture, &signed, 1, false))
-        .gas(Gas::from_tgas(100))
-        .transact()
-        .await?;
-    assert_failure_contains(&rejected, "ERR_FAILURE_REPORT_DISABLED");
-    assert_eq!(
-        get_operation(&fixture, &operation).await?["state"],
-        "PossiblySigned"
-    );
     Ok(())
 }
 
@@ -770,53 +702,28 @@ async fn council_can_pause_but_only_owner_can_unpause() -> Result<()> {
 
 #[tokio::test]
 #[serial]
-async fn rotates_distinct_visa_and_status_keys_only_through_delayed_rules() -> Result<()> {
+async fn the_retired_visa_and_status_keys_cannot_be_set() -> Result<()> {
     let fixture = setup().await?;
-    let initial_visa: String = fixture.vault.view("visa_public_key").await?.json()?;
-    let initial_status: String = fixture.vault.view("status_public_key").await?.json()?;
-    assert_ne!(initial_visa, initial_status);
-
-    apply_rule_change(
-        &fixture.owner,
-        &fixture.outsider,
-        &fixture.worker,
-        &fixture.vault,
+    for change in [
         json!({"SetVisaPublicKey": {"visa_public_key": vec![9u8; 32]}}),
-    )
-    .await?;
-    assert_eq!(
-        fixture
-            .vault
-            .view("visa_public_key")
-            .await?
-            .json::<String>()?,
-        STANDARD.encode([9u8; 32])
-    );
-    assert_eq!(
-        fixture
-            .vault
-            .view("status_public_key")
-            .await?
-            .json::<String>()?,
-        initial_status
-    );
-
-    apply_rule_change(
-        &fixture.owner,
-        &fixture.outsider,
-        &fixture.worker,
-        &fixture.vault,
         json!({"SetStatusPublicKey": {"status_public_key": vec![10u8; 32]}}),
-    )
-    .await?;
-    assert_eq!(
-        fixture
-            .vault
-            .view("status_public_key")
-            .await?
-            .json::<String>()?,
-        STANDARD.encode([10u8; 32])
-    );
+    ] {
+        let queued = fixture
+            .owner
+            .call(fixture.vault.id(), "queue_rule_change")
+            .args_json(json!({"change": change}))
+            .gas(Gas::from_tgas(100))
+            .transact()
+            .await?;
+        assert_failure_contains(&queued, "ERR_RETIRED_RULE");
+    }
+    let gone = fixture
+        .outsider
+        .call(fixture.vault.id(), "report_status")
+        .args_json(json!({}))
+        .transact()
+        .await?;
+    assert!(gone.is_failure(), "report_status is gone");
     Ok(())
 }
 

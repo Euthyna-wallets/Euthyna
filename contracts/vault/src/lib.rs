@@ -19,19 +19,16 @@ use near_sdk::{
 use conditions::{EvaluationContext, ReservedAllowances};
 use omniroles_conditions::Consumption;
 pub use types::{
-    Allowance, AllowanceConsumption, ChainWallet, DaoTransaction, Eip1559Transaction,
-    GuardApproval, GuardVisa, ListAddress, Membership, MembershipKind, MpcSignature, Operation,
-    OperationCheck, OperationRequest, OperationState, Permission, QueuedRuleChange, RoleConfig,
-    RoleView, RuleChange, RuleChangeState, SettlementConfig, SignedStatusReport, StatusKind,
-    StatusReport, VelocityConfig, VelocityState,
+    Allowance, AllowanceConsumption, ChainWallet, DaoTransaction, Eip1559Transaction, ListAddress,
+    Membership, MembershipKind, MpcSignature, Operation, OperationCheck, OperationRequest,
+    OperationState, Permission, QueuedRuleChange, RoleConfig, RoleView, RuleChange,
+    RuleChangeState, SettlementConfig, VelocityConfig, VelocityState,
 };
 use types::{
     AllowanceKey, MembershipKey, MpcPayload, MpcSignRequest, MpcSignatureResponse, OperationId,
     QueueId, ReferenceKey, RoleState, VelocityKey,
 };
 
-const VISA_DOMAIN: &[u8] = b"mandateos:visa:v1";
-const STATUS_DOMAIN: &[u8] = b"mandateos:status:v1";
 const MPC_DOMAIN_ID: u64 = 0;
 const MPC_SIGN_GAS: Gas = Gas::from_tgas(15);
 const MPC_CALLBACK_GAS: Gas = Gas::from_tgas(20);
@@ -94,8 +91,10 @@ pub struct Vault {
     client_id: String,
     owner_id: AccountId,
     mpc_contract_id: AccountId,
-    visa_public_key: [u8; 32],
-    status_public_key: [u8; 32],
+    /// Retired (#241): the Guard's visa key and the status-report key. Unused,
+    /// kept so that the stored state keeps its layout across an upgrade.
+    retired_visa_key: [u8; 32],
+    retired_status_key: [u8; 32],
     policy_version: u64,
     registry_version: u64,
     operation_ttl_ns: u64,
@@ -116,8 +115,9 @@ pub struct Vault {
     rule_changes: LookupMap<QueueId, QueuedRuleChange>,
     /// Queue id of every rule change, by sequence number (1-based), for listings.
     rule_queue_ids: LookupMap<u64, QueueId>,
-    used_visa_nonces: LookupSet<u64>,
-    used_report_nonces: LookupSet<u64>,
+    /// Retired (#241), as above: no visa and no status report is read any more.
+    retired_visa_nonces: LookupSet<u64>,
+    retired_report_nonces: LookupSet<u64>,
     /// DAO transactions waiting for their veto window or for the wallet, in order.
     dao_queue: Vec<OperationId>,
     dao_sequence: u64,
@@ -136,8 +136,6 @@ impl Vault {
         client_id: String,
         owner_id: AccountId,
         mpc_contract_id: AccountId,
-        visa_public_key: Base64VecU8,
-        status_public_key: Base64VecU8,
         policy_version: u64,
         registry_version: u64,
         operation_ttl_ns: u64,
@@ -151,14 +149,6 @@ impl Vault {
         require!(rule_delay_ns > 0, "ERR_ZERO_RULE_DELAY");
         require!(rule_expiration_ns > rule_delay_ns, "ERR_RULE_EXPIRATION");
         Self::validate_council(&council);
-        let visa_public_key: [u8; 32] = visa_public_key
-            .0
-            .try_into()
-            .unwrap_or_else(|_| env::panic_str("ERR_VISA_KEY_LENGTH"));
-        let status_public_key: [u8; 32] = status_public_key
-            .0
-            .try_into()
-            .unwrap_or_else(|_| env::panic_str("ERR_STATUS_KEY_LENGTH"));
         let settlement_config = settlement_config.unwrap_or_default();
         Self::validate_settlement_config(&settlement_config);
         Self {
@@ -167,8 +157,8 @@ impl Vault {
             client_id,
             owner_id,
             mpc_contract_id,
-            visa_public_key,
-            status_public_key,
+            retired_visa_key: [0; 32],
+            retired_status_key: [0; 32],
             policy_version,
             registry_version,
             operation_ttl_ns,
@@ -188,8 +178,8 @@ impl Vault {
             role_reservations: LookupMap::new(b"z".to_vec()),
             rule_changes: LookupMap::new(b"c".to_vec()),
             rule_queue_ids: LookupMap::new(b"s".to_vec()),
-            used_visa_nonces: LookupSet::new(b"v".to_vec()),
-            used_report_nonces: LookupSet::new(b"q".to_vec()),
+            retired_visa_nonces: LookupSet::new(b"v".to_vec()),
+            retired_report_nonces: LookupSet::new(b"q".to_vec()),
             dao_queue: Vec::new(),
             dao_sequence: 0,
             dao_transactions: LookupMap::new(b"d".to_vec()),
@@ -207,14 +197,6 @@ impl Vault {
 
     pub fn mpc_contract_id(&self) -> AccountId {
         self.mpc_contract_id.clone()
-    }
-
-    pub fn visa_public_key(&self) -> Base64VecU8 {
-        Base64VecU8(self.visa_public_key.to_vec())
-    }
-
-    pub fn status_public_key(&self) -> Base64VecU8 {
-        Base64VecU8(self.status_public_key.to_vec())
     }
 
     pub fn policy_version(&self) -> u64 {
@@ -758,7 +740,7 @@ impl Vault {
             created_at_ns: U64(now),
             expires_at_ns: U64(expires_at_ns),
             execute_after_ns: execute_after_ns.map(U64),
-            visa_authorized: false,
+            authorized: false,
             cosigned_by: None,
             possibly_signed_at_ns: None,
             state: OperationState::Prepared,
@@ -837,11 +819,10 @@ impl Vault {
         ));
     }
 
-    pub fn authorize(
-        &mut self,
-        op_id: OperationId,
-        approval: Option<GuardApproval>,
-    ) -> PromiseOrValue<()> {
+    /// The member's go for its prepared operation. The role, checked at
+    /// `prepare`, is the whole policy: there is no visa (#241). An `approval`
+    /// argument an older caller still sends is ignored.
+    pub fn authorize(&mut self, op_id: OperationId) -> PromiseOrValue<()> {
         self.assert_not_paused();
         let caller = env::predecessor_account_id();
         let mut operation = self
@@ -860,22 +841,14 @@ impl Vault {
         );
         self.assert_member_still_active(&operation);
         let role = self.roles.get(&operation.role).expect("ERR_ROLE_NOT_FOUND");
+        // A role voted with a Guard before #241 waits for a vote without it.
+        require!(!role.config.guard_required, "ERR_GUARD_RETIRED");
         if role.config.co_sign_threshold.is_some_and(|threshold| {
             Self::threshold_value(operation.measured_value.map(|value| value.0)) > threshold.0
         }) {
             require!(operation.cosigned_by.is_some(), "ERR_COSIGN_REQUIRED");
         }
-        if let Some(approval) = approval {
-            self.verify_visa(&operation, &approval);
-            require!(
-                !self.used_visa_nonces.contains(&approval.visa.visa_nonce),
-                "ERR_VISA_USED"
-            );
-            self.used_visa_nonces.insert(approval.visa.visa_nonce);
-        } else {
-            require!(!role.config.guard_required, "ERR_VISA_REQUIRED");
-        }
-        operation.visa_authorized = true;
+        operation.authorized = true;
         if operation
             .execute_after_ns
             .is_some_and(|execute_after| env::block_timestamp() < execute_after.0)
@@ -900,7 +873,7 @@ impl Vault {
             .get(&op_id)
             .expect("ERR_OPERATION_NOT_FOUND");
         require!(operation.state == OperationState::Queued, "ERR_NOT_QUEUED");
-        require!(operation.visa_authorized, "ERR_VISA_REQUIRED");
+        require!(operation.authorized, "ERR_NOT_AUTHORIZED");
         self.assert_member_still_active(operation);
         require!(
             env::block_timestamp()
@@ -989,7 +962,7 @@ impl Vault {
                 created_at_ns: U64(now),
                 expires_at_ns: U64(execute_after.saturating_add(self.rule_expiration_ns)),
                 execute_after_ns: Some(U64(execute_after)),
-                visa_authorized: true,
+                authorized: true,
                 cosigned_by: None,
                 possibly_signed_at_ns: None,
                 state: OperationState::Scheduled,
@@ -1319,68 +1292,6 @@ impl Vault {
         self.release_operation(op_id, OperationState::Expired, true);
     }
 
-    pub fn report_status(
-        &mut self,
-        signed_report: SignedStatusReport,
-        mpc_signature: Option<MpcSignature>,
-    ) {
-        let report = &signed_report.report;
-        require!(
-            report.kind == StatusKind::Confirmed,
-            "ERR_FAILURE_REPORT_DISABLED"
-        );
-        require!(report.client_id == self.client_id, "ERR_REPORT_CLIENT");
-        require!(
-            !self.used_report_nonces.contains(&report.report_nonce),
-            "ERR_REPORT_NONCE_USED"
-        );
-        let operation = self
-            .operations
-            .get(&report.op_id)
-            .cloned()
-            .expect("ERR_OPERATION_NOT_FOUND");
-        require!(
-            operation.state == OperationState::PossiblySigned,
-            "ERR_NOT_POSSIBLY_SIGNED"
-        );
-        let serialized =
-            to_vec(report).unwrap_or_else(|_| env::panic_str("ERR_REPORT_SERIALIZATION"));
-        let mut message = Vec::with_capacity(STATUS_DOMAIN.len() + serialized.len());
-        message.extend_from_slice(STATUS_DOMAIN);
-        message.extend_from_slice(&serialized);
-        let signature: [u8; 64] = signed_report
-            .signature
-            .0
-            .clone()
-            .try_into()
-            .unwrap_or_else(|_| env::panic_str("ERR_REPORT_SIGNATURE_LENGTH"));
-        require!(
-            env::ed25519_verify(&signature, &message, &self.status_public_key),
-            "ERR_REPORT_SIGNATURE"
-        );
-        if let Some(signature) = mpc_signature
-            && operation.signed_transaction.is_none()
-        {
-            self.submit_signature(report.op_id, signature);
-        }
-        let signed_transaction = self
-            .operations
-            .get(&report.op_id)
-            .and_then(|stored| stored.signed_transaction.clone())
-            .expect("ERR_ORIGINAL_SIGNATURE_UNAVAILABLE");
-        require!(
-            report.tx_hash == env::keccak256_array(&signed_transaction),
-            "ERR_REPORT_TX_HASH"
-        );
-        self.used_report_nonces.insert(report.report_nonce);
-        match report.kind {
-            StatusKind::Confirmed => {
-                self.release_operation(report.op_id, OperationState::Confirmed, false)
-            }
-            StatusKind::Failed => env::panic_str("ERR_FAILURE_REPORT_DISABLED"),
-        }
-    }
-
     pub fn confirm_cancellation(&mut self, op_id: OperationId, tx_hash: [u8; 32]) {
         let _ = (op_id, tx_hash);
         env::panic_str("ERR_CANCELLATION_PROOF_REQUIRED");
@@ -1399,7 +1310,7 @@ impl Vault {
             ),
             "ERR_OPERATION_NOT_READY"
         );
-        require!(operation.visa_authorized, "ERR_VISA_REQUIRED");
+        require!(operation.authorized, "ERR_NOT_AUTHORIZED");
         if operation.role != DAO_ROLE {
             let membership = self
                 .memberships
@@ -1974,15 +1885,10 @@ impl Vault {
                 Self::validate_council(&members);
                 self.council = members;
             }
-            RuleChange::SetVisaPublicKey { visa_public_key } => {
-                self.visa_public_key = visa_public_key
-                    .try_into()
-                    .unwrap_or_else(|_| env::panic_str("ERR_VISA_KEY_LENGTH"));
-            }
-            RuleChange::SetStatusPublicKey { status_public_key } => {
-                self.status_public_key = status_public_key
-                    .try_into()
-                    .unwrap_or_else(|_| env::panic_str("ERR_STATUS_KEY_LENGTH"));
+            // Refused when queued (validate_rule_change); one queued before
+            // #241 is never applied either.
+            RuleChange::SetVisaPublicKey { .. } | RuleChange::SetStatusPublicKey { .. } => {
+                env::panic_str("ERR_RETIRED_RULE")
             }
             RuleChange::SetVersions {
                 policy_version,
@@ -2063,6 +1969,7 @@ impl Vault {
             RuleChange::SetRole { role, config } => {
                 require!(role != DAO_ROLE, "ERR_RESERVED_ROLE");
                 require!(!role.is_empty(), "ERR_EMPTY_ROLE");
+                require!(!config.guard_required, "ERR_GUARD_RETIRED");
                 require!(
                     config.max_priority_fee_per_gas.0 <= config.max_fee_per_gas.0,
                     "ERR_PRIORITY_ABOVE_MAX_FEE"
@@ -2111,11 +2018,8 @@ impl Vault {
                 refill, period_ns, ..
             } => require!(refill.0 == 0 || *period_ns > 0, "ERR_ZERO_ALLOWANCE_PERIOD"),
             RuleChange::SetCouncil { members } => Self::validate_council(members),
-            RuleChange::SetVisaPublicKey { visa_public_key } => {
-                require!(visa_public_key.len() == 32, "ERR_VISA_KEY_LENGTH")
-            }
-            RuleChange::SetStatusPublicKey { status_public_key } => {
-                require!(status_public_key.len() == 32, "ERR_STATUS_KEY_LENGTH")
+            RuleChange::SetVisaPublicKey { .. } | RuleChange::SetStatusPublicKey { .. } => {
+                env::panic_str("ERR_RETIRED_RULE")
             }
             RuleChange::RemoveRole { .. }
             | RuleChange::RevokeMembership { .. }
@@ -2217,44 +2121,6 @@ impl Vault {
             .timestamp_ns
             .0
             .saturating_add(periods.saturating_mul(allowance.period_ns)));
-    }
-
-    fn verify_visa(&self, operation: &Operation, approval: &GuardApproval) {
-        let visa = &approval.visa;
-        require!(visa.client_id == self.client_id, "ERR_VISA_CLIENT");
-        require!(visa.op_id == operation.op_id, "ERR_VISA_OP_ID");
-        require!(visa.tx_digest == operation.tx_digest, "ERR_VISA_DIGEST");
-        require!(visa.agent == operation.member.as_str(), "ERR_VISA_MEMBER");
-        require!(visa.role == operation.role, "ERR_VISA_ROLE");
-        require!(
-            visa.reference == operation.request.reference,
-            "ERR_VISA_REFERENCE"
-        );
-        require!(
-            visa.policy_version == self.policy_version,
-            "ERR_VISA_POLICY_VERSION"
-        );
-        require!(
-            visa.registry_version == self.registry_version,
-            "ERR_VISA_REGISTRY_VERSION"
-        );
-        require!(
-            env::block_timestamp() <= visa.expires_at_ns.0,
-            "ERR_VISA_EXPIRED"
-        );
-        let signature: [u8; 64] = approval
-            .signature
-            .0
-            .clone()
-            .try_into()
-            .unwrap_or_else(|_| env::panic_str("ERR_VISA_SIGNATURE_LENGTH"));
-        let mut message = Vec::with_capacity(VISA_DOMAIN.len() + 256);
-        message.extend_from_slice(VISA_DOMAIN);
-        message.extend_from_slice(&to_vec(visa).expect("ERR_VISA_SERIALIZATION"));
-        require!(
-            env::ed25519_verify(&signature, &message, &self.visa_public_key),
-            "ERR_VISA_SIGNATURE"
-        );
     }
 
     /// What the relayer submits: the signed transaction, or the sponsored `execute` calldata.

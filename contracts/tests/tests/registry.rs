@@ -2,7 +2,7 @@
 //! checks on chain that the vault and the shares contract belong to that DAO.
 
 use anyhow::Result;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
+
 use near_workspaces::result::ExecutionFinalResult;
 use near_workspaces::types::{Gas, NearToken};
 use near_workspaces::{Account, Contract};
@@ -25,7 +25,7 @@ async fn vault_of(
         .call("new")
         .args_json(json!({
             "client_id": "test", "owner_id": owner.id(), "mpc_contract_id": "mpc.test.near",
-            "visa_public_key": STANDARD.encode([0u8; 32]), "status_public_key": STANDARD.encode([1u8; 32]),
+
             "policy_version": 1, "registry_version": 1, "operation_ttl_ns": 120_000_000_000u64,
             "rule_delay_ns": 1_000_000_000u64, "rule_expiration_ns": 60_000_000_000u64, "council": [owner.id()]
         }))
@@ -291,7 +291,7 @@ async fn with_a_vault_factory_only_its_vaults_are_listed() -> Result<()> {
         .call("new")
         .args_json(json!({
             "client_id": "test", "owner_id": acme.id(), "mpc_contract_id": "mpc.test.near",
-            "visa_public_key": STANDARD.encode([0u8; 32]), "status_public_key": STANDARD.encode([1u8; 32]),
+
             "policy_version": 1, "registry_version": 1, "operation_ttl_ns": 120_000_000_000u64,
             "rule_delay_ns": 1_000_000_000u64, "rule_expiration_ns": 60_000_000_000u64, "council": [acme.id()]
         }))

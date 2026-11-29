@@ -3,45 +3,10 @@ use anyhow::Result;
 use near_workspaces::types::Gas;
 use serde_json::{Value, json};
 use serial_test::serial;
-use sha2::{Digest, Sha256};
-use sha3::Keccak256;
 use vault_common::*;
 
 async fn prove(f: &Fixture, op: &Value, cancellation: bool) -> Result<()> {
-    let raw: Vec<u8> = serde_json::from_value(if cancellation {
-        op["cancellation"]["signed_transaction"].clone()
-    } else {
-        op["signed_transaction"].clone()
-    })?;
-    let tx: [u8; 32] = Keccak256::digest(raw).into();
-    let block = [9u8; 32];
-    let mut bytes = vec![0, 6];
-    bytes.extend(tx);
-    bytes.extend(1u32.to_le_bytes());
-    bytes.extend([0, 2]);
-    bytes.extend(1u32.to_le_bytes());
-    bytes.extend([1, 0]);
-    bytes.extend(block);
-    let hash = hex::encode(Sha256::digest(bytes));
-    let request = json!({"request":{"Base":{"tx_id":hex::encode(tx),"extractors":["BlockHash"],"finality":"Finalized"}},"domain_id":3,"payload_version":1,"expected_payload_hash":hash});
-    f.mpc
-        .call("set_foreign_fixture")
-        .args_json(json!({"request":request,"payload_hash":hash}))
-        .transact()
-        .await?
-        .into_result()?;
-    f.outsider
-        .call(
-            f.vault.id(),
-            if cancellation {
-                "settle_cancellation"
-            } else {
-                "settle"
-            },
-        )
-        .args_json(json!({"op_id":op["op_id"],"block_hash":block}))
-        .gas(Gas::from_tgas(100))
-        .transact()
+    vault_common::prove(f, op, cancellation)
         .await?
         .into_result()?;
     Ok(())
@@ -53,7 +18,7 @@ async fn finalized_foreign_proof_consumes_budget() -> Result<()> {
     let op = prepare(&f, "PROOF-1", 100).await?;
     f.agent
         .call(f.vault.id(), "authorize")
-        .args_json(json!({"op_id":op["op_id"],"approval":null}))
+        .args_json(json!({"op_id":op["op_id"]}))
         .gas(Gas::from_tgas(100))
         .transact()
         .await?
@@ -83,7 +48,7 @@ async fn signed_operation(f: &Fixture, reference: &str) -> Result<Value> {
     let op = prepare(f, reference, 100).await?;
     f.agent
         .call(f.vault.id(), "authorize")
-        .args_json(json!({"op_id": op["op_id"], "approval": null}))
+        .args_json(json!({"op_id": op["op_id"]}))
         .gas(Gas::from_tgas(100))
         .transact()
         .await?

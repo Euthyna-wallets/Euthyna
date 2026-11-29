@@ -58,8 +58,6 @@ fn fixture() -> Vault {
         "acme".into(),
         "owner.testnet".parse().unwrap(),
         "mpc.testnet".parse().unwrap(),
-        Base64VecU8(vec![7; 32]),
-        Base64VecU8(vec![8; 32]),
         1,
         1,
         1_000_000_000,

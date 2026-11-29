@@ -1,16 +1,12 @@
 #![allow(dead_code)]
 
 use anyhow::{Context, Result, bail};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use borsh::BorshSerialize;
-use ed25519_dalek::{Signer as _, SigningKey};
 use near_workspaces::network::Sandbox;
 use near_workspaces::result::ExecutionFinalResult;
 use near_workspaces::types::Gas;
 use near_workspaces::{Account, Contract, Worker};
-use serde::Serialize;
 use serde_json::{Value, json};
-use sha3::{Digest as _, Keccak256};
+use sha3::Keccak256;
 
 pub const CLIENT_ID: &str = "acme";
 pub const ROLE: &str = "researcher";
@@ -201,52 +197,6 @@ pub struct Fixture {
     pub outsider: Account,
     pub vault: Contract,
     pub mpc: Contract,
-    pub guard: SigningKey,
-    pub status_guard: SigningKey,
-}
-
-#[derive(BorshSerialize)]
-struct VisaForSigning {
-    client_id: String,
-    op_id: [u8; 32],
-    tx_digest: [u8; 32],
-    agent: String,
-    role: String,
-    reference: String,
-    policy_version: u64,
-    registry_version: u64,
-    visa_nonce: u64,
-    expires_at_ns: u64,
-}
-
-#[derive(Serialize)]
-struct VisaJson {
-    client_id: String,
-    op_id: [u8; 32],
-    tx_digest: [u8; 32],
-    agent: String,
-    role: String,
-    reference: String,
-    policy_version: u64,
-    registry_version: u64,
-    visa_nonce: u64,
-    expires_at_ns: String,
-}
-
-#[derive(BorshSerialize)]
-enum StatusKindForSigning {
-    Confirmed,
-    Failed,
-}
-
-#[derive(BorshSerialize)]
-struct StatusReportForSigning {
-    client_id: String,
-    op_id: [u8; 32],
-    kind: StatusKindForSigning,
-    tx_hash: [u8; 32],
-    report_nonce: u64,
-    block_number: u64,
 }
 
 pub async fn setup() -> Result<Fixture> {
@@ -258,8 +208,6 @@ pub async fn setup() -> Result<Fixture> {
     let outsider = worker.dev_create_account().await?;
     let vault = worker.dev_deploy(VAULT_WASM).await?;
     let mpc = worker.dev_deploy(MOCK_MPC_WASM).await?;
-    let guard = SigningKey::from_bytes(&[7u8; 32]);
-    let status_guard = SigningKey::from_bytes(&[8u8; 32]);
 
     mpc.call("new")
         .args_json(json!({"public_key": MPC_PUBLIC_KEY}))
@@ -272,8 +220,6 @@ pub async fn setup() -> Result<Fixture> {
             "client_id": CLIENT_ID,
             "owner_id": owner.id(),
             "mpc_contract_id": mpc.id(),
-            "visa_public_key": STANDARD.encode(guard.verifying_key().to_bytes()),
-            "status_public_key": STANDARD.encode(status_guard.verifying_key().to_bytes()),
             "policy_version": POLICY_VERSION,
             "registry_version": REGISTRY_VERSION,
             "operation_ttl_ns": OPERATION_TTL_NS,
@@ -386,8 +332,6 @@ pub async fn setup() -> Result<Fixture> {
         outsider,
         vault,
         mpc,
-        guard,
-        status_guard,
     })
 }
 
@@ -473,135 +417,11 @@ pub async fn prepare(fixture: &Fixture, reference: &str, amount: u128) -> Result
         .json()?)
 }
 
-pub fn approval(
-    fixture: &Fixture,
-    operation: &Value,
-    visa_nonce: u64,
-    expires_at_ns: u64,
-    digest_override: Option<[u8; 32]>,
-) -> Value {
-    approval_signed_by(
-        fixture,
-        &fixture.guard,
-        operation,
-        visa_nonce,
-        expires_at_ns,
-        digest_override,
-    )
-}
-
-/// A visa signed by any key: the Guard's, or an attacker's.
-pub fn approval_signed_by(
-    fixture: &Fixture,
-    signer: &SigningKey,
-    operation: &Value,
-    visa_nonce: u64,
-    expires_at_ns: u64,
-    digest_override: Option<[u8; 32]>,
-) -> Value {
-    let op_id = array32(&operation["op_id"]);
-    let digest = digest_override.unwrap_or_else(|| array32(&operation["tx_digest"]));
-    let reference = operation["request"]["reference"]
-        .as_str()
-        .expect("reference")
-        .to_owned();
-    let visa = VisaForSigning {
-        client_id: CLIENT_ID.to_owned(),
-        op_id,
-        tx_digest: digest,
-        agent: fixture.agent.id().to_string(),
-        role: ROLE.to_owned(),
-        reference: reference.clone(),
-        policy_version: POLICY_VERSION,
-        registry_version: REGISTRY_VERSION,
-        visa_nonce,
-        expires_at_ns,
-    };
-    let mut message = b"mandateos:visa:v1".to_vec();
-    message.extend_from_slice(&borsh::to_vec(&visa).expect("visa serializes"));
-    let signature = signer.sign(&message);
-    json!({
-        "visa": VisaJson {
-            client_id: CLIENT_ID.to_owned(),
-            op_id,
-            tx_digest: digest,
-            agent: fixture.agent.id().to_string(),
-            role: ROLE.to_owned(),
-            reference,
-            policy_version: POLICY_VERSION,
-            registry_version: REGISTRY_VERSION,
-            visa_nonce,
-            expires_at_ns: expires_at_ns.to_string(),
-        },
-        "signature": STANDARD.encode(signature.to_bytes())
-    })
-}
-
-pub fn status_report(
-    fixture: &Fixture,
-    operation: &Value,
-    report_nonce: u64,
-    confirmed: bool,
-) -> Value {
-    status_report_signed_by(&fixture.status_guard, operation, report_nonce, confirmed)
-}
-
-/// A status report signed by any key: the worker's, or an attacker's.
-pub fn status_report_signed_by(
-    signer: &SigningKey,
-    operation: &Value,
-    report_nonce: u64,
-    confirmed: bool,
-) -> Value {
-    let op_id = array32(&operation["op_id"]);
-    let signed_transaction = operation["signed_transaction"]
-        .as_array()
-        .expect("signed transaction")
-        .iter()
-        .map(|byte| byte.as_u64().expect("byte") as u8)
-        .collect::<Vec<_>>();
-    let tx_hash: [u8; 32] = Keccak256::digest(&signed_transaction).into();
-    let kind = if confirmed {
-        StatusKindForSigning::Confirmed
-    } else {
-        StatusKindForSigning::Failed
-    };
-    let report = StatusReportForSigning {
-        client_id: CLIENT_ID.to_owned(),
-        op_id,
-        kind,
-        tx_hash,
-        report_nonce,
-        block_number: 1,
-    };
-    let mut message = b"mandateos:status:v1".to_vec();
-    message.extend_from_slice(&borsh::to_vec(&report).expect("report serializes"));
-    let signature = signer.sign(&message);
-    json!({
-        "signed_report": {
-            "report": {
-                "client_id": CLIENT_ID,
-                "op_id": op_id,
-                "kind": if confirmed { "Confirmed" } else { "Failed" },
-                "tx_hash": tx_hash,
-                "report_nonce": report_nonce,
-                "block_number": 1
-            },
-            "signature": STANDARD.encode(signature.to_bytes())
-        },
-        "mpc_signature": null
-    })
-}
-
-pub async fn authorize(
-    fixture: &Fixture,
-    operation: &Value,
-    approval: Value,
-) -> Result<ExecutionFinalResult> {
+pub async fn authorize(fixture: &Fixture, operation: &Value) -> Result<ExecutionFinalResult> {
     Ok(fixture
         .agent
         .call(fixture.vault.id(), "authorize")
-        .args_json(json!({"op_id": operation["op_id"], "approval": approval}))
+        .args_json(json!({"op_id": operation["op_id"]}))
         .gas(Gas::from_tgas(120))
         .transact()
         .await?)
@@ -674,4 +494,52 @@ fn array32(value: &Value) -> [u8; 32] {
         .collect::<Vec<_>>()
         .try_into()
         .expect("32 bytes")
+}
+
+/// Settles a signed operation as the API does: NEAR MPC attests the foreign
+/// transaction (here the mock MPC, primed with the payload the vault expects).
+pub async fn prove(f: &Fixture, op: &Value, cancellation: bool) -> Result<ExecutionFinalResult> {
+    use sha2::{Digest as _, Sha256};
+    let raw: Vec<u8> = serde_json::from_value(if cancellation {
+        op["cancellation"]["signed_transaction"].clone()
+    } else {
+        op["signed_transaction"].clone()
+    })?;
+    let tx: [u8; 32] = Keccak256::digest(raw).into();
+    let block = [9u8; 32];
+    let config: Value = f.vault.view("get_settlement_config").await?.json()?;
+    // The finality the vault asks for: Finalized on mainnet, Safe on testnet.
+    let (finality, finality_byte) = if config["mainnet"].as_bool().unwrap_or(false) {
+        ("Finalized", 2u8)
+    } else {
+        ("Safe", 1u8)
+    };
+    let mut bytes = vec![0, 6];
+    bytes.extend(tx);
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend([0, finality_byte]);
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend([1, 0]);
+    bytes.extend(block);
+    let hash = hex::encode(Sha256::digest(bytes));
+    let request = json!({"request":{"Base":{"tx_id":hex::encode(tx),"extractors":["BlockHash"],"finality":finality}},"domain_id":config["foreign_tx_domain_id"],"payload_version":1,"expected_payload_hash":hash});
+    f.mpc
+        .call("set_foreign_fixture")
+        .args_json(json!({"request":request,"payload_hash":hash}))
+        .transact()
+        .await?
+        .into_result()?;
+    Ok(f.outsider
+        .call(
+            f.vault.id(),
+            if cancellation {
+                "settle_cancellation"
+            } else {
+                "settle"
+            },
+        )
+        .args_json(json!({"op_id":op["op_id"],"block_hash":block}))
+        .gas(Gas::from_tgas(100))
+        .transact()
+        .await?)
 }

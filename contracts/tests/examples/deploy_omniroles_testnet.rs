@@ -3,12 +3,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use borsh::BorshSerialize;
-use ed25519_dalek::{Signer as _, SigningKey};
 use near_workspaces::result::ExecutionFinalResult;
 use near_workspaces::types::{AccountId, Gas, NearToken, SecretKey};
 use near_workspaces::{Account, Contract};
-use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
@@ -20,49 +17,6 @@ const CHAIN_ID: u64 = 84_532;
 const ROLE: &str = "purchasing";
 const ALLOWANCE_KEY: [u8; 32] = [0x55; 32];
 const VAULT_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../res/vault.wasm"));
-
-#[derive(BorshSerialize)]
-struct VisaForSigning {
-    client_id: String,
-    op_id: [u8; 32],
-    tx_digest: [u8; 32],
-    agent: String,
-    role: String,
-    reference: String,
-    policy_version: u64,
-    registry_version: u64,
-    visa_nonce: u64,
-    expires_at_ns: u64,
-}
-
-#[derive(Serialize)]
-struct VisaJson {
-    client_id: String,
-    op_id: [u8; 32],
-    tx_digest: [u8; 32],
-    agent: String,
-    role: String,
-    reference: String,
-    policy_version: u64,
-    registry_version: u64,
-    visa_nonce: u64,
-    expires_at_ns: String,
-}
-
-#[derive(BorshSerialize)]
-enum StatusKindForSigning {
-    Confirmed,
-}
-
-#[derive(BorshSerialize)]
-struct StatusForSigning {
-    client_id: String,
-    op_id: [u8; 32],
-    kind: StatusKindForSigning,
-    tx_hash: [u8; 32],
-    report_nonce: u64,
-    block_number: u64,
-}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -119,19 +73,6 @@ async fn main() -> Result<()> {
         .transact()
         .await?
         .into_result()?;
-    let visa_secret = hex::decode(env("OMNIROLES_VISA_SECRET_HEX")?)?;
-    let visa_guard = SigningKey::from_bytes(
-        &visa_secret
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("OMNIROLES_VISA_SECRET_HEX must contain 32 bytes"))?,
-    );
-    let status_secret = hex::decode(env("OMNIROLES_STATUS_SECRET_HEX")?)?;
-    let status_guard = SigningKey::from_bytes(
-        &status_secret
-            .try_into()
-            .map_err(|_| anyhow::anyhow!("OMNIROLES_STATUS_SECRET_HEX must contain 32 bytes"))?,
-    );
-
     let dao_name = format!("omni-{suffix}");
     let dao_id: AccountId = format!("{dao_name}.{DAO_FACTORY}").parse()?;
     let dao_init = json!({
@@ -164,8 +105,6 @@ async fn main() -> Result<()> {
             "client_id": "acme-omniroles",
             "owner_id": dao_id,
             "mpc_contract_id": MPC,
-            "visa_public_key": STANDARD.encode(visa_guard.verifying_key().to_bytes()),
-            "status_public_key": STANDARD.encode(status_guard.verifying_key().to_bytes()),
             "policy_version": 1,
             "registry_version": 1,
             "operation_ttl_ns": 300_000_000_000u64,
@@ -301,10 +240,9 @@ async fn main() -> Result<()> {
         .await?;
     let prepare_hash = tx_hash(&prepared);
     let operation: Value = prepared.into_result()?.json()?;
-    let approval = approval(&visa_guard, &agent, &operation)?;
     let authorized = agent
         .call(vault.id(), "authorize")
-        .args_json(json!({"op_id": operation["op_id"], "approval": approval}))
+        .args_json(json!({"op_id": operation["op_id"]}))
         .gas(Gas::from_tgas(120))
         .transact()
         .await?;
@@ -340,14 +278,18 @@ async fn main() -> Result<()> {
     if status != "0x1" && status != "1" {
         bail!("Base transaction reverted: {base_hash}");
     }
-    let block_number = parse_quantity(&receipt["blockNumber"])?;
-    let tx_hash_bytes: [u8; 32] = hex::decode(base_hash.trim_start_matches("0x"))?
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("Base hash must contain 32 bytes"))?;
-    let report = status_report(&status_guard, &signed, tx_hash_bytes, block_number)?;
+    // NEAR MPC attests the Base transaction in the block the receipt names.
+    let block_hash: [u8; 32] = hex::decode(
+        receipt["blockHash"]
+            .as_str()
+            .context("receipt without blockHash")?
+            .trim_start_matches("0x"),
+    )?
+    .try_into()
+    .map_err(|_| anyhow::anyhow!("Base block hash must contain 32 bytes"))?;
     let reported = owner
-        .call(vault.id(), "report_status")
-        .args_json(report)
+        .call(vault.id(), "settle")
+        .args_json(json!({"op_id": operation["op_id"], "block_hash": block_hash}))
         .gas(Gas::from_tgas(100))
         .transact()
         .await?;
@@ -456,76 +398,6 @@ async fn wait_for_funds(
     bail!("derived wallet was not funded within 10 minutes")
 }
 
-fn approval(guard: &SigningKey, agent: &Account, operation: &Value) -> Result<Value> {
-    let op_id = array::<32>(&operation["op_id"])?;
-    let tx_digest = array::<32>(&operation["tx_digest"])?;
-    let reference = operation["request"]["reference"]
-        .as_str()
-        .context("reference")?
-        .to_owned();
-    let expires_at_ns = SystemTime::now()
-        .duration_since(UNIX_EPOCH)?
-        .as_nanos()
-        .saturating_add(120_000_000_000)
-        .try_into()?;
-    let visa = VisaForSigning {
-        client_id: "acme-omniroles".to_owned(),
-        op_id,
-        tx_digest,
-        agent: agent.id().to_string(),
-        role: ROLE.to_owned(),
-        reference: reference.clone(),
-        policy_version: 1,
-        registry_version: 1,
-        visa_nonce: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
-        expires_at_ns,
-    };
-    let mut message = b"mandateos:visa:v1".to_vec();
-    message.extend_from_slice(&borsh::to_vec(&visa)?);
-    Ok(json!({
-        "visa": VisaJson {
-            client_id: visa.client_id,
-            op_id,
-            tx_digest,
-            agent: visa.agent,
-            role: visa.role,
-            reference,
-            policy_version: 1,
-            registry_version: 1,
-            visa_nonce: visa.visa_nonce,
-            expires_at_ns: expires_at_ns.to_string()
-        },
-        "signature": STANDARD.encode(guard.sign(&message).to_bytes())
-    }))
-}
-
-fn status_report(
-    guard: &SigningKey,
-    operation: &Value,
-    tx_hash: [u8; 32],
-    block_number: u64,
-) -> Result<Value> {
-    let report_nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let report = StatusForSigning {
-        client_id: "acme-omniroles".to_owned(),
-        op_id: array::<32>(&operation["op_id"])?,
-        kind: StatusKindForSigning::Confirmed,
-        tx_hash,
-        report_nonce,
-        block_number,
-    };
-    let mut message = b"mandateos:status:v1".to_vec();
-    message.extend_from_slice(&borsh::to_vec(&report)?);
-    Ok(json!({"signed_report": {"report": {
-        "client_id": report.client_id,
-        "op_id": report.op_id,
-        "kind": "Confirmed",
-        "tx_hash": tx_hash,
-        "report_nonce": report_nonce,
-        "block_number": block_number
-    }, "signature": STANDARD.encode(guard.sign(&message).to_bytes())}, "mpc_signature": null}))
-}
-
 fn erc20_transfer(recipient: [u8; 20], amount: u128) -> Vec<u8> {
     let mut calldata = vec![0xa9, 0x05, 0x9c, 0xbb];
     calldata.extend_from_slice(&[0u8; 12]);
@@ -605,15 +477,6 @@ fn cast_number(args: &[&str]) -> Result<u128> {
         .map_err(Into::into)
 }
 
-fn parse_quantity(value: &Value) -> Result<u64> {
-    let raw = value.as_str().context("quantity")?;
-    Ok(if let Some(hex) = raw.strip_prefix("0x") {
-        u64::from_str_radix(hex, 16)?
-    } else {
-        raw.parse()?
-    })
-}
-
 fn byte_array_any(value: &Value) -> Result<Vec<u8>> {
     value
         .as_array()
@@ -629,12 +492,6 @@ fn byte_array(value: &Value, len: usize) -> Result<Vec<u8>> {
         bail!("expected {len} bytes, got {}", bytes.len());
     }
     Ok(bytes)
-}
-
-fn array<const N: usize>(value: &Value) -> Result<[u8; N]> {
-    byte_array(value, N)?
-        .try_into()
-        .map_err(|_| anyhow::anyhow!("expected {N} bytes"))
 }
 
 fn tx_hash(outcome: &ExecutionFinalResult) -> String {

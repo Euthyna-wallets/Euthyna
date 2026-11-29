@@ -647,8 +647,9 @@ impl Vault {
         if !state.config.enabled {
             return Err("ERR_ROLE_DISABLED");
         }
+        // A role voted with a Guard before #241 waits for a vote without it.
         if state.config.guard_required {
-            return Err("ERR_VISA_REQUIRED");
+            return Err("ERR_GUARD_RETIRED");
         }
         let membership = self
             .memberships
