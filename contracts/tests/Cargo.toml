@@ -13,14 +13,16 @@ borsh.workspace = true
 bs58.workspace = true
 ed25519-dalek.workspace = true
 hex.workspace = true
-k256.workspace = true
 near-workspaces.workspace = true
 serde.workspace = true
-omni-transaction.workspace = true
 serde_json.workspace = true
-serial_test.workspace = true
 sha3.workspace = true
 tokio.workspace = true
 
 
 sha2 = "0.10"
+
+[dev-dependencies]
+k256.workspace = true
+omni-transaction.workspace = true
+serial_test.workspace = true

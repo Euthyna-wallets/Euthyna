@@ -23,7 +23,7 @@ sha3 = { version = "0.10.8", default-features = false }
 snafu = { version = "0.8.3", default-features = false }
 
 # Euthyna: NEAR host function for the final pairing check (feature "near").
-near-sdk = { version = "=5.29.1", default-features = false, optional = true }
+near-sdk = { version = "=5.30.2", default-features = false, optional = true }
 
 [dev-dependencies]
 rstest = { version = "0.19.0", default-features = false }
