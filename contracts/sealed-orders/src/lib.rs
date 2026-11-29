@@ -187,10 +187,7 @@ impl SealedOrders {
         // The deposit, or the vault's credit (refunded to where it came from when refused).
         let from_credit = env::attached_deposit() < STORAGE_DEPOSIT;
         if from_credit {
-            require!(
-                env::attached_deposit().is_zero(),
-                "ERR_STORAGE_DEPOSIT"
-            );
+            require!(env::attached_deposit().is_zero(), "ERR_STORAGE_DEPOSIT");
             let credit = self.credits.get(&vault).copied().unwrap_or(0);
             require!(
                 credit >= STORAGE_DEPOSIT.as_yoctonear(),

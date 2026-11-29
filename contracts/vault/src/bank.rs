@@ -297,11 +297,15 @@ pub(crate) fn signer_source() -> Option<BankSignerSource> {
 
 /// "owner.near/name": the project's owner account and a short name.
 fn valid_project(project: &str) -> bool {
-    let Some((owner, name)) = project.split_once('/') else { return false };
+    let Some((owner, name)) = project.split_once('/') else {
+        return false;
+    };
     project.len() <= MAX_PROJECT_CHARS
         && owner.parse::<AccountId>().is_ok()
         && !name.is_empty()
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
 /// What OutLayer runs: the voted hash, of the project when there is one (its secrets follow its
@@ -514,13 +518,16 @@ impl Vault {
     /// queue it as the vault's signer (a `SetBankConfig` rule, applied after the rule delay
     /// unless the council vetoes it). A version is queued once: a vetoed one is not queued again.
     pub fn follow_bank_signer(&mut self) -> Promise {
-        let source = signer_source().unwrap_or_else(|| env::panic_str("ERR_BANK_NO_SIGNER_PROJECT"));
+        let source =
+            signer_source().unwrap_or_else(|| env::panic_str("ERR_BANK_NO_SIGNER_PROJECT"));
         require!(source.follow, "ERR_BANK_NOT_FOLLOWING");
         let config = config().unwrap_or_else(|| env::panic_str("ERR_BANK_NOT_CONFIGURED"));
         Promise::new(config.outlayer_id.clone())
             .function_call(
                 "get_project".to_owned(),
-                near_sdk::serde_json::json!({ "project_id": source.project }).to_string().into_bytes(),
+                near_sdk::serde_json::json!({ "project_id": source.project })
+                    .to_string()
+                    .into_bytes(),
                 NearToken::from_yoctonear(0),
                 PROJECT_VIEW_GAS,
             )
@@ -544,12 +551,17 @@ impl Vault {
         if project["project_id"].as_str() != Some(source.project.as_str()) || !hex64(&active) {
             return None;
         }
-        if active == config.signer_hash.to_ascii_lowercase() || read::<String>(KEY_FOLLOW_QUEUED).as_deref() == Some(active.as_str()) {
+        if active == config.signer_hash.to_ascii_lowercase()
+            || read::<String>(KEY_FOLLOW_QUEUED).as_deref() == Some(active.as_str())
+        {
             return None;
         }
         write(KEY_FOLLOW_QUEUED, &active);
         let change = RuleChange::SetBankConfig {
-            config: Some(BankConfig { signer_hash: active.clone(), ..config }),
+            config: Some(BankConfig {
+                signer_hash: active.clone(),
+                ..config
+            }),
         };
         Self::validate_rule_change(&change);
         let queued = self.enqueue_rule_change(change, env::current_account_id());
@@ -1275,8 +1287,17 @@ impl Vault {
             }
             RuleChange::SetBankSignerSource { project, follow } => match project {
                 Some(project) => {
-                    write(KEY_SIGNER_SOURCE, &BankSignerSource { project: project.clone(), follow: *follow });
-                    env::log_str(&format!("OMNIROLES_BANK_SIGNER_SOURCE:{project}:{}", if *follow { "follow" } else { "voted" }));
+                    write(
+                        KEY_SIGNER_SOURCE,
+                        &BankSignerSource {
+                            project: project.clone(),
+                            follow: *follow,
+                        },
+                    );
+                    env::log_str(&format!(
+                        "OMNIROLES_BANK_SIGNER_SOURCE:{project}:{}",
+                        if *follow { "follow" } else { "voted" }
+                    ));
                 }
                 None => {
                     env::storage_remove(KEY_SIGNER_SOURCE);
@@ -1335,8 +1356,14 @@ impl Vault {
                 require!(!iban.is_empty(), "ERR_BANK_IBAN")
             }
             RuleChange::SetBankSignerSource { project, follow } => {
-                require!(project.as_deref().is_none_or(valid_project), "ERR_BANK_SIGNER_PROJECT");
-                require!(project.is_some() || !follow, "ERR_BANK_FOLLOW_NEEDS_PROJECT");
+                require!(
+                    project.as_deref().is_none_or(valid_project),
+                    "ERR_BANK_SIGNER_PROJECT"
+                );
+                require!(
+                    project.is_some() || !follow,
+                    "ERR_BANK_FOLLOW_NEEDS_PROJECT"
+                );
             }
             RuleChange::SetBankPermission { role, permission } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
