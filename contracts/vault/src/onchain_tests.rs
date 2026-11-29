@@ -1618,3 +1618,40 @@ mod suspension_tests {
         assert!(v.memberships.get(&key).unwrap().active);
     }
 }
+
+#[cfg(test)]
+mod request_size_tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_or_calldata_past_its_bound_is_refused_before_anything_is_stored() {
+        let (mut v, _) = fixture(false, true);
+        context("agent.testnet", 5);
+        let long = "r".repeat(crate::types::MAX_REFERENCE_CHARS + 1);
+        let check = v.check_operation(
+            "payments".into(),
+            "agent.testnet".parse().unwrap(),
+            payment_request(&long, true),
+        );
+        assert!(!check.allowed);
+        assert_eq!(check.reason.as_deref(), Some("ERR_REFERENCE_TOO_LONG"));
+        let mut big = payment_request("ok-ref", true);
+        big.calldata = vec![0; crate::types::MAX_CALLDATA_BYTES + 1];
+        let check = v.check_operation(
+            "payments".into(),
+            "agent.testnet".parse().unwrap(),
+            big.clone(),
+        );
+        assert_eq!(check.reason.as_deref(), Some("ERR_CALLDATA_TOO_LONG"));
+        let mut big = payment_request("ok-ref", true);
+        big.calldata = vec![0; crate::types::MAX_CALLDATA_BYTES + 1];
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = v.prepare("payments".into(), big.clone());
+        }));
+        assert!(refused.is_err());
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = v.prepare("payments".into(), payment_request(&long, true));
+        }));
+        assert!(refused.is_err());
+    }
+}

@@ -303,6 +303,7 @@ impl Vault {
         if request.reference.is_empty() {
             return Err("ERR_EMPTY_REFERENCE");
         }
+        crate::types::request_size_ok(&request.reference, 0)?;
         if request
             .memo
             .as_ref()

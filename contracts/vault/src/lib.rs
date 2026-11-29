@@ -308,6 +308,9 @@ impl Vault {
         if request.reference.is_empty() {
             return refuse("ERR_EMPTY_REFERENCE");
         }
+        if let Err(reason) = types::request_size_ok(&request.reference, request.calldata.len()) {
+            return refuse(reason);
+        }
         let Some(role_state) = self.roles.get(&role) else {
             return refuse("ERR_ROLE_NOT_FOUND");
         };
@@ -650,6 +653,9 @@ impl Vault {
     pub fn prepare(&mut self, role: String, request: OperationRequest) -> Operation {
         self.assert_not_paused();
         require!(!request.reference.is_empty(), "ERR_EMPTY_REFERENCE");
+        if let Err(reason) = types::request_size_ok(&request.reference, request.calldata.len()) {
+            env::panic_str(reason);
+        }
         let member = env::predecessor_account_id();
         let now = env::block_timestamp();
         let role_state = self.roles.get(&role).cloned().expect("ERR_ROLE_NOT_FOUND");

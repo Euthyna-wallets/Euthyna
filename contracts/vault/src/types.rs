@@ -607,3 +607,19 @@ impl Default for SettlementConfig {
         }
     }
 }
+
+/// A reference is kept forever (it is never used twice), and an operation's
+/// calldata until it settles: both are paid by the vault's storage, so an
+/// agent cannot make them grow without bound.
+pub const MAX_REFERENCE_CHARS: usize = 140;
+pub const MAX_CALLDATA_BYTES: usize = 16 * 1024;
+
+pub fn request_size_ok(reference: &str, calldata_len: usize) -> Result<(), &'static str> {
+    if reference.chars().count() > MAX_REFERENCE_CHARS {
+        return Err("ERR_REFERENCE_TOO_LONG");
+    }
+    if calldata_len > MAX_CALLDATA_BYTES {
+        return Err("ERR_CALLDATA_TOO_LONG");
+    }
+    Ok(())
+}

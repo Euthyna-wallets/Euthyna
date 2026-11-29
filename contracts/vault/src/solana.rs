@@ -642,6 +642,7 @@ impl Vault {
         if request.reference.is_empty() {
             return Err("ERR_EMPTY_REFERENCE");
         }
+        crate::types::request_size_ok(&request.reference, 0)?;
         let state = self.roles.get(role).ok_or("ERR_ROLE_NOT_FOUND")?;
         if !state.config.enabled {
             return Err("ERR_ROLE_DISABLED");
