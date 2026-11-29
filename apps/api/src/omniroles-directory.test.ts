@@ -2,7 +2,6 @@ import type { PrismaClient } from "@euthyna/db";
 import { registryProposalKind } from "@euthyna/sdk/roles";
 import { describe, expect, it, vi } from "vitest";
 
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
@@ -19,7 +18,7 @@ function service(registryId: string | undefined, sharesDao = treasury.daoAccount
     }),
   } as unknown as NearClient;
   const config = { proposalBondYocto: "100000000000000000000000", proposalPeriodNs: "600000000000", registryId } as OmniRolesConfig;
-  return new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, config);
+  return new OmniRolesService(prisma, near, config);
 }
 
 describe("public directory", () => {
@@ -45,7 +44,7 @@ describe("public directory", () => {
         }),
       } as unknown as NearClient;
       const config = { proposalBondYocto: "1", proposalPeriodNs: "1", registryId: "new-directory.testnet", previousRegistryIds: ["old-directory.testnet"] } as OmniRolesConfig;
-      return new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, config).directory("org-1");
+      return new OmniRolesService(prisma, near, config).directory("org-1");
     };
     expect((await vault("acme.new-nomos.testnet")).registryId).toBe("new-directory.testnet");
     expect((await vault("acme.old-nomos.testnet")).registryId).toBe("old-directory.testnet");

@@ -4,7 +4,6 @@ import {
   FileAgentKeyStore,
   NearVaultGateway,
   operationIdBytes,
-  type GuardApproval,
 } from "@euthyna/sdk";
 
 import {
@@ -36,7 +35,6 @@ const env = z.object({
   AGENT_ROLE: z.string().min(1).default("researcher"),
   EVM_CHAIN_ID: z.coerce.number().int().positive().default(84532),
   BYPASS_OP_ID: z.string().regex(/^0x[0-9a-fA-F]{64}$/).optional(),
-  BYPASS_APPROVAL_JSON: z.string().optional(),
 }).parse(process.env);
 
 function required(name: string, value: string | undefined): string {
@@ -45,8 +43,10 @@ function required(name: string, value: string | undefined): string {
 }
 
 if (env.DEMO_SCENARIO === "bypass") {
-  if (!env.BYPASS_OP_ID || !env.BYPASS_APPROVAL_JSON) {
-    throw new Error("BYPASS_OP_ID and BYPASS_APPROVAL_JSON are required for the bypass scenario");
+  // The agent calls the vault itself, for an operation that is not its own to authorize now
+  // (another member's, or one already used): the vault refuses it whatever the API says.
+  if (!env.BYPASS_OP_ID) {
+    throw new Error("BYPASS_OP_ID is required for the bypass scenario");
   }
   const key = await new FileAgentKeyStore(env.AGENT_KEY_PATH).loadOrCreate(
     env.NEAR_NETWORK_ID,
@@ -61,10 +61,7 @@ if (env.DEMO_SCENARIO === "bypass") {
     role: env.AGENT_ROLE,
     chainId: env.EVM_CHAIN_ID,
   });
-  const result = await runBypassProbe(() => vault.authorize(
-    operationIdBytes(env.BYPASS_OP_ID as `0x${string}`),
-    JSON.parse(env.BYPASS_APPROVAL_JSON!) as GuardApproval,
-  ));
+  const result = await runBypassProbe(() => vault.authorize(operationIdBytes(env.BYPASS_OP_ID as `0x${string}`)));
   console.log(JSON.stringify({ scenario: env.DEMO_SCENARIO, result }, null, 2));
   process.exitCode = result.outcome === "reverted" ? 0 : 1;
 } else {

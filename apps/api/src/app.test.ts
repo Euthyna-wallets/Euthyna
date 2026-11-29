@@ -64,7 +64,7 @@ const operation: VaultOperation = {
   created_at_ns: "1",
   expires_at_ns: "100000000000",
   execute_after_ns: null,
-  visa_authorized: false,
+  authorized: false,
   cosigned_by: null,
   possibly_signed_at_ns: null,
   state: "Prepared",

@@ -5,7 +5,6 @@
 import type { PrismaClient } from "@euthyna/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
@@ -58,7 +57,7 @@ describe("activity", () => {
         findMany: async () => [1, 2].map((n) => ({ kind: "bank", opId: opHex(n), txHash: `tx-${n}`, at: new Date(Date.UTC(2026, 10, 1, 10, n)) })),
       },
     } as unknown as PrismaClient;
-    const service = new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, { proposalBondYocto: "1", proposalPeriodNs: "1", txIndexerUrl: "https://index.invalid" } as OmniRolesConfig);
+    const service = new OmniRolesService(prisma, near, { proposalBondYocto: "1", proposalPeriodNs: "1", txIndexerUrl: "https://index.invalid" } as OmniRolesConfig);
 
     await service.activity("org");
     expect(payoutReads.sort()).toEqual([opHex(1), opHex(2)]);
@@ -89,7 +88,7 @@ describe("activity", () => {
       vaultTxRead: { findMany: async () => [] },
       vaultOperationLog: { findMany: async () => Array.from({ length: 30 }, (_, n) => ({ kind: "bank", opId: opHex(n + 1), txHash: `tx-${n}`, at: new Date(Date.UTC(2026, 10, 1, 10, n)) })) },
     } as unknown as PrismaClient;
-    const service = new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, { proposalBondYocto: "1", proposalPeriodNs: "1", txIndexerUrl: "https://index.invalid" } as OmniRolesConfig);
+    const service = new OmniRolesService(prisma, near, { proposalBondYocto: "1", proposalPeriodNs: "1", txIndexerUrl: "https://index.invalid" } as OmniRolesConfig);
     await service.activity("org");
     expect(peak).toBe(2);
   });

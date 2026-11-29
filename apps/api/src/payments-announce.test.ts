@@ -16,7 +16,7 @@ function fixture(operation: Record<string, unknown>, existing = false, sealed: s
     },
   };
   const near = { getOperation: async () => operation };
-  const service = new PaymentService(prisma as never, near as never, {} as never, {} as never, {} as never, sealed);
+  const service = new PaymentService(prisma as never, near as never, {} as never, {} as never, sealed);
   return { service, created };
 }
 

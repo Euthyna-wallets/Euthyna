@@ -28,7 +28,7 @@ describe("MandateMcpTools", () => {
         },
         warnings: [],
       }),
-      requestVisa: async () => ({ status: 200, body: { visa: { op_id: opId }, signature: "sig" } }),
+      checkPayment: async () => ({ status: 200, body: { ok: true } }),
       recordAuthorization: async () => ({}),
       recordCancellation: async () => {
         calls.push("record_cancellation");
@@ -57,13 +57,13 @@ describe("MandateMcpTools", () => {
     };
     const api: AgentApiGateway = {
       gasQuote: async () => { throw new Error("check must not quote gas"); },
-      requestVisa: async () => ({ status: 500, body: {} }),
+      checkPayment: async () => ({ status: 500, body: {} }),
       recordAuthorization: async () => ({}),
       recordCancellation: async () => ({}),
       status: async () => ({}),
       check: async (request) => {
         checked.push(request as unknown as Record<string, unknown>);
-        return { allowed: false, refusedBy: "guard", reason: "GUARD:guard_refused:x", explanation: "Guard: x", requires_delay: false, requires_cosign: false };
+        return { allowed: false, refusedBy: "api", reason: "CHECK:recipient_refused:x", explanation: "Check: x", requires_delay: false, requires_cosign: false };
       },
       mandate: async () => ({ role: "suppliers", budgets: [] }),
     };
@@ -73,7 +73,7 @@ describe("MandateMcpTools", () => {
       recipient: "0x2222222222222222222222222222222222222222",
       amount: "5",
       reference: "INV-2",
-    })).resolves.toMatchObject({ allowed: false, refusedBy: "guard" });
+    })).resolves.toMatchObject({ allowed: false, refusedBy: "api" });
     expect(checked[0]).toMatchObject({ chain_id: 84532, allowance_amount: "5", value: "0", reference: "INV-2" });
     await tools.check({ to: "0x3333333333333333333333333333333333333333", data: "0x617ba037", allowanceAmount: "10", chainId: 11155111, reference: "AAVE-1" });
     expect(checked[1]).toMatchObject({ chain_id: 11155111, calldata: [0x61, 0x7b, 0xa0, 0x37], allowance_amount: "10" });

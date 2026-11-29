@@ -70,7 +70,7 @@ export interface VaultOperation {
   created_at_ns: string;
   expires_at_ns: string;
   execute_after_ns: string | null;
-  visa_authorized: boolean;
+  authorized: boolean;
   cosigned_by: string | null;
   possibly_signed_at_ns: string | null;
   state: "Prepared" | "Queued" | "PossiblySigned" | "Confirmed" | "Failed" | "Cancelled" | "Vetoed" | "Expired" | "Unconfirmed";
@@ -79,31 +79,5 @@ export interface VaultOperation {
   cancellation: CancellationAttempt | null;
 }
 
-export interface GuardVisa {
-  client_id: string;
-  op_id: Bytes32;
-  tx_digest: Bytes32;
-  agent: string;
-  role: string;
-  reference: string;
-  policy_version: number;
-  registry_version: number;
-  visa_nonce: number;
-  expires_at_ns: string;
-}
-
-export interface StatusReport {
-  client_id: string;
-  op_id: Bytes32;
-  kind: "Confirmed" | "Failed";
-  tx_hash: Bytes32;
-  report_nonce: number;
-  block_number: number;
-}
-export interface SignedPayload<T> {
-  report?: T;
-  visa?: T;
-  signature: string;
-}
 
 

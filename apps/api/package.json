@@ -6,7 +6,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "dev": "tsx watch src/server.ts",
-    "confirm:operation": "tsx src/confirm-operation.ts",
     "deploy:dao-factory": "tsx src/deploy-dao-factory.ts",
     "worker": "tsx src/worker.ts",
     "sealed": "tsx src/sealed/watch.ts",

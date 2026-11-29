@@ -44,7 +44,7 @@ export class RegistryService {
     return state?.version ?? 0;
   }
 
-  /** Active supplier wallets on a chain: what the Guard accepts as a transfer recipient. */
+  /** Active supplier wallets on a chain: what `pay` accepts as a transfer recipient. */
   async activeSupplierWallets(organizationId: string, chainId: number) {
     const wallets = await this.prisma.supplierWallet.findMany({
       where: { organizationId, chainId, active: true, supplier: { active: true } },

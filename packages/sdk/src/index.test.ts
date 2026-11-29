@@ -62,9 +62,9 @@ function fixture(apiStatus = 200) {
         warnings: [],
       };
     },
-    requestVisa: async () => {
-      calls.push("visa");
-      if (apiStatus === 200) return { status: 200, body: { visa: { op_id: opId }, signature: "signature" } };
+    checkPayment: async () => {
+      calls.push("check");
+      if (apiStatus === 200) return { status: 200, body: { ok: true } };
       if (apiStatus === 202) return { status: 202, body: { escalationId: "esc-1", reasons: ["bank details changed"] } };
       return { status: 422, body: { error: "recipient_not_allowed", message: "recipient not allowed" } };
     },
@@ -90,7 +90,7 @@ describe("MandateAgentClient", () => {
     });
     expect(calls).toEqual([
       "prepare",
-      "visa",
+      "check",
       "authorize",
       "record_authorization:near-authorize-hash",
     ]);
@@ -108,7 +108,7 @@ describe("MandateAgentClient", () => {
     expect(calls).toEqual([
       "gas_quote",
       "prepare",
-      "visa",
+      "check",
       "authorize",
       "record_authorization:near-authorize-hash",
     ]);
@@ -116,7 +116,7 @@ describe("MandateAgentClient", () => {
   it("does not authorize a refusal and releases the prepared operation", async () => {
     const refused = fixture(422);
     await expect(refused.client.pay(intent)).resolves.toMatchObject({ outcome: "refused" });
-    expect(refused.calls).toEqual(["prepare", "visa", "cancel_prepared"]);
+    expect(refused.calls).toEqual(["prepare", "check", "cancel_prepared"]);
   });
 
   it("lets the agent call cancel_nonce and registers its NEAR hash", async () => {
@@ -222,7 +222,7 @@ describe("revenue sharing by an agent", () => {
     };
     const api = {
       gasQuote: async () => { throw new Error("unused"); },
-      requestVisa: async () => ({ status: 200, body: { visa: { op: 1 }, signature: "sig" } }),
+      checkPayment: async () => ({ status: 200, body: { ok: true } }),
       recordAuthorization: async () => ({}),
       recordCancellation: async () => ({}),
       status: async () => ({}),

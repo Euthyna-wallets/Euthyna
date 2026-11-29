@@ -6,7 +6,6 @@
 import type { PrismaClient } from "@euthyna/db";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 import { currentLane, inBackground, RpcLimiter } from "./rpc-limiter.js";
@@ -67,7 +66,7 @@ function world(now: { ms: number }) {
     },
     operation: { findUnique: async () => null, create: async () => ({}) },
   } as unknown as PrismaClient;
-  const service = new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, { proposalBondYocto: "1", proposalPeriodNs: "1" } as OmniRolesConfig);
+  const service = new OmniRolesService(prisma, near, { proposalBondYocto: "1", proposalPeriodNs: "1" } as OmniRolesConfig);
   return { service, reads, executed, lanes, rules, standing, payouts, follow, active, calls, banks, refuse, duringRead };
 }
 
@@ -301,35 +300,35 @@ describe("rule activation job", () => {
     // A console tab asking every 10 s for four minutes: one read of each.
     for (let second = 0; second < 240; second += 10) {
       vi.setSystemTime(now.ms + second * 1_000);
-      await ask("get_policy"); await ask("get_allowance"); await ask("visa_public_key");
+      await ask("get_policy"); await ask("get_allowance"); await ask("code_source");
     }
-    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("visa_public_key")]).toEqual([1, 1, 1]);
+    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("code_source")]).toEqual([1, 1, 1]);
     // An agent pays: only what an operation changes is read again.
     service.notice(vault, "agent");
-    await ask("get_policy"); await ask("get_allowance"); await ask("visa_public_key");
-    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("visa_public_key")]).toEqual([1, 2, 1]);
+    await ask("get_policy"); await ask("get_allowance"); await ask("code_source");
+    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("code_source")]).toEqual([1, 2, 1]);
     // A vote: the DAO and the rules too, not what only an upgrade changes.
     service.notice(vault, "vote");
-    await ask("get_policy"); await ask("get_allowance"); await ask("visa_public_key");
-    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("visa_public_key")]).toEqual([2, 3, 1]);
+    await ask("get_policy"); await ask("get_allowance"); await ask("code_source");
+    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("code_source")]).toEqual([2, 3, 1]);
     // A rule ran (an upgrade, say): everything.
     service.notice(vault, "rule");
-    await ask("get_policy"); await ask("get_allowance"); await ask("visa_public_key");
-    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("visa_public_key")]).toEqual([3, 4, 2]);
+    await ask("get_policy"); await ask("get_allowance"); await ask("code_source");
+    expect([chainReads("get_policy"), chainReads("get_allowance"), chainReads("code_source")]).toEqual([3, 4, 2]);
     // Without any notice, a read is at most five minutes old (what does not pass through this server).
     vi.setSystemTime(now.ms + 240_000 + 5 * 60_000 + 1_000);
     await ask("get_policy");
     expect(chainReads("get_policy")).toBe(4);
     // A page reloaded (F5), or a new tab: fresh reads, once; the same page asking again changes nothing.
     expect(service.pageOpened("org-2", "page-a")).toBe(true);
-    await ask("get_policy"); await ask("visa_public_key");
+    await ask("get_policy"); await ask("code_source");
     expect(service.pageOpened("org-2", "page-a")).toBe(false);
     // A second reload three seconds later is served what the first one just read.
     vi.setSystemTime(now.ms + 240_000 + 5 * 60_000 + 4_000);
     expect(service.pageOpened("org-2", "page-b")).toBe(false);
-    await ask("get_policy"); await ask("visa_public_key");
+    await ask("get_policy"); await ask("code_source");
     // What only an upgrade changes is not read again by a reload.
-    expect([chainReads("get_policy"), chainReads("visa_public_key")]).toEqual([5, 2]);
+    expect([chainReads("get_policy"), chainReads("code_source")]).toEqual([5, 2]);
     // A reload later reads again.
     vi.setSystemTime(now.ms + 240_000 + 5 * 60_000 + 20_000);
     expect(service.pageOpened("org-2", "page-c")).toBe(true);

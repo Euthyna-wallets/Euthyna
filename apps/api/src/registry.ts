@@ -4,25 +4,27 @@ import { bytesToAddress } from "./evm.js";
 import type { VaultOperation } from "./types.js";
 
 /**
- * What the Guard knows that the vault does not: which addresses are real
+ * What the API knows that the vault does not: which addresses are real
  * suppliers (names, four-eyes registry) and which is the company's own wallet.
- * The vault already enforced the role (contracts, functions, parameters, budgets).
+ * The vault enforces the role (contracts, functions, parameters, budgets);
+ * this is an advisory check for an agent that pays through `pay` (#241: no
+ * visa, so an agent calling the vault itself skips it; `suppliersOnly` puts
+ * the same list on chain).
  */
-export interface GuardContext {
+export interface RecipientContext {
   suppliers: Array<{ id: string; name: string; address: Address }>;
   companyWallet: Address | null;
 }
 
-export type GuardDecision =
+export type RecipientDecision =
   | { decision: "approve"; vendorId: string | null; vendorName: string | null }
   | { decision: "refuse"; reasons: string[] };
 
 /**
- * Off-chain second check before the Guard signs a visa. Either it passes or the
- * operation is refused: there is no human escalation. Anything else must be
- * voted by the DAO as a transaction proposal.
+ * Either it passes or the payment is refused: there is no human escalation.
+ * Anything else must be voted by the DAO as a transaction proposal.
  */
-export function evaluateOperation(context: GuardContext, operation: VaultOperation): GuardDecision {
+export function evaluateOperation(context: RecipientContext, operation: VaultOperation): RecipientDecision {
   let transfer: { recipient: Address; amount: bigint } | null = null;
   try {
     const decoded = decodeFunctionData({ abi: erc20Abi, data: bytesToHex(Uint8Array.from(operation.request.calldata)) });

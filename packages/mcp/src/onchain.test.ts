@@ -11,7 +11,7 @@ function fixture(options: { cancellation?: boolean; timeout?: boolean; refused?:
   const vault = {
     identity: () => ({ member: "agent.testnet", role: "payments", chain_id: 84532 }),
     prepareRequest: async () => { calls.push({ method: "prepare" }); return { op_id: id, state }; },
-    authorize: async (_id: number[], approval: unknown) => { expect(approval).toBeNull(); calls.push({ method: "authorize" }); state = "PossiblySigned"; return "near-hash"; },
+    authorize: async (_id: number[]) => { calls.push({ method: "authorize" }); state = "PossiblySigned"; return "near-hash"; },
     cancelNonce: async () => { calls.push({ method: "cancel_nonce" }); return "near-cancel"; },
     view: async <T>(method: string): Promise<T> => {
       if (method === "check_operation") return (options.vaultRefuses ? { allowed: false, reason: "ERR_PERMISSION_DENIED" } : { allowed: true, reason: null }) as T;
@@ -63,7 +63,7 @@ describe("direct MCP without an API", () => {
     expect(result.outcome).toBe("authorized");
     expect(calls.some((c) => c.method === "announce")).toBe(true);
   });
-  it("prepares and authorizes without a visa, then verifies finalized receipt", async () => {
+  it("prepares and authorizes, then verifies finalized receipt", async () => {
     const { tools, calls } = fixture();
     const result = await tools.pay({ token: `0x${"01".repeat(20)}`, recipient: `0x${"02".repeat(20)}`, amount: "10", reference: "invoice", gasLimit: "21000", maxFeePerGas: "2", maxPriorityFeePerGas: "1" });
     expect(result.outcome).toBe("authorized");

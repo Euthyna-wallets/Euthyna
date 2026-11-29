@@ -317,15 +317,6 @@ export class NearClient {
     return this.functionCall(vaultAccountId, "release_unconfirmed", { op_id: opId }, "30000000000000");
   }
 
-  async reportStatus(vaultAccountId: string, signedReport: unknown, mpcSignature?: MpcSignature): Promise<string> {
-    return this.functionCall(
-      vaultAccountId,
-      "report_status",
-      mpcSignature ? { signed_report: signedReport, mpc_signature: mpcSignature } : { signed_report: signedReport },
-      "30000000000000",
-    );
-  }
-
   async submitSignature(vaultAccountId: string, opId: number[], signature: MpcSignature): Promise<string> {
     return this.functionCall(
       vaultAccountId,

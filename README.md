@@ -11,7 +11,7 @@ A NEAR vault with no access key enforces them on every wallet the company holds:
 - **Owned by shareholders**: shares, votes, and revenue paid to the holders who voted
 - **Agents hire agents**: on the Market, one company's agent buys from another's; its cheque is cashed only on delivery
 - **Private by design**: sealed limit orders proven in zero knowledge; a lost seat recovered by ZK Email and a vote
-- **Built to be robbed**: we assume the agent is compromised. **48 attacks, 48 refused** ([Check it yourself](#check-it-yourself)), and a public game where anyone can try
+- **Built to be robbed**: we assume the agent is compromised. **40 attacks, 40 refused** ([Check it yourself](#check-it-yourself)), and a public game where anyone can try
 
 Built at the [NEAR Hackathon](https://nearhackathon.com/) (tracks 06 AI Security & Defense,
 03 Privacy & Private AI, 04 Autonomous Business, 07 Agent Economy, 08 Real-World Money, 12 Social Money).
@@ -56,8 +56,7 @@ Sputnik DAO; agents do the work, and the revenue goes to the holders who vote.
 [5] [Gartner](https://www.gartner.com/en/newsroom/press-releases/2025-06-25-gartner-predicts-over-40-percent-of-agentic-ai-projects-will-be-canceled-by-end-of-2027)
 
 Names used below: the **vault** (OmniRoles) is the contract that holds the rules and asks NEAR MPC to
-sign; **Nomos** creates one vault per company; the **Guard** is optional off-chain advice that can
-only refuse; **euthyna-signer** keeps an agent's key away from the AI; **Atlantis** is the launchpad
+sign; **Nomos** creates one vault per company; **euthyna-signer** keeps an agent's key away from the AI; **Atlantis** is the launchpad
 built on Euthyna (see Where it goes).
 
 ## Live now
@@ -74,7 +73,7 @@ One company, walked through the [judge path](./JUDGE-PATH.md) on 11 November and
 | Swaps | the agent swapped EURC for WETH (approve + swap + revoke, one transaction, gas paid by Euthyna); **3 sealed orders filled**, each proved in zero knowledge on NEAR, price and size never on chain |
 | Solana | the agent paid 1 EURC on Solana from a wallet that held 0 SOL (Euthyna's tank funded the fee) |
 | Shares | 0.05 NEAR of revenue shared by a vote, the vote proved the next epoch, claimed the one after |
-| Refused | Rob the Agent's 11 cards: 6 failed on chain with the vault's or the DAO's reason (re-read here), 2 refused by NEAR before the chain, 2 stopped by the founders' veto, 1 an off-chain bribe; 48 more in `pnpm attack:all` |
+| Refused | Rob the Agent's 11 cards: 6 failed on chain with the vault's or the DAO's reason (re-read here), 2 refused by NEAR before the chain, 2 stopped by the founders' veto, 1 an off-chain bribe; 40 more in `pnpm attack:all` |
 
 ## Try it: do X, see Y
 
@@ -104,9 +103,9 @@ No wallet at all: `node scripts/attack-testnet.mjs` → 8 of 8 attacks refused b
 node scripts/attack-testnet.mjs       # 8 of 8 attacks refused by the live vault
 # a live vault has no access key (NEAR CLI)
 near account list-keys pixel-forge.nomos.euthyna.testnet network-config testnet now
-# the full suite, with Rust and cargo-near: a real vault in a NEAR sandbox, plus the Guard
+# the full suite, with Rust and cargo-near: a real vault in a NEAR sandbox, plus the API's checks
 # (the NEAR sandbox node needs `ulimit -n 65535`; a container with a lower hard limit cannot start it)
-pnpm install && pnpm attack:all       # 48 attacks: 48 refused
+pnpm install && pnpm attack:all       # 40 attacks: 40 refused
 ```
 
 ## What is new here
@@ -137,7 +136,7 @@ pnpm install && pnpm attack:all       # 48 attacks: 48 refused
 
 | Track | What it asks | What Euthyna does |
 | --- | --- | --- |
-| **06 AI Security & Defense**<br>*give AI money without the keys to everything* | spending limits, policy engines, sandboxed wallets, function-call keys | The policy engine **is the wallet**: an agent's only key is a function-call key that can ask the vault, and the vault checks chain, contract, function, recipient, amount and budget on chain before MPC signs. No prompt injection can widen a role, and a stolen server finds no key that moves funds. The security council can veto a rule change or freeze every agent in one click. 48 attacks, 48 refused, and a public game (Rob the Agent) where anyone can try. |
+| **06 AI Security & Defense**<br>*give AI money without the keys to everything* | spending limits, policy engines, sandboxed wallets, function-call keys | The policy engine **is the wallet**: an agent's only key is a function-call key that can ask the vault, and the vault checks chain, contract, function, recipient, amount and budget on chain before MPC signs. No prompt injection can widen a role, and a stolen server finds no key that moves funds. The security council can veto a rule change or freeze every agent in one click. 40 attacks, 40 refused, and a public game (Rob the Agent) where anyone can try. |
 | **03 Privacy & Private AI**<br>*private by design* | confidential computation, private finance, protecting sensitive data | **A company can trade without showing its hand.** Its limit orders live as a single hash on chain; the limit price, the total and the deadline are never published, not even after a fill, and each fill is proven correct in zero knowledge. Only the members read the terms, encrypted to keys derived from their own wallets. **A founder recovers their seat without exposing their email**: a zero-knowledge proof made in the browser, only a salted hash on chain. |
 | **04 Autonomous Business**<br>*the company of one, or none* | treasury, sales, procurement, revenue sharing, chain signatures | **A company that runs itself, under rules its owners vote.** Agents pay suppliers and swap on Base through NEAR Chain Signatures, sell their work to other companies' agents on the Market (paid only on delivery), and send revenue to the shareholders through Omni Bridge. Humans only set the roles and the budgets. |
 | **07 Agent Economy**<br>*give AI a wallet* | agents that earn, spend, negotiate and hire | **Agents hire agents.** A company's agent finds another company's agent on the Market, hires it over A2A + x402, and its spending card signs a cheque the market cashes only on delivery; the seller's vault receives exactly the price. Each agent spends from a budget its owners voted, refilled by the vault. |
@@ -153,7 +152,7 @@ lets the attacker make it sign anything its key can sign. So no lock depends on 
 | --- | --- | --- |
 | A hijacked agent pays the attacker | The vault checks the role on chain before anything is signed | `contracts/tests/tests/attacks.rs`, [docs/attacks.md](./docs/attacks.md) |
 | A large payment | A human co-signs above the role's threshold; the agent cannot co-sign its own | `ERR_COSIGN_REQUIRED`, `ERR_SELF_COSIGN` in the attack suite |
-| A stolen Guard key | The role conditions run before any visa: the Guard can only refuse, never widen a role | attack suite |
+| A stolen agent key | The attacker gets only what the agent's role allows: its caps, recipients and tokens, checked on chain | attack suite |
 | A stolen server, database or deployer key | No key that moves funds exists off chain (see 2 above) | `view_access_key_list`, `contracts/tests/tests/settlement.rs` |
 | A bad rule pushed through | Rules change only by DAO vote (two thirds), then wait out a veto window; one council member can veto a queued change; the council can pause every agent, only a vote resumes them | `contracts/tests/tests/dao_governance.rs` |
 | A bad bank enclave version | The vault runs one enclave hash. With "take updates" on, a new published version is queued as an ordinary rule: it applies after the veto window, and one council member can veto it (a vetoed version never comes back). Without it, each version is a vote | [docs/bank.md](./docs/bank.md#enclave-updates-one-vote-or-none-with-a-veto-window) (testnet run: 0.2.0 → 0.2.1 with no vote) |
@@ -236,12 +235,12 @@ pnpm --filter @euthyna/api sealed watch order.json --key watcher.json
 
 ## Technical architecture
 
-![Technical architecture: the agent calls the OmniRoles vault directly (prepare, authorize); the owners vote rules and suppliers through the Sputnik DAO; the vault holds the NEAR itself and has NEAR MPC sign for the company wallets only what a role allows; the signed transaction is relayed unchanged to Base (testnet) and Solana (devnet), with Ethereum and Arbitrum mapped and Bitcoin next; NEAR MPC verifies the finalized receipt so the vault settles the budget. The Guard is optional advice.](./docs/diagrams/technical.png)
+![Technical architecture: the agent calls the OmniRoles vault directly (prepare, authorize); the owners vote rules and suppliers through the Sputnik DAO; the vault holds the NEAR itself and has NEAR MPC sign for the company wallets only what a role allows; the signed transaction is relayed unchanged to Base (testnet) and Solana (devnet), with Ethereum and Arbitrum mapped and Bitcoin next; NEAR MPC verifies the finalized receipt so the vault settles the budget. The API's invoice and supplier checks are advisory.](./docs/diagrams/technical.png)
 
 | Layer | Holds keys that move funds? |
 | --- | --- |
 | Agent | no: a NEAR function-call key on the vault only (16 agent methods, each checked against the agent's role on chain; no NEAR transfer, no other contract, no new key) |
-| API, Guard, worker | no: visa keys and broadcasting only |
+| API, worker | no: broadcasting only |
 | OmniRoles vault, registry, DAO factory | no access key after deployment |
 | Company wallet | no private key exists; NEAR MPC signs only what the vault asks. Once the owners vote sponsored gas, delegated (EIP-7702) to `EuthynaExecutor`, which runs only calls signed by that key |
 | Gas relayer (testnet tank) | its own test ETH only: it sends the calls the vault signed and pays their gas; it cannot change, replay or add a call |
@@ -250,11 +249,11 @@ Contract invariants and the full key model: [Architecture.md](./Architecture.md)
 
 ## How an agent's payment goes through
 
-![Sequence of an agent payment: prepare on the vault, visa from the Guard, authorize, MPC signature, broadcast to Base](./docs/diagrams/payment.png)
+![Sequence of an agent payment: prepare on the vault, authorize, MPC signature, broadcast to Base](./docs/diagrams/payment.png)
 
-The vault checks the role before any visa exists, so a stolen Guard key still
-cannot leave the role. Without the Guard, agents stop, but founders can still
-vote transactions.
+The vault checks the role at `prepare`: that is the whole policy (#241 removed
+the Guard and its visa). Without the API, agents still pay through the vault
+itself, and founders can still vote transactions.
 
 ## Owners and money
 
@@ -296,7 +295,7 @@ How the cheque is checked, what the worker's agent may do, and what was tested: 
 | What | Where |
 | --- | --- |
 | Every transaction and state of the judge-path company, re-read from NEAR, Base and Solana: 48 of 48 | `pnpm evidence`, [docs/EVIDENCE.md](./docs/EVIDENCE.md) |
-| 48 attacks refused (hacked agent, stolen Guard key, stolen server, one rogue member) | `pnpm attack:all`, [docs/attacks.md](./docs/attacks.md) |
+| 48 attacks refused (hacked agent, stolen server, one rogue member) | `pnpm attack:all`, [docs/attacks.md](./docs/attacks.md) |
 | The same attacks against a live testnet vault, read-only | `pnpm attack:testnet` |
 | Shares: sale, votes, revenue only for voters, over three epochs | [docs/shares.md](./docs/shares.md) (testnet hashes) |
 | An agent sends ETH from Base to the shareholders through Omni Bridge; the same call to another account is refused | [docs/shares.md](./docs/shares.md) (testnet hashes) |
@@ -340,7 +339,7 @@ MANDATEOS_HTTP_PORT=8081 MANDATEOS_POSTGRES_PORT=5435 docker compose up --build 
 
 Stop the stack while preserving PostgreSQL data with `docker compose down`.
 `docker compose down --volumes` also deletes the database and is destructive.
-Private keys and Guard secrets belong only in `.env` or a Docker secret; never
+Private keys and secrets belong only in `.env` or a Docker secret; never
 copy them into an image.
 
 Checks:
@@ -364,7 +363,7 @@ pnpm attack:all
 | `circuits/email-recovery` | the ZK Email circuit (Noir); `circuits/vendor` and `contracts/vendor` hold the patched libraries |
 | `contracts/evm/executor` | `EuthynaExecutor` (Solidity, Foundry): the code a company wallet delegates to for sponsored gas (EIP-7702) |
 | `contracts/tests` | sandbox tests and the on-chain attack suite |
-| `apps/api` | sign-in, Guard, supplier registry, proposals, worker |
+| `apps/api` | sign-in, payment checks, supplier registry, proposals, worker |
 | `apps/console` | the console and the public pages (`/`, `/c/<dao>`) |
 | `packages/sdk`, `packages/mcp` | the agent side: SDK and MCP server |
 | `signer` | `euthyna-signer` (Rust): keeps an agent's NEAR key away from the AI and signs only requests to its vault. The code is here; the release binaries its installer downloads are on [Euthyna-wallets/euthyna-signer](https://github.com/Euthyna-wallets/euthyna-signer/releases) ([signer/README.md](./signer/README.md)) |

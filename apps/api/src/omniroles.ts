@@ -5,7 +5,7 @@ import { hexToBytes } from "viem";
  *
  * Trust model: the server pays and submits the deployment, but every result is
  * re-read on chain (`status().checks`): DAO members and threshold, vault code
- * hash, vault without access keys, owner = DAO, Guard keys. Rule changes only
+ * hash, vault without access keys, owner = DAO. Rule changes only
  * happen through DAO proposals signed by members; the server never holds a key
  * that moves funds.
  */
@@ -69,7 +69,6 @@ import { usdPrices, usdValue } from "./prices.js";
 import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseUnits, type Hex, type PublicClient } from "viem";
 
 import { chainClient, estimateCalls, GasEstimateError, rpcUrls, type GasCall } from "./evm-gas.js";
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { inBackground } from "./rpc-limiter.js";
 import type { NoticeReason } from "./vault-notices.js";
@@ -223,7 +222,7 @@ const AWAITED_AFTER_NOTICE_MS = 2 * 60_000;
 
 type ViewClass = "static" | "governance" | "operations";
 /** What only a vault upgrade or a rule changes, and the accounts' keys and code. */
-const STATIC_VIEWS = new Set(["code_source", "visa_public_key", "status_public_key", "get_bank_box_key", "get_bank_signer_source", "#keys", "#account"]);
+const STATIC_VIEWS = new Set(["code_source", "get_bank_box_key", "get_bank_signer_source", "#keys", "#account"]);
 /** What a vote or a rule changes: the DAO, the rule queue, roles, the bank's settings. */
 const GOVERNANCE_VIEWS = new Set([
   "get_policy", "get_proposals", "get_last_proposal_id", "delegation_total_supply", "delegation_balance_of",
@@ -562,8 +561,6 @@ export class OmniRolesService {
   constructor(
     private readonly prisma: PrismaClient,
     private readonly near: NearClient,
-    private readonly visaSigner: KmsSigner,
-    private readonly statusSigner: KmsSigner,
     private readonly config: OmniRolesConfig,
     private readonly chain: OmniRolesChain = new RpcOmniRolesChain(config.baseRpcUrl, config.extraRpcUrls),
   ) {}
@@ -727,8 +724,6 @@ export class OmniRolesService {
         client_id: plan.daoAccountId.split(".")[0],
         owner_id: plan.daoAccountId,
         mpc_contract_id: this.config.mpcContractId,
-        visa_public_key: Buffer.from(await this.visaSigner.publicKey()).toString("base64"),
-        status_public_key: Buffer.from(await this.statusSigner.publicKey()).toString("base64"),
         policy_version: 1,
         registry_version: 1,
         operation_ttl_ns: this.config.operationTtlNs,
@@ -1185,15 +1180,13 @@ export class OmniRolesService {
     const versions = this.view<string>(treasury.vaultAccountId, "code_source").catch(() => this.config.nomosId)
       .then(async (source) => ({ source, published: (await this.vaultVersions(source).catch(() => [])).map((version) => version.codeHash) }));
     const planned = this.plan(organizationId, treasury.daoAccountId.split(".")[0] ?? "company").catch(() => null);
-    const [daoPolicy, daoKeys, vaultAccount, vaultKeys, owner, council, visa, status, wallet, paused] = await Promise.all([
+    const [daoPolicy, daoKeys, vaultAccount, vaultKeys, owner, council, wallet, paused] = await Promise.all([
       this.view<{ roles: Array<{ name: string; kind: unknown }>; default_vote_policy: { threshold: unknown } }>(treasury.daoAccountId, "get_policy").catch(() => null),
       this.cached("keys", treasury.daoAccountId).catch(() => null),
       this.cached("account", treasury.vaultAccountId).catch(() => null),
       this.cached("keys", treasury.vaultAccountId).catch(() => null),
       this.view<string>(treasury.vaultAccountId, "owner_id").catch(() => null),
       this.view<string[]>(treasury.vaultAccountId, "council").catch(() => null),
-      this.view<string>(treasury.vaultAccountId, "visa_public_key").catch(() => null),
-      this.view<string>(treasury.vaultAccountId, "status_public_key").catch(() => null),
       this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: treasury.baseChainId }).catch(() => null),
       this.view<boolean>(treasury.vaultAccountId, "is_paused").catch(() => false),
     ]);
@@ -1205,8 +1198,6 @@ export class OmniRolesService {
     const expectedMembers = (plan?.council.map((member) => member.nearAccountId) ?? []).sort();
     const { source: codeSource, published } = await versions;
     const vaultCode = vaultAccount?.code_hash ?? "missing";
-    const visaKey = Buffer.from(await this.visaSigner.publicKey()).toString("base64");
-    const statusKey = Buffer.from(await this.statusSigner.publicKey()).toString("base64");
     const check = (label: string, expected: unknown, actual: unknown): Check => ({
       label,
       expected: String(expected),
@@ -1225,8 +1216,6 @@ export class OmniRolesService {
       check("Vault has no access key (no one can replace its code)", 0, vaultKeys?.keys.length ?? "unreadable"),
       check("Vault is owned by the DAO", treasury.daoAccountId, owner ?? "unreadable"),
       check("Security council is the DAO members", expectedMembers.join(", "), [...(council ?? [])].sort().join(", ")),
-      check("Guard visa key", visaKey, visa ?? "unreadable"),
-      check("Guard status key", statusKey, status ?? "unreadable"),
     ];
     const walletAddress = wallet?.address ? getAddress(hexOf(wallet.address)) : null;
     if (walletAddress && treasury.status === "wallet_pending" && checks.every((item) => item.ok)) {
@@ -2400,13 +2389,13 @@ export class OmniRolesService {
 
   /**
    * Dry run for an agent: the vault's verdict (on chain), then, when the role
-   * allows it, the Guard's (suppliers, reused references). Nothing is reserved.
+   * allows it, the API's checks (suppliers, reused references). Nothing is reserved.
    */
   async checkOperation(
     organizationId: string,
     agent: { agentId: string; nearAccountId: string; role: string },
     request: Record<string, unknown>,
-    guard?: () => Promise<{ code: string; reasons: string[] } | null>,
+    checks?: () => Promise<{ code: string; reasons: string[] } | null>,
   ) {
     const treasury = await this.requireTreasury(organizationId);
     // Never cached: an agent must see the vault's current budgets and rules.
@@ -2415,12 +2404,12 @@ export class OmniRolesService {
       "check_operation",
       { role: agent.role, member: agent.nearAccountId, request },
     );
-    const refusedByGuard = vault.allowed && guard ? await guard() : null;
+    const refusedByChecks = vault.allowed && checks ? await checks() : null;
     const result = {
       ...vault,
-      allowed: vault.allowed && !refusedByGuard,
-      reason: refusedByGuard ? `GUARD:${refusedByGuard.code}:${refusedByGuard.reasons.join("; ")}` : vault.reason,
-      refusedBy: refusedByGuard ? "guard" as const : vault.allowed ? null : "vault" as const,
+      allowed: vault.allowed && !refusedByChecks,
+      reason: refusedByChecks ? `CHECK:${refusedByChecks.code}:${refusedByChecks.reasons.join("; ")}` : vault.reason,
+      refusedBy: refusedByChecks ? "api" as const : vault.allowed ? null : "vault" as const,
     };
     {
       // Both outcomes are logged: the activity page shows what agents asked for, allowed or not.
@@ -3065,9 +3054,10 @@ export class OmniRolesService {
 
 /** Plain-English reason for a vault refusal code. */
 export function explainRefusal(reason: string): string {
-  // Guard refusals carry their own sentence: GUARD:<code>:<reasons>.
-  const guard = reason.match(/^GUARD:[a-z_]+:(.*)$/s);
-  if (guard) return `Guard: ${guard[1]}`;
+  // The API's refusals carry their own sentence: CHECK:<code>:<reasons>;
+  // GUARD:<code>:<reasons> is the same, as recorded before #241.
+  const checked = reason.match(/^(?:CHECK|GUARD):[a-z_]+:(.*)$/s);
+  if (checked) return `Check: ${checked[1]}`;
   const status = reason.match(/"status":"([a-zA-Z]+)"/)?.[1];
   const byStatus: Record<string, string> = {
     parameterNotAllowed: "a parameter is not allowed by the role (recipient, token or address)",

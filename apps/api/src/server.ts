@@ -5,14 +5,12 @@ import { serve } from "@hono/node-server";
 import { prisma } from "@euthyna/db";
 import { AgentProvisioningService } from "./agent-provisioning.js";
 import { BaseGasEstimator } from "./base-gas.js";
-import { Guard } from "./guard.js";
 import { createApp } from "./app.js";
 import { PrismaPairingStore } from "./pairings.js";
 import { createAuth } from "./auth.js";
 import { hasFullAccessKey } from "./near-auth.js";
 import { BetterAuthGateway } from "./auth-gateway.js";
 import { loadEnv } from "./env.js";
-import { EnvKmsSigner } from "./kms.js";
 import { NearClient } from "./near.js";
 import { RegistryService } from "./registry-db.js";
 import { PaymentService } from "./payments.js";
@@ -32,13 +30,6 @@ import { AgentGasKeeper } from "./agent-gas.js";
 import { BankService } from "./bank/service.js";
 
 const env = loadEnv();
-const visaSigner = new EnvKmsSigner(
-  Uint8Array.from(Buffer.from(env.GUARD_VISA_ED25519_PRIVATE_KEY_BASE64, "base64")),
-);
-const statusSigner = new EnvKmsSigner(
-  Uint8Array.from(Buffer.from(env.GUARD_STATUS_ED25519_PRIVATE_KEY_BASE64, "base64")),
-);
-const guard = new Guard(visaSigner, statusSigner);
 const near = new NearClient(env);
 const gasEstimator = BaseGasEstimator.fromRpc(env.BASE_SEPOLIA_RPC_URL, {
   gasLimit: BigInt(env.BASE_TX_GAS_LIMIT_CAP),
@@ -73,8 +64,8 @@ const agentProvisioning = new AgentProvisioningService(
   env.NEAR_SEALED_CREDIT_YOCTO,
 );
 const registryService = new RegistryService(prisma);
-const payments = new PaymentService(prisma, near, guard, registryService, gasEstimator, env.SEALED_ORDERS_ACCOUNT_ID || null);
-const omniroles = new OmniRolesService(prisma, near, visaSigner, statusSigner, {
+const payments = new PaymentService(prisma, near, registryService, gasEstimator, env.SEALED_ORDERS_ACCOUNT_ID || null);
+const omniroles = new OmniRolesService(prisma, near, {
   nearNetwork: env.NEAR_NETWORK_ID,
   daoFactoryId: env.DAO_FACTORY_ID,
   nomosId: env.NOMOS_ID,

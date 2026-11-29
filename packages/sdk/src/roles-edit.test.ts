@@ -21,7 +21,6 @@ function onChain(draft: RoleDraft, extra: Partial<ChainRole> = {}): ChainRole {
 
 const full: RoleDraft = {
   name: "desk",
-  guardRequired: false,
   suppliersOnly: false,
   blocks: [
     { kind: "payments", token: USDC, recipients: [{ address: "0x1111111111111111111111111111111111111111", label: "" }, { address: "0x2222222222222222222222222222222222222222", label: "" }], budget: { amount: "100", periodDays: 30 } },
@@ -45,10 +44,10 @@ describe("editing a role", () => {
 
   it("rebuilds a suppliers-only transfer role and a revenue role", () => {
     const suppliers: RoleDraft = { name: "pay", suppliersOnly: true, blocks: [{ kind: "payments", token: USDC, recipients: [], budget: { amount: "5", periodDays: 7 } }], members: [] };
-    expect(strip(roleDraftFromChain(onChain(suppliers), BASE_SEPOLIA)!)).toEqual(strip({ ...suppliers, guardRequired: false }));
+    expect(strip(roleDraftFromChain(onChain(suppliers), BASE_SEPOLIA)!)).toEqual(strip({ ...suppliers}));
     const revenue: RoleDraft = { name: "rev", blocks: [{ kind: "share-revenue", sharesAccountId: "acme.shares.testnet", budget: { amount: "0.01", periodDays: 7 } }], members: [] };
     expect(roleDraftFromChain(onChain(revenue), BASE_SEPOLIA)).toBeNull(); // shares account unknown
-    expect(strip(roleDraftFromChain(onChain(revenue, { sharesAccountId: "acme.shares.testnet" }), BASE_SEPOLIA)!)).toEqual(strip({ ...revenue, guardRequired: false, suppliersOnly: false }));
+    expect(strip(roleDraftFromChain(onChain(revenue, { sharesAccountId: "acme.shares.testnet" }), BASE_SEPOLIA)!)).toEqual(strip({ ...revenue, suppliersOnly: false }));
   });
 
   it("refuses to edit a role it cannot rebuild exactly", () => {
