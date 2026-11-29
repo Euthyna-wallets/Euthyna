@@ -149,6 +149,9 @@ fn two_of_three_needs_two_distinct_members() {
     assert!(owner.act(0, wallet(), vec![one, two]).is_some());
 }
 
+/// One way to tamper with an approval, given the owner and its keys.
+type Case<'a> = dyn Fn(&Owner, &[(SigningKey, Base64VecU8)]) -> (Action, Assertion) + 'a;
+
 #[test]
 fn refuses_what_the_passkey_did_not_approve() {
     let other = Action::Vault {
@@ -158,7 +161,7 @@ fn refuses_what_the_passkey_did_not_approve() {
             gas_tgas: 10,
         }],
     };
-    let cases: Vec<Box<dyn Fn(&Owner, &[(SigningKey, Base64VecU8)]) -> (Action, Assertion)>> = vec![
+    let cases: Vec<Box<Case<'_>>> = vec![
         // Another action than the one signed.
         Box::new(|o, k| {
             (
