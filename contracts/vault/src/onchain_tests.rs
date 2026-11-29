@@ -877,7 +877,11 @@ mod solana_flow {
     fn signs_settles_and_spends_the_budget() {
         let (mut v, key) = setup();
         context(AGENT, 3);
-        drop(v.execute_solana("payments".into(), request(OK_TO, 400_000_000, "pay-1"), None));
+        drop(v.execute_solana(
+            "payments".into(),
+            request(OK_TO, 400_000_000, "pay-1"),
+            None,
+        ));
         let op = last_op(&v, "pay-1");
         assert_eq!(
             v.allowances.get(&BUDGET_KEY).unwrap().reserved.0,
@@ -986,7 +990,10 @@ mod solana_flow {
         drop(v.execute_solana("payments".into(), request(OK_TO, 1, "lost"), None));
         let log = near_sdk::test_utils::get_logs()
             .into_iter()
-            .find_map(|line| line.strip_prefix("OMNIROLES_SOLANA_OPERATION:").map(str::to_owned))
+            .find_map(|line| {
+                line.strip_prefix("OMNIROLES_SOLANA_OPERATION:")
+                    .map(str::to_owned)
+            })
             .expect("operation logged");
         hex::decode(log).unwrap().try_into().unwrap()
     }
@@ -996,7 +1003,9 @@ mod solana_flow {
     #[test]
     fn an_unlanded_solana_transfer_frees_the_role_after_fifteen_minutes() {
         let (mut v, _) = setup();
-        assert!(v.settlement_config.unconfirmed_after_ns.0 > crate::solana::SOLANA_EXPIRED_AFTER_NS);
+        assert!(
+            v.settlement_config.unconfirmed_after_ns.0 > crate::solana::SOLANA_EXPIRED_AFTER_NS
+        );
         let op_id = unlanded(&mut v);
         context("anyone.testnet", 3 + crate::solana::SOLANA_EXPIRED_AFTER_NS);
         v.release_solana_unconfirmed(op_id);

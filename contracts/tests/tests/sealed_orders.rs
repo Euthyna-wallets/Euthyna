@@ -667,9 +667,7 @@ async fn an_agent_with_a_function_call_key_seals_from_the_vault_credit() -> Resu
 
     // No credit yet: refused before anything is read.
     let refused = seal_free(&limited).await?;
-    assert!(
-        format!("{:?}", refused.into_result().err()).contains("ERR_STORAGE_DEPOSIT")
-    );
+    assert!(format!("{:?}", refused.into_result().err()).contains("ERR_STORAGE_DEPOSIT"));
 
     // Anyone adds credit for the vault: two orders' worth.
     s.f.outsider
@@ -699,6 +697,10 @@ async fn an_agent_with_a_function_call_key_seals_from_the_vault_credit() -> Resu
         .deposit(DEPOSIT)
         .transact()
         .await;
-    assert!(other.map(|outcome| outcome.into_result().is_err()).unwrap_or(true));
+    assert!(
+        other
+            .map(|outcome| outcome.into_result().is_err())
+            .unwrap_or(true)
+    );
     Ok(())
 }
