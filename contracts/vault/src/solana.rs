@@ -224,7 +224,11 @@ pub fn associated_token_account(owner: &SolanaAddress, mint: &SolanaAddress) -> 
 }
 
 /// The associated token account for a given token program (its id is one of the seeds).
-pub fn associated_token_account_of(owner: &SolanaAddress, mint: &SolanaAddress, program: SolanaAddress) -> SolanaAddress {
+pub fn associated_token_account_of(
+    owner: &SolanaAddress,
+    mint: &SolanaAddress,
+    program: SolanaAddress,
+) -> SolanaAddress {
     for bump in (0..=255u8).rev() {
         let mut seed = Vec::with_capacity(32 * 4 + 1 + 21);
         seed.extend_from_slice(owner);
@@ -246,7 +250,11 @@ pub fn transfer_message(from: SolanaAddress, request: &SolanaTransferRequest) ->
     transfer_message_with(from, request, TokenProgram::Classic)
 }
 
-pub fn transfer_message_with(from: SolanaAddress, request: &SolanaTransferRequest, program: TokenProgram) -> Vec<u8> {
+pub fn transfer_message_with(
+    from: SolanaAddress,
+    request: &SolanaTransferRequest,
+    program: TokenProgram,
+) -> Vec<u8> {
     let amount = request.amount.0.to_le_bytes();
     match &request.asset {
         SolanaAsset::Sol => {
@@ -741,12 +749,22 @@ mod tests {
     /// devnet (read on chain) is the associated account under the Token-2022 program.
     #[test]
     fn token_2022_accounts_and_transfer_checked() {
-        let decode = |text: &str| -> SolanaAddress { bs58::decode(text).into_vec().unwrap().try_into().unwrap() };
+        let decode = |text: &str| -> SolanaAddress {
+            bs58::decode(text).into_vec().unwrap().try_into().unwrap()
+        };
         let wallet = decode("D5Yc5dRE2odPFG9kKTj2rxFL6E1fvxiuSEUyvtSfgdrW");
         let mint = decode("7D6hWbuzWmEJJmWQ7iVz3p6oxiXoQwfTCVnsqZZ4AhnF");
-        assert_eq!(bs58::encode(TOKEN_2022_PROGRAM).into_string(), "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
         assert_eq!(
-            bs58::encode(associated_token_account_of(&wallet, &mint, TOKEN_2022_PROGRAM)).into_string(),
+            bs58::encode(TOKEN_2022_PROGRAM).into_string(),
+            "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        );
+        assert_eq!(
+            bs58::encode(associated_token_account_of(
+                &wallet,
+                &mint,
+                TOKEN_2022_PROGRAM
+            ))
+            .into_string(),
             "DKEGUNxfn5wzo9TE6jYBKyPZtdP97DpZBm8RTh8z9owX"
         );
         let request = SolanaTransferRequest {
@@ -756,16 +774,25 @@ mod tests {
             recent_blockhash: [3; 32],
             reference: "r".into(),
         };
-        let message = transfer_message_with(wallet, &request, TokenProgram::Token2022 { decimals: 6 });
+        let message =
+            transfer_message_with(wallet, &request, TokenProgram::Token2022 { decimals: 6 });
         // Keys: wallet, destination, source, recipient, mint, system, Token-2022, ATA program.
         assert_eq!(&message[..4], &[1, 0, 5, 8]);
         assert_eq!(&message[4 + 32 * 6..4 + 32 * 7], &TOKEN_2022_PROGRAM);
         // Last instruction: program 6, accounts [source, mint, destination, owner],
         // TransferChecked (12), the amount, the decimals.
-        let tail: Vec<u8> = [vec![6, 4, 2, 4, 1, 0, 10, 12], 1_000_000u64.to_le_bytes().to_vec(), vec![6]].concat();
+        let tail: Vec<u8> = [
+            vec![6, 4, 2, 4, 1, 0, 10, 12],
+            1_000_000u64.to_le_bytes().to_vec(),
+            vec![6],
+        ]
+        .concat();
         assert!(message.ends_with(&tail));
         // A classic mint is unchanged.
-        assert_eq!(transfer_message_with(wallet, &request, TokenProgram::Classic), transfer_message(wallet, &request));
+        assert_eq!(
+            transfer_message_with(wallet, &request, TokenProgram::Classic),
+            transfer_message(wallet, &request)
+        );
     }
 
     #[test]
