@@ -2,7 +2,6 @@ import type { PrismaClient } from "@euthyna/db";
 import bs58 from "bs58";
 import { describe, expect, it, vi } from "vitest";
 
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
@@ -62,7 +61,6 @@ function setup(options: { daoMembers?: string[] | null; relayerYocto?: string } 
       throw new Error("the vault must be created by Nomos, not deployed by the API");
     }),
   } as unknown as NearClient;
-  const signer = { publicKey: async () => new Uint8Array(32) } as unknown as KmsSigner;
   const config = {
     nearNetwork: "testnet",
     daoFactoryId: "sputnikv2.testnet",
@@ -76,7 +74,7 @@ function setup(options: { daoMembers?: string[] | null; relayerYocto?: string } 
     proposalBondYocto: "100000000000000000000000",
     proposalPeriodNs: "604800000000000",
   } as OmniRolesConfig;
-  return { service: new OmniRolesService(prisma, near, signer, signer, config), calls, treasuries, near };
+  return { service: new OmniRolesService(prisma, near, config), calls, treasuries, near };
 }
 
 describe("company creation through Sputnik and Nomos", () => {
@@ -148,7 +146,7 @@ describe("vault upgrades", () => {
       }),
     } as unknown as NearClient;
     const config = { nomosId: NOMOS, proposalBondYocto: "100000000000000000000000", proposalPeriodNs: "604800000000000" } as OmniRolesConfig;
-    return { service: new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, config), transfers };
+    return { service: new OmniRolesService(prisma, near, config), transfers };
   }
 
   it("lists the published versions, newest first, and marks the running one", async () => {

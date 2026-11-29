@@ -94,7 +94,6 @@ model Organization {
   suppliers           Supplier[]
   consumedReferences  ConsumedReference[]
   registryChanges     RegistryChange[]
-  visas               PaymentVisa[]
   registry            RegistryVersion?
   operations          Operation[]
   auditLogs           AuditLog[]
@@ -306,18 +305,6 @@ model RegistryVersion {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("registry_version")
-}
-
-model PaymentVisa {
-  organizationId String
-  opId           String
-  visa           Json
-  signature      String
-  createdAt      DateTime     @default(now())
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-
-  @@id([organizationId, opId])
-  @@map("payment_visa")
 }
 
 model WorkerLease {

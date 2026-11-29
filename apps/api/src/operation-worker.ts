@@ -4,7 +4,6 @@ import type { Prisma, PrismaClient } from "@euthyna/db";
 import { bytesToHex, hexToBytes, type Hex } from "viem";
 
 import { onChainWalletEvmAddress } from "./agent-chain.js";
-import type { Guard } from "./guard.js";
 import { extractMpcSignatures, type NearTransactionStatus } from "./near.js";
 import { pendingAuthorization } from "./delegation-keeper.js";
 import type { WalletAuthorization } from "./gas-tank.js";
@@ -115,7 +114,6 @@ export interface WorkerNearGateway {
   settle?(vaultAccountId: string, opId: number[], blockHash: Hex, cancellation?: boolean): Promise<string>;
   settleSponsored?(vaultAccountId: string, opId: number[], log: { txHash: Hex; blockHash: Hex; blockNumber: bigint; transactionIndex: number; logIndex: number }): Promise<string>;
   releaseUnconfirmed?(vaultAccountId: string, opId: number[]): Promise<string>;
-  reportStatus(vaultAccountId: string, signedReport: unknown, mpcSignature?: MpcSignature): Promise<string>;
   expireOperation(vaultAccountId: string, opId: number[]): Promise<string>;
   cancelNonce(vaultAccountId: string, opId: number[]): Promise<string>;
   viewFunction<T>(accountId: string, methodName: string, args?: Record<string, unknown>): Promise<T>;
@@ -329,7 +327,6 @@ export class OperationWorker {
     private readonly store: WorkerStore,
     private readonly near: WorkerNearGateway,
     private readonly defaultChain: WorkerBaseGateway,
-    private readonly guard: Pick<Guard, "confirmationReport" | "failureReport">,
     private readonly config: WorkerConfig,
     private readonly now: () => Date = () => new Date(),
     /** Other EVM chains the company wallet acts on (DAO-voted transactions). */

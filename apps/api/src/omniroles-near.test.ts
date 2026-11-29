@@ -2,7 +2,6 @@ import type { PrismaClient } from "@euthyna/db";
 import { BASE_SEPOLIA, compileRole, decodeVaultCalls, NEAR_TESTNET_TOKENS, type RoleDraft } from "@euthyna/sdk/roles";
 import { describe, expect, it, vi } from "vitest";
 
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { cardOwner, nearTransferSummary, OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
@@ -31,7 +30,7 @@ function service(options: { legacy?: boolean; existing?: unknown[]; balances?: R
     }),
   } as unknown as NearClient;
   const config = { proposalBondYocto: "1", proposalPeriodNs: "1" } as OmniRolesConfig;
-  return new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, config);
+  return new OmniRolesService(prisma, near, config);
 }
 
 const refill: RoleDraft = {

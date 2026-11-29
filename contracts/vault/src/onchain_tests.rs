@@ -21,8 +21,6 @@ fn fixture(guard_required: bool, unlimited: bool) -> (Vault, OperationId) {
         "acme".into(),
         "owner.testnet".parse().unwrap(),
         "mpc.testnet".parse().unwrap(),
-        Base64VecU8(vec![7; 32]),
-        Base64VecU8(vec![8; 32]),
         1,
         1,
         1_000_000_000,
@@ -108,7 +106,7 @@ fn payment_request(reference: &str, unlimited: bool) -> OperationRequest {
     from_value(json!({"chain_id":84532,"target":vec![1;20],"value":"0","calldata":calldata,"allowance_amount":if unlimited {"0"} else {"10"},"reference":reference,"gas_limit":"21000","max_fee_per_gas":"2","max_priority_fee_per_gas":"1"})).unwrap()
 }
 fn signed(v: &mut Vault, id: OperationId) {
-    let _ = v.authorize(id, None);
+    let _ = v.authorize(id);
     v.operations.get_mut(&id).unwrap().signed_transaction = Some(vec![2, 4, 6]);
 }
 fn response(payload_hash: [u8; 32]) -> foreign::VerifyResponse {
@@ -162,10 +160,11 @@ fn unguarded_success_spends_and_frees() {
     assert!(v.wallets.get(&84532).unwrap().active_operation.is_none());
 }
 #[test]
-#[should_panic(expected = "ERR_VISA_REQUIRED")]
-fn guarded_role_refuses_no_visa() {
+/// A role voted with a Guard before #241 stays stopped until a vote without it.
+#[should_panic(expected = "ERR_GUARD_RETIRED")]
+fn a_role_voted_with_a_guard_waits_for_a_new_vote() {
     let (mut v, id) = fixture(true, false);
-    let _ = v.authorize(id, None);
+    let _ = v.authorize(id);
 }
 #[test]
 fn wrong_proof_cannot_refund() {
@@ -325,24 +324,6 @@ fn trusted_cancellation_cannot_refund() {
     v.confirm_cancellation(id, [0; 32]);
 }
 #[test]
-#[should_panic(expected = "ERR_FAILURE_REPORT_DISABLED")]
-fn agent_cannot_claim_failure() {
-    let (mut v, id) = fixture(false, false);
-    signed(&mut v, id);
-    let report = SignedStatusReport {
-        report: StatusReport {
-            client_id: "acme".into(),
-            op_id: id,
-            kind: StatusKind::Failed,
-            tx_hash: [0; 32],
-            report_nonce: 1,
-            block_number: 1,
-        },
-        signature: Base64VecU8(vec![0; 64]),
-    };
-    v.report_status(report, None);
-}
-#[test]
 #[should_panic(expected = "ERR_ADDRESS_LIST_FULL")]
 fn list_limit() {
     let (mut v, _) = fixture(false, true);
@@ -397,39 +378,6 @@ fn wrong_hash_and_response_do_not_change_state() {
 }
 
 #[test]
-fn supplied_visa_is_verified_and_nonce_consumed() {
-    use ed25519_dalek::{Signer, SigningKey};
-    let (mut v, id) = fixture(true, false);
-    let key = SigningKey::from_bytes(&[7; 32]);
-    v.visa_public_key = key.verifying_key().to_bytes();
-    let op = v.operations.get(&id).unwrap();
-    let visa = GuardVisa {
-        client_id: "acme".into(),
-        op_id: id,
-        tx_digest: op.tx_digest,
-        agent: op.member.to_string(),
-        role: op.role.clone(),
-        reference: op.request.reference.clone(),
-        policy_version: 1,
-        registry_version: 1,
-        visa_nonce: 42,
-        expires_at_ns: U64(999_999),
-    };
-    let mut message = VISA_DOMAIN.to_vec();
-    message.extend(to_vec(&visa).unwrap());
-    let approval = GuardApproval {
-        visa,
-        signature: Base64VecU8(key.sign(&message).to_bytes().to_vec()),
-    };
-    let _ = v.authorize(id, Some(approval));
-    assert!(v.used_visa_nonces.contains(&42));
-    assert_eq!(
-        v.operations.get(&id).unwrap().state,
-        OperationState::PossiblySigned
-    );
-}
-
-#[test]
 fn bogus_proofs_do_not_block_cancellation_and_late_success_does_nothing() {
     let (mut v, id) = fixture(false, false);
     signed(&mut v, id);
@@ -468,7 +416,7 @@ fn removed_supplier_is_rechecked_before_signature() {
         },
         2,
     );
-    let _ = v.authorize(id, None);
+    let _ = v.authorize(id);
 }
 
 #[test]
@@ -1169,7 +1117,7 @@ fn prepared_operation_of_a_revoked_agent_is_never_signed() {
     let (mut v, id) = fixture(false, false);
     revoke_agent(&mut v);
     context("agent.testnet", 3);
-    let _ = v.authorize(id, None);
+    let _ = v.authorize(id);
 }
 
 #[test]
@@ -1271,7 +1219,7 @@ mod sponsored_flow {
         let (mut v, id) = sponsored();
         // The authorization took nonce 0; the call takes none.
         assert_eq!(v.wallets.get(&84532).unwrap().next_nonce, 1);
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         assert_eq!(v.wallets.get(&84532).unwrap().next_nonce, 1);
         v.on_mpc_signature(id, mpc_signature());
         let op = v.operations.get(&id).unwrap();
@@ -1297,7 +1245,7 @@ mod sponsored_flow {
     #[should_panic(expected = "ERR_USE_SETTLE_SPONSORED")]
     fn the_plain_settlement_does_not_apply() {
         let (mut v, id) = sponsored();
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         v.on_mpc_signature(id, mpc_signature());
         drop(v.settle(id, [1; 32]));
     }
@@ -1306,7 +1254,7 @@ mod sponsored_flow {
     #[should_panic(expected = "ERR_SPONSORED_NO_CANCEL")]
     fn there_is_no_nonce_to_cancel() {
         let (mut v, id) = sponsored();
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         context("agent.testnet", 3 + v.settlement_config.cancel_after_ns.0);
         drop(v.cancel_nonce(id));
     }
@@ -1320,7 +1268,7 @@ mod sponsored_flow {
     #[should_panic(expected = "ERR_SPONSORED_DEADLINE_OPEN")]
     fn the_budget_does_not_come_back_while_execute_could_still_run() {
         let (mut v, id) = sponsored();
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         let at = release_time(&v, id) - 1;
         assert!(
             at >= 3 + v.settlement_config.unconfirmed_after_ns.0,
@@ -1333,7 +1281,7 @@ mod sponsored_flow {
     #[test]
     fn the_budget_comes_back_once_execute_refuses_the_call() {
         let (mut v, id) = sponsored();
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         context("stranger.testnet", release_time(&v, id));
         v.release_unconfirmed(id);
         assert_eq!(
@@ -1345,7 +1293,7 @@ mod sponsored_flow {
     #[test]
     fn settles_on_the_attested_executed_log_only() {
         let (mut v, id) = sponsored();
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         v.on_mpc_signature(id, mpc_signature());
         let (tx, block) = ([7; 32], [8; 32]);
         drop(v.settle_sponsored(id, tx, block, U64(100), U64(2), U64(5)));
@@ -1426,7 +1374,7 @@ mod sponsored_flow {
     #[test]
     fn the_relayer_gets_execute_batch() {
         let (mut v, id) = swap_with_approval(true);
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         v.on_mpc_signature(id, mpc_signature());
         let calldata = v
             .operations
@@ -1490,7 +1438,7 @@ mod sponsored_flow {
     #[test]
     fn a_sponsored_call_in_flight_does_not_block_a_new_authorization() {
         let (mut v, id) = sponsored();
-        let _ = v.authorize(id, None);
+        let _ = v.authorize(id);
         v.on_mpc_signature(id, mpc_signature());
         assert!(!v.wallets.get(&84532).unwrap().in_flight.is_empty());
         // The members move to another executor: the wallet signs a new authorization at once.
@@ -1594,7 +1542,7 @@ mod suspension_tests {
         v.suspend_member("payments".into(), "agent.testnet".parse().unwrap());
         context("agent.testnet", 4);
         let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = v.authorize(id, None);
+            let _ = v.authorize(id);
         }));
         assert!(refused.is_err());
         assert_eq!(
@@ -1616,5 +1564,67 @@ mod suspension_tests {
             member: "agent.testnet".parse().unwrap(),
         };
         assert!(v.memberships.get(&key).unwrap().active);
+    }
+}
+
+#[cfg(test)]
+mod request_size_tests {
+    use super::*;
+
+    #[test]
+    fn a_reference_or_calldata_past_its_bound_is_refused_before_anything_is_stored() {
+        let (mut v, _) = fixture(false, true);
+        context("agent.testnet", 5);
+        let long = "r".repeat(crate::types::MAX_REFERENCE_CHARS + 1);
+        let check = v.check_operation(
+            "payments".into(),
+            "agent.testnet".parse().unwrap(),
+            payment_request(&long, true),
+        );
+        assert!(!check.allowed);
+        assert_eq!(check.reason.as_deref(), Some("ERR_REFERENCE_TOO_LONG"));
+        let mut big = payment_request("ok-ref", true);
+        big.calldata = vec![0; crate::types::MAX_CALLDATA_BYTES + 1];
+        let check = v.check_operation(
+            "payments".into(),
+            "agent.testnet".parse().unwrap(),
+            big.clone(),
+        );
+        assert_eq!(check.reason.as_deref(), Some("ERR_CALLDATA_TOO_LONG"));
+        let mut big = payment_request("ok-ref", true);
+        big.calldata = vec![0; crate::types::MAX_CALLDATA_BYTES + 1];
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = v.prepare("payments".into(), big.clone());
+        }));
+        assert!(refused.is_err());
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = v.prepare("payments".into(), payment_request(&long, true));
+        }));
+        assert!(refused.is_err());
+    }
+}
+
+#[cfg(test)]
+mod retired_guard_tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "ERR_GUARD_RETIRED")]
+    fn a_role_cannot_be_voted_with_a_guard() {
+        let (v, _) = fixture(false, true);
+        let mut config = v.roles.get("payments").unwrap().config.clone();
+        config.guard_required = true;
+        Vault::validate_rule_change(&RuleChange::SetRole {
+            role: "payments".into(),
+            config,
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "ERR_RETIRED_RULE")]
+    fn the_visa_key_cannot_be_set_any_more() {
+        Vault::validate_rule_change(&RuleChange::SetVisaPublicKey {
+            visa_public_key: vec![7; 32],
+        });
     }
 }

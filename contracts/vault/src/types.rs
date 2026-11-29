@@ -1,4 +1,4 @@
-use near_sdk::json_types::{Base64VecU8, U64, U128};
+use near_sdk::json_types::{U64, U128};
 use near_sdk::{AccountId, near};
 use omniroles_conditions::ConditionFlat;
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,8 @@ pub struct VelocityConfig {
 #[derive(Clone, Debug)]
 #[near(serializers = [borsh, json])]
 pub struct RoleConfig {
+    /// Retired (#241): no visa exists any more, and a role asking for one is
+    /// refused. Kept so that stored roles keep their layout.
     #[serde(default)]
     pub guard_required: bool,
     pub enabled: bool,
@@ -304,7 +306,9 @@ pub struct Operation {
     pub created_at_ns: U64,
     pub expires_at_ns: U64,
     pub execute_after_ns: Option<U64>,
-    pub visa_authorized: bool,
+    /// `authorize` ran for this operation (named `visa_authorized` before #241;
+    /// same field, same layout).
+    pub authorized: bool,
     pub cosigned_by: Option<AccountId>,
     pub possibly_signed_at_ns: Option<U64>,
     pub state: OperationState,
@@ -345,9 +349,12 @@ pub enum RuleChange {
     SetCouncil {
         members: Vec<AccountId>,
     },
+    /// Retired (#241): refused. Kept so that queued rule changes keep their
+    /// variant numbers.
     SetVisaPublicKey {
         visa_public_key: Vec<u8>,
     },
+    /// Retired (#241): refused, as above.
     SetStatusPublicKey {
         status_public_key: Vec<u8>,
     },
@@ -487,53 +494,6 @@ pub struct QueuedRuleChange {
     pub vetoed_by: Option<AccountId>,
 }
 
-#[derive(Clone, Debug)]
-#[near(serializers = [borsh, json])]
-pub struct GuardVisa {
-    pub client_id: String,
-    pub op_id: OperationId,
-    pub tx_digest: Digest,
-    pub agent: String,
-    pub role: String,
-    pub reference: String,
-    pub policy_version: u64,
-    pub registry_version: u64,
-    pub visa_nonce: u64,
-    pub expires_at_ns: U64,
-}
-
-#[derive(Clone, Debug)]
-#[near(serializers = [json])]
-pub struct GuardApproval {
-    pub visa: GuardVisa,
-    pub signature: Base64VecU8,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[near(serializers = [borsh, json])]
-pub enum StatusKind {
-    Confirmed,
-    Failed,
-}
-
-#[derive(Clone, Debug)]
-#[near(serializers = [borsh, json])]
-pub struct StatusReport {
-    pub client_id: String,
-    pub op_id: OperationId,
-    pub kind: StatusKind,
-    pub tx_hash: Digest,
-    pub report_nonce: u64,
-    pub block_number: u64,
-}
-
-#[derive(Clone, Debug)]
-#[near(serializers = [json])]
-pub struct SignedStatusReport {
-    pub report: StatusReport,
-    pub signature: Base64VecU8,
-}
-
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[near(serializers = [borsh])]
 pub(crate) struct ReferenceKey {
@@ -606,4 +566,20 @@ impl Default for SettlementConfig {
             mainnet: false,
         }
     }
+}
+
+/// A reference is kept forever (it is never used twice), and an operation's
+/// calldata until it settles: both are paid by the vault's storage, so an
+/// agent cannot make them grow without bound.
+pub const MAX_REFERENCE_CHARS: usize = 140;
+pub const MAX_CALLDATA_BYTES: usize = 16 * 1024;
+
+pub fn request_size_ok(reference: &str, calldata_len: usize) -> Result<(), &'static str> {
+    if reference.chars().count() > MAX_REFERENCE_CHARS {
+        return Err("ERR_REFERENCE_TOO_LONG");
+    }
+    if calldata_len > MAX_CALLDATA_BYTES {
+        return Err("ERR_CALLDATA_TOO_LONG");
+    }
+    Ok(())
 }

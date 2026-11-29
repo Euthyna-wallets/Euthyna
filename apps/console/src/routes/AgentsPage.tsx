@@ -77,7 +77,7 @@ export function AgentsPage() {
           <PageTitle>AGENTS</PageTitle>
           <span style={{ fontSize: 14, color: "#4A5675", maxWidth: 760 }}>
             Agents work inside the roles the owners voted. Their record is read from the chains: what they did, what the vault
-            or the Guard refused. Any council member can hire (up to 5 agents waiting for a role each); the owners give roles, change budgets and fire, by vote.
+            refused. Any council member can hire (up to 5 agents waiting for a role each); the owners give roles, change budgets and fire, by vote.
           </span>
         </div>
         {treasury && !adding ? (

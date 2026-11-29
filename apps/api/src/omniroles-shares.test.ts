@@ -2,7 +2,6 @@ import type { PrismaClient } from "@euthyna/db";
 import { shareholdersRole, sharesProposalKinds } from "@euthyna/sdk/roles";
 import { describe, expect, it, vi } from "vitest";
 
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
@@ -24,7 +23,7 @@ function service(dao: { staking: string; roles: unknown[] }, sharesExist = true)
     }),
   } as unknown as NearClient;
   const config = { proposalBondYocto: "100000000000000000000000", proposalPeriodNs: "600000000000" } as OmniRolesConfig;
-  return new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, config);
+  return new OmniRolesService(prisma, near, config);
 }
 
 const council = { name: "council", kind: { Group: ["a.testnet", "b.testnet", "c.testnet"] }, permissions: [], vote_policy: {} };

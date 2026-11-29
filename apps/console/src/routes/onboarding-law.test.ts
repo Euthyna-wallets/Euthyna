@@ -33,7 +33,6 @@ describe("Ruggy's law, forked from /rob", () => {
     const block = { ...RUGGY_LAW.block, receivers: [{ accountId: "my-supplier.testnet", label: "My supplier" }] };
     const changes = compileRole({
       name: "payments",
-      guardRequired: false,
       blocks: [{ kind: "near-transfer", token: block.token, receivers: block.receivers, budget: { amount: block.amount, periodDays: block.periodDays }, maxPerTransfer: block.maxPerTransfer, minPerTransfer: block.minPerTransfer }],
       members: [],
     }, BASE_SEPOLIA);

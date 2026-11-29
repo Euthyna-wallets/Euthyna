@@ -9,14 +9,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     container:
-      image: sourcescan/cargo-near:0.22.0-rust-1.99.1@sha256:c9655eaf7436b90c87ea8b25739f91063032c5c30ba24cfeafe72c142943b5bb
+      image: sourcescan/cargo-near:0.23.0-rust-1.100.0@sha256:265b662a03642196c8a1b97cb8e1bff9156488b584a9e040e9ef1f264e1049f1
       options: --user 0 --ulimit nofile=65535:65535
     defaults:
       run:
         shell: bash
     env:
       CARGO_BUILD_JOBS: '2'
-      RUSTUP_TOOLCHAIN: 1.99.1
+      RUSTUP_TOOLCHAIN: 1.100.0
       NEAR_SANDBOX_BIN_PATH: /tmp/mandateos-near-2.14.0/Linux-x86_64/near-sandbox
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,8 +26,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y pkg-config libssl-dev clang cmake python3 curl
-          rustup component add rustfmt clippy --toolchain 1.99.1
-          rustup target add wasm32-unknown-unknown --toolchain 1.99.1
+          rustup component add rustfmt clippy --toolchain 1.100.0
+          rustup target add wasm32-unknown-unknown --toolchain 1.100.0
           cargo near --version
           rustc --version
       - name: Install and verify nearcore 2.14.0 sandbox
@@ -65,6 +65,11 @@ jobs:
       - name: Require checked-in WASM to match the build
         run: |
           sha256sum --check /tmp/checked-in-contracts.sha256
+      - name: Known vulnerabilities in dependencies (RustSec)
+        working-directory: contracts
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit
       - name: Format, Clippy and all unit tests
         working-directory: contracts
         run: |

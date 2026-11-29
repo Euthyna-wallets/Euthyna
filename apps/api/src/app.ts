@@ -148,7 +148,6 @@ export interface AppDependencies {
 /** A role draft from the console's role editor (`/proposals/role`). */
 export const roleDraftSchema = z.object({
   draft: z.object({
-    guardRequired: z.boolean().optional(),
     suppliersOnly: z.boolean().optional(),
     name: z.string(),
     blocks: z.array(z.union([

@@ -1,7 +1,6 @@
 import { bytesToHex, createPublicClient, http, keccak256, TransactionReceiptNotFoundError, type Address, type Hex } from "viem";
 import type { Env } from "./env.js";
 import { GasTank, type WalletAuthorization } from "./gas-tank.js";
-import { Guard } from "./guard.js";
 import { NearClient } from "./near.js";
 import type { VaultOperation } from "./types.js";
 
@@ -14,7 +13,6 @@ export class BaseRelayer {
   constructor(
     rpcUrl: string,
     private readonly near: NearClient,
-    private readonly guard: Guard,
     private readonly gasTank: GasTank | null = null,
     /** The block tag the vault's attestation asks for: `safe` on testnet, `finalized` on mainnet. */
     private readonly settleAt: "safe" | "finalized" = "finalized",
@@ -116,16 +114,16 @@ export class BaseRelayer {
   }
 }
 
-export function createBaseRelayer(env: Env, near: NearClient, guard: Guard): BaseRelayer {
+export function createBaseRelayer(env: Env, near: NearClient): BaseRelayer {
   const tank = env.BASE_GAS_TANK_PRIVATE_KEY && env.NEAR_NETWORK_ID === "testnet"
     ? new GasTank(env.BASE_GAS_TANK_PRIVATE_KEY as `0x${string}`, env.BASE_SEPOLIA_RPC_URL, 84532, BigInt(env.BASE_GAS_TANK_PER_WALLET_DAY_WEI))
     : null;
   if (tank) console.info(JSON.stringify({ event: "gas_tank.on", address: tank.address }));
-  return new BaseRelayer(env.BASE_SEPOLIA_RPC_URL, near, guard, tank, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized");
+  return new BaseRelayer(env.BASE_SEPOLIA_RPC_URL, near, tank, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized");
 }
 
 /** Relayers for the other EVM chains a company wallet can act on, by chain id. */
-export function createChainRelayers(env: Env, near: NearClient, guard: Guard): Record<number, BaseRelayer> {
-  return { 11155111: new BaseRelayer(env.ETHEREUM_SEPOLIA_RPC_URL, near, guard, null, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized") };
+export function createChainRelayers(env: Env, near: NearClient): Record<number, BaseRelayer> {
+  return { 11155111: new BaseRelayer(env.ETHEREUM_SEPOLIA_RPC_URL, near, null, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized") };
 }
 

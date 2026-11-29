@@ -960,7 +960,7 @@ impl Vault {
                 created_at_ns: U64(now),
                 expires_at_ns: payout.expires_at_ns,
                 execute_after_ns: Some(U64(execute_after)),
-                visa_authorized: true,
+                authorized: true,
                 cosigned_by: None,
                 possibly_signed_at_ns: None,
                 state: OperationState::Scheduled,
@@ -1026,8 +1026,9 @@ impl Vault {
         if !state.config.enabled {
             return Err("ERR_ROLE_DISABLED");
         }
+        // A role voted with a Guard before #241 waits for a vote without it.
         if state.config.guard_required {
-            return Err("ERR_VISA_REQUIRED");
+            return Err("ERR_GUARD_RETIRED");
         }
         let membership = self
             .memberships

@@ -75,7 +75,12 @@ impl MockMpc {
         let evm = request["request"].as_object().expect("ERR_CHAIN");
         require!(evm.len() == 1, "ERR_CHAIN");
         let body = evm.values().next().unwrap();
-        require!(body["finality"] == "Finalized", "ERR_FINALITY");
+        // NEAR MPC attests a Safe or a Finalized block, never Latest; the vault asks
+        // for Safe on testnet and Finalized on mainnet.
+        require!(
+            body["finality"] == "Finalized" || body["finality"] == "Safe",
+            "ERR_FINALITY"
+        );
         // A real mismatching proof may never be answered. Simulate an unresolved
         // verification without letting it prevent other requests from completing.
         if self.mode == Mode::Timeout {
@@ -84,10 +89,12 @@ impl MockMpc {
             self.pending_foreign = Some(id);
             return PromiseOrValue::Promise(promise);
         }
-        require!(
-            Some(&request.to_string()) == self.foreign_request.as_ref(),
-            "ERR_REQUEST_BINDING"
-        );
+        // Compared as JSON values: the vault's keys come in its own order.
+        let pinned = self
+            .foreign_request
+            .as_deref()
+            .and_then(|pinned| near_sdk::serde_json::from_str::<Value>(pinned).ok());
+        require!(pinned.as_ref() == Some(&request), "ERR_REQUEST_BINDING");
         match self.mode {
             Mode::Success => PromiseOrValue::Value(
                 near_sdk::serde_json::from_str(
@@ -215,6 +222,13 @@ mod tests {
     fn latest_is_not_provable() {
         let (mut mpc, mut request) = fixture();
         request["request"]["Base"]["finality"] = Value::String("Latest".into());
+        let _ = mpc.verify_foreign_transaction(request);
+    }
+    #[test]
+    fn safe_is_provable_when_the_fixture_asks_for_it() {
+        let (mut mpc, mut request) = fixture();
+        request["request"]["Base"]["finality"] = Value::String("Safe".into());
+        mpc.set_foreign_fixture(request.clone(), "22".repeat(32));
         let _ = mpc.verify_foreign_transaction(request);
     }
     #[test]

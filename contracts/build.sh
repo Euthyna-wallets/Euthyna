@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-export RUSTUP_TOOLCHAIN=1.99.1
+export RUSTUP_TOOLCHAIN=1.100.0
 
 # cargo near validates the SDK's minimum protocol and embeds the contract ABI.
 for contract in vault nomos dao-factory mock-mpc test-ft leash shares registry email-recovery sealed-orders owner; do

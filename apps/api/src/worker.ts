@@ -3,8 +3,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { prisma } from "@euthyna/db";
 
 import { loadEnv } from "./env.js";
-import { Guard } from "./guard.js";
-import { EnvKmsSigner } from "./kms.js";
 import { NearClient } from "./near.js";
 import { OperationWorker, PrismaWorkerStore } from "./operation-worker.js";
 import { createBaseRelayer, createChainRelayers } from "./relayer.js";
@@ -15,20 +13,12 @@ import { SolanaFollower } from "./solana-follower.js";
 import { solanaRpc } from "@euthyna/sdk/solana";
 
 const env = loadEnv();
-const visaSigner = new EnvKmsSigner(
-  Uint8Array.from(Buffer.from(env.GUARD_VISA_ED25519_PRIVATE_KEY_BASE64, "base64")),
-);
-const statusSigner = new EnvKmsSigner(
-  Uint8Array.from(Buffer.from(env.GUARD_STATUS_ED25519_PRIVATE_KEY_BASE64, "base64")),
-);
-const guard = new Guard(visaSigner, statusSigner);
 const near = new NearClient(env);
-const base = createBaseRelayer(env, near, guard);
+const base = createBaseRelayer(env, near);
 const worker = new OperationWorker(
   new PrismaWorkerStore(prisma),
   near,
   base,
-  guard,
   {
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     confirmations: env.WORKER_CONFIRMATIONS,
@@ -43,7 +33,7 @@ const worker = new OperationWorker(
     onFinished: (vaultAccountId) => notices?.publish(vaultAccountId, "settled"),
   },
   undefined,
-  createChainRelayers(env, near, guard),
+  createChainRelayers(env, near),
 );
 // Sponsored execution: wallets whose company voted an executor get delegated (EIP-7702). A vault is
 // looked at when something happens on it (a notice: the vote's rule ran), then every 5 s while it

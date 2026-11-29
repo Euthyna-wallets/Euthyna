@@ -119,10 +119,6 @@ export interface PreparedOperation {
   [key: string]: unknown;
 }
 
-export interface GuardApproval {
-  visa: Record<string, unknown>;
-  signature: string;
-}
 
 
 
@@ -135,20 +131,21 @@ export interface VaultGateway {
   prepare(intent: PaymentIntent): Promise<PreparedOperation>;
   /** Any call the role allows (not only a token transfer). */
   prepareRequest?(request: OmniRolesOperationRequest, approval?: TokenApproval): Promise<PreparedOperation>;
-  authorize(opId: number[], approval: GuardApproval | null): Promise<string>;
+  authorize(opId: number[]): Promise<string>;
   cancelNonce(opId: number[]): Promise<string>;
-  /** Release a prepared operation the Guard refused, so the wallet is free again. */
+  /** Release a prepared operation `pay` refused, so the wallet is free again. */
   cancelPrepared?(opId: number[]): Promise<string>;
 }
 
 export interface AgentApiGateway {
   preflightInvoice?(request: OmniRolesOperationRequest, invoice?: InvoiceContext): Promise<void>;
   gasQuote(input: Pick<PaymentIntent, "token" | "recipient" | "amount">): Promise<AgentGasQuote>;
-  requestVisa(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }>;
+  /** The API's checks before a payment (invoice, reused reference, supplier). Advisory: the vault decides. */
+  checkPayment(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }>;
   recordAuthorization(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>>;
   recordCancellation(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>>;
   status(opId: number[]): Promise<Record<string, unknown>>;
-  /** Dry run: the vault's verdict, then the Guard's. Nothing is reserved. */
+  /** Dry run: the vault's verdict, then the API's checks. Nothing is reserved. */
   check?(request: OmniRolesOperationRequest): Promise<OperationCheckResult>;
   /** Tells the API about an operation signed on chain without it, so the relayer sends it now. */
   announce?(opId: number[]): Promise<void>;
@@ -158,7 +155,7 @@ export interface AgentApiGateway {
   gas?(): Promise<void>;
   /** Asks Euthyna's tank for the SOL the company's Solana wallet needs to pay a transfer's fee. */
   solanaFuel?(): Promise<{ status: string; signature?: string }>;
-  /** The agent's role, what is left of its budgets, and the recipients the Guard accepts. */
+  /** The agent's role, what is left of its budgets, and the recipients `pay` accepts. */
   mandate?(): Promise<Record<string, unknown>>;
   /** The bridge call that sends `amountWei` of revenue to the company's shareholders. */
   shareRevenue?(amountWei: string): Promise<ShareRevenueOperation>;
@@ -181,8 +178,8 @@ export interface ShareRevenueOperation {
 
 export interface OperationCheckResult {
   allowed: boolean;
-  /** "vault" (on-chain rule) or "guard" (suppliers, reused reference). */
-  refusedBy: "vault" | "guard" | null;
+  /** "vault" (on-chain rule) or "api" (the API's checks: suppliers, reused reference). */
+  refusedBy: "vault" | "api" | null;
   reason: string | null;
   explanation: string | null;
   requires_delay: boolean;
@@ -201,7 +198,7 @@ export interface CallRequest {
 }
 
 export type PayResult =
-  | { outcome: "authorized"; opId: Hex; nearTransactionHash: string; visa: GuardApproval }
+  | { outcome: "authorized"; opId: Hex; nearTransactionHash: string }
   | { outcome: "refused"; opId: Hex; error: string; message: string };
 
 function isNumberArray(value: unknown): value is number[] {
@@ -260,7 +257,7 @@ export class MandateAgentClient {
     return this.submit(await this.vault.prepare(completeIntent), invoice);
   }
 
-  /** Any call the role allows: prepare, Guard visa, authorize. */
+  /** Any call the role allows: prepare, the API's checks, authorize. */
   async call(request: OmniRolesOperationRequest, approval?: TokenApproval): Promise<PayResult> {
     if (!this.vault.prepareRequest) throw new Error("this vault gateway only prepares token transfers");
     return this.submit(await this.vault.prepareRequest(request, approval));
@@ -290,31 +287,20 @@ export class MandateAgentClient {
 
   private async submit(prepared: PreparedOperation, invoice?: InvoiceContext): Promise<PayResult> {
     const opId = operationIdHex(prepared.op_id);
-    const visaResponse = await this.api.requestVisa(prepared.op_id, invoice);
-    if (visaResponse.status !== 200) {
+    const checked = await this.api.checkPayment(prepared.op_id, invoice);
+    if (checked.status !== 200) {
       // Refused: there is no human escalation. Free the wallet right away.
       await this.vault.cancelPrepared?.(prepared.op_id).catch(() => undefined);
       return {
         outcome: "refused",
         opId,
-        error: String(visaResponse.body.error ?? "payment_refused"),
-        message: String(visaResponse.body.message ?? "payment refused"),
+        error: String(checked.body.error ?? "payment_refused"),
+        message: String(checked.body.message ?? "payment refused"),
       };
     }
-    if (
-      !visaResponse.body.visa ||
-      typeof visaResponse.body.visa !== "object" ||
-      typeof visaResponse.body.signature !== "string"
-    ) {
-      throw new Error("Guard response is missing the signed visa");
-    }
-    const approval: GuardApproval = {
-      visa: visaResponse.body.visa as Record<string, unknown>,
-      signature: visaResponse.body.signature,
-    };
-    const nearTransactionHash = await this.vault.authorize(prepared.op_id, approval);
+    const nearTransactionHash = await this.vault.authorize(prepared.op_id);
     await this.api.recordAuthorization(prepared.op_id, nearTransactionHash);
-    return { outcome: "authorized", opId, nearTransactionHash, visa: approval };
+    return { outcome: "authorized", opId, nearTransactionHash };
   }
 
   status(opId: Hex | number[]): Promise<Record<string, unknown>> {
@@ -390,7 +376,7 @@ export class HttpAgentApi implements AgentApiGateway {
     if (response.status === 200 && response.body.allowed === false) throw new Error(`Invoice refused: ${String(response.body.reason)}`);
   }
 
-  requestVisa(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }> {
+  checkPayment(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }> {
     return this.request("/v1/operations/pay", {
       method: "POST",
       body: JSON.stringify({ opId, ...(invoice ? { invoice } : {}) }),
@@ -692,8 +678,8 @@ export class NearVaultGateway implements VaultGateway {
     return { ...operation, op_id: operation.op_id, state: operation.state };
   }
 
-  async authorize(opId: number[], approval: GuardApproval | null): Promise<string> {
-    const outcome = await this.call("authorize", { op_id: opId, approval }, AGENT_GAS.authorize);
+  async authorize(opId: number[]): Promise<string> {
+    const outcome = await this.call("authorize", { op_id: opId }, AGENT_GAS.authorize);
     return outcome.transaction_outcome.id;
   }
 

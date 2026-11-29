@@ -32,7 +32,7 @@ function world(seats: Array<Pick<Seat, "role" | "nearAccountId">>) {
       create: async ({ data }: { data: { id: string; email: string } }) => { users.push(data); return data; },
     },
   };
-  const service = new OmniRolesService(prisma as never, {} as never, {} as never, {} as never, { proposalBondYocto: "1", proposalPeriodNs: "1" } as never);
+  const service = new OmniRolesService(prisma as never, {} as never, { proposalBondYocto: "1", proposalPeriodNs: "1" } as never);
   const sync = (dao: string[]) => (service as unknown as { syncSeats(org: string, dao: string[]): Promise<void> }).syncSeats("org", dao);
   const roles = () => Object.fromEntries(members.map((seat) => [seat.nearAccountId, seat.role]));
   return { sync, roles };

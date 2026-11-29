@@ -2,7 +2,6 @@ import type { PrismaClient } from "@euthyna/db";
 import { proceedsToEvmKinds } from "@euthyna/sdk/roles";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
@@ -26,7 +25,7 @@ function service(daoBalance = "5000000000000000000000000", wallet: string | null
     getAccount: vi.fn(async () => ({ amount: daoBalance })),
   } as unknown as NearClient;
   const config = { proposalBondYocto: "100000000000000000000000", proposalPeriodNs: "600000000000" } as OmniRolesConfig;
-  return new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, config);
+  return new OmniRolesService(prisma, near, config);
 }
 
 afterEach(() => vi.unstubAllGlobals());

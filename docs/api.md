@@ -4,8 +4,8 @@ The API never holds a key that moves company funds. Funds sit at one EVM
 address derived by NEAR MPC from the company's OmniRoles vault (path
 `omniroles/evm`, the same address on every EVM chain). The vault signs only:
 
-- an **agent operation** that fits the agent's role (prepare → authorize (optional Guard visa) →
-  MPC signature), or
+- an **agent operation** that fits the agent's role (prepare → authorize → MPC
+  signature), or
 - a **transaction voted by the DAO** (Sputnik proposal → veto window →
   `start_dao_transaction` → MPC signature).
 
@@ -14,17 +14,17 @@ worker only broadcasts what the vault already signed.
 
 ## Direct on-chain agent flow
 
-The MCP server uses NEAR RPC and an EVM RPC directly; no API key or server is required for an unguarded role. Set `EVM_RPC_URL` for a custom endpoint; Base Sepolia defaults to `https://sepolia.base.org`. The signer socket or local NEAR signer still supplies the agent's function-call signatures.
+The MCP server uses NEAR RPC and an EVM RPC directly; no API key or server is required. Set `EVM_RPC_URL` for a custom endpoint; Base Sepolia defaults to `https://sepolia.base.org`. The signer socket or local NEAR signer still supplies the agent's function-call signatures.
 
-Call `prepare`, then `authorize` with `approval: null`. Read `get_operation` to obtain the exact signed transaction, broadcast it, and resume through the MCP `status` tool. It waits for finalized foreign-chain state before calling `settle`. Queued operations can be resumed after their delay; any configured human co-signature is still required. `cancel` requests the same-nonce self transaction after the on-chain timeout; `status` broadcasts and settles it. After the unconfirmed deadline, `release_unconfirmed` frees the wallet with budget spent.
+Call `prepare`, then `authorize` (`{ op_id }`; an `approval` argument from an older client is ignored). Read `get_operation` to obtain the exact signed transaction, broadcast it, and resume through the MCP `status` tool. It waits for finalized foreign-chain state before calling `settle`. Queued operations can be resumed after their delay; any configured human co-signature is still required. `cancel` requests the same-nonce self transaction after the on-chain timeout; `status` broadcasts and settles it. After the unconfirmed deadline, `release_unconfirmed` frees the wallet with budget spent.
 
 Vault settlement methods accept `{ op_id: number[32], block_hash: number[32] }`. The untrusted block-hash hint lets the vault calculate the exact MPC V1 expected payload hash; MPC must verify finalized success for that transaction and chain. Failed transactions do not produce refund proofs. `settle_cancellation` uses the stored cancellation transaction. `get_settlement_config` exposes the configured delays. There is no in-flight lock: concurrent proof requests never block cancellation, another proof or timeout release. The first valid callback wins; callbacks after a terminal state do nothing, including a cancellation proof received after Unconfirmed.
 
 `get_address_list({ list: "suppliers" })` returns `{address: number[20], label: string}[]`. Supplier changes use DAO proposals and `queue_rule_change`, not the database approval mechanism. `GET /v1/console/omniroles/suppliers` reads this list; `POST /v1/console/omniroles/proposals/suppliers` accepts `{ entries: [{address: "0x…", label}], migrate?: boolean }` and returns the unsigned DAO proposal. Migration loads active database suppliers and is refused when the on-chain list is already populated. The browser independently checks the proposal before signing.
 
-Role drafts support `guardRequired` (default false) and `suppliersOnly` (default false). The latter compiles payment recipient checks to `InAddressList("suppliers")`; the vault remains the authorization authority when the API is down.
+Role drafts support `suppliersOnly` (default false), which compiles payment recipient checks to `InAddressList("suppliers")`; the vault remains the authorization authority when the API is down. There is no Guard any more (#241): the vault refuses a role voted with `guard_required`, and a role voted with it before stays stopped until a new vote without it.
 
-The routes below are optional API conveniences and the legacy Guard-required flow. They are not prerequisites for the direct MCP path. Backend status reports can confirm only; they cannot refund a failed operation. See `Architecture.md` for redeployment and key permissions.
+The routes below are optional API conveniences. They are not prerequisites for the direct MCP path. Settlement is NEAR MPC's attestation of the foreign transaction; there are no status reports. See `Architecture.md` for redeployment and key permissions.
 
 ## Identities
 
@@ -42,7 +42,7 @@ DAO's council, changed only by a vote.
 ### `GET /v1/agent/mandate`
 
 What the agent may do. The response has its role, the role's rules in plain
-sentences, what each budget has left this period, the recipients the Guard
+sentences, what each budget has left this period, the recipients `pay`
 accepts (registered suppliers and the company wallet), and the company wallet
 address. The data is read from the vault.
 
@@ -58,8 +58,8 @@ agent's role has a revenue-sharing budget for exactly this recipient.
 
 A dry run with nothing reserved. Body: `{ request }`, the vault
 `OperationRequest`. The vault's `check_operation` answers first. When the role
-allows the call, the Guard answers next (registered suppliers, references
-already paid). The response has `allowed`, `refusedBy` (`vault` or `guard`),
+allows the call, the API's checks answer next (registered suppliers, references
+already paid). The response has `allowed`, `refusedBy` (`vault` or `api`),
 `reason` and a readable `explanation`. Network fees are not checked. Both
 outcomes appear in Activity.
 
@@ -71,7 +71,7 @@ The network fees for the agent's next operation on Base Sepolia.
 ### `POST /v1/operations/pay`
 
 The agent has already called `prepare` on the vault. Body:
-`{ opId: number[32], invoice? }`. The Guard reads the prepared operation from
+`{ opId: number[32], invoice? }`. The API reads the prepared operation from
 the vault and checks:
 
 - the recipient is a registered supplier wallet or the company wallet;
@@ -80,12 +80,17 @@ the vault and checks:
 
 Responses:
 
-- `200 { visa, signature }`: the agent then calls `authorize` on the vault.
+- `200 { ok: true }`: the reference is consumed; the agent then calls
+  `authorize` on the vault.
 - `422 { error, message, reasons }`: refused. There is no escalation: the
-  refusal is logged (`operation.refused`, reason `GUARD:<code>:<reasons>`) and
+  refusal is logged (`operation.refused`, reason `CHECK:<code>:<reasons>`) and
   the SDK calls `cancel_prepared`. A member can then submit the same action as
   a transaction for the members to vote on (see *Voted transactions*).
-- Sending the same `opId` again returns the stored visa, never a second one.
+- Sending the same `opId` again gives the same answer.
+
+These checks are advisory: they stop an agent that pays through the API, and
+the SDK and MCP server always do. An agent that calls its vault itself skips
+them; its bound is its role (put the suppliers on chain with `suppliersOnly`).
 
 ### `POST /v1/operations/:opId/authorization`
 
@@ -109,7 +114,7 @@ members" in Activity).
 | --- | --- |
 | `mandate` | role, budgets left, accepted recipients, company wallet |
 | `check` | dry run of a transfer (`token`, `recipient`, `amount`) or of any call (`to`, `data`, `value`, `allowanceAmount`) |
-| `pay` | prepare → authorize without visa → broadcast → MPC settlement |
+| `pay` | prepare → authorize → broadcast → MPC settlement |
 | `execute_call` | execute exact calldata allowed by the role, with explicit gas fields |
 | `share_revenue` | optional API builder for an ETH revenue call; use `execute_call` with prebuilt bridge calldata without that API |
 | `status`, `cancel` | operation state; same-nonce cancellation |

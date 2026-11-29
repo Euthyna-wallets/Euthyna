@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 import { getAddress, type Hex } from "viem";
 
 import type { BaseGasQuoter } from "./base-gas.js";
-import type { Guard } from "./guard.js";
 import type { NearClient } from "./near.js";
 import { PaymentService } from "./payments.js";
 import type { RegistryService } from "./registry-db.js";
@@ -49,7 +48,6 @@ function service() {
     payments: new PaymentService(
       prisma,
       near,
-      {} as Guard,
       {} as RegistryService,
       gasEstimator,
     ),

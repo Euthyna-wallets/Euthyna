@@ -4,12 +4,12 @@
 
 OmniRoles is the NEAR vault that authorizes an agent or human member's exact EVM transaction. Each chain has one MPC-derived wallet, one nonce stream and at most one active operation. The DAO owns the vault; governed changes pass through a veto window. Agents do not vote to exercise permissions already granted to their role.
 
-An agent can use NEAR RPC and a public EVM RPC directly. The API, Guard, operation database, worker and relayer are optional for roles with `guard_required = false` (the default). The MCP server uses this direct path. The legacy API client remains available for roles that explicitly require Guard approval.
+An agent can use NEAR RPC and a public EVM RPC directly. The API, operation database, worker and relayer are optional. The MCP server uses this direct path. There is no Guard (#241): no visa, no status report.
 
 ## Execution
 
 1. `prepare(role, request)` checks membership, chain, target, selector, conditions, gas caps and budgets. It reserves allowance, velocity and membership use, and locks the chain wallet.
-2. `authorize(op_id, approval)` accepts `null` for an unguarded role. Any supplied visa is verified and its nonce consumed. Guarded roles require a visa. Existing delay and human co-signature thresholds still apply.
+2. `authorize(op_id)`: the role, checked at `prepare`, is the whole policy. Existing delay and human co-signature thresholds still apply. A role voted with `guard_required` before #241 stays stopped until a new vote.
 3. Once ready, the vault advances the wallet nonce, marks the operation `PossiblySigned`, records its timestamp and asks NEAR MPC to sign the exact transaction. Delayed operations use `execute_queued_operation`.
 4. The MPC callback stores the signed transaction. Anyone can broadcast those bytes. The direct client reads the operation from NEAR and submits the raw transaction to an EVM RPC.
 5. After finalization, anyone calls `settle(op_id, block_hash)`. The block hash is an untrusted hint; it is bound into the payload the MPC must verify. A valid proof confirms the operation, consumes its reserved budget and frees the wallet.
@@ -44,7 +44,7 @@ Freeing the vault queue does not guarantee that an EVM nonce gap has disappeared
 
 Fund authorization and budget refunds do not trust the backend. They trust NEAR execution, the deployed vault code and governance, and the NEAR MPC threshold together with its whitelisted foreign-chain RPC providers. Public RPC responses supplied by clients are hints, never refund evidence. MPC or foreign-chain unavailability can prevent proof settlement; the conservative timeout frees the NEAR queue without restoring budget.
 
-Guard invoice checks are advisory business-data checks. A role can explicitly require Guard visas, trading backend independence for that additional requirement. The optional signed Confirmed path trusts its reporter to consume a reservation early; it never restores spend or changes the signed transaction.
+The API's invoice and supplier checks are advisory business-data checks: an agent that calls its vault itself skips them, and its bound is its role. Settlement trusts only NEAR MPC's attestation of the foreign transaction.
 
 ## Deployment compatibility
 

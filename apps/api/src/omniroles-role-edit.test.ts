@@ -3,7 +3,6 @@ import { allowanceKey, BASE_SEPOLIA, decodeVaultCalls, hexOf, type RoleDraft } f
 import { describe, expect, it, vi } from "vitest";
 
 import { roleDraftSchema } from "./app.js";
-import type { KmsSigner } from "./kms.js";
 import type { NearClient } from "./near.js";
 import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
@@ -20,7 +19,7 @@ function service(sealedIsMember: boolean) {
       throw new Error(`unexpected view ${method}`);
     }),
   } as unknown as NearClient;
-  return new OmniRolesService(prisma, near, {} as KmsSigner, {} as KmsSigner, { proposalBondYocto: "1", proposalPeriodNs: "1", sealedOrdersId: SEALED } as OmniRolesConfig);
+  return new OmniRolesService(prisma, near, { proposalBondYocto: "1", proposalPeriodNs: "1", sealedOrdersId: SEALED } as OmniRolesConfig);
 }
 
 const desk: RoleDraft = {

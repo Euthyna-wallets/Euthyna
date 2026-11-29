@@ -211,7 +211,7 @@ export class OnchainAgentClient {
     const refused = await this.refusal(request);
     if (refused) return refused;
     const prepared = await this.vault.prepareRequest(request);
-    const nearTransactionHash = await this.vault.authorize(prepared.op_id, null);
+    const nearTransactionHash = await this.vault.authorize(prepared.op_id);
     this.wake();
     const opId = operationIdHex(prepared.op_id);
     const operation = await this.status(opId);
@@ -309,7 +309,7 @@ export class OnchainAgentClient {
     const refused = await this.refusal(request);
     if (refused) return refused;
     const prepared = await this.vault.prepareRequest(request, approval);
-    const nearTransactionHash = await this.vault.authorize(prepared.op_id, null);
+    const nearTransactionHash = await this.vault.authorize(prepared.op_id);
     this.wake();
     const opId = operationIdHex(prepared.op_id);
     const operation = await this.status(opId);

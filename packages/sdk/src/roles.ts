@@ -582,7 +582,6 @@ export type RoleBlock =
 export type RoleMember = { accountId: string; kind: MembershipKind; maxUses?: number | null; endsAt?: Date | null };
 
 export type RoleDraft = {
-  guardRequired?: boolean;
   suppliersOnly?: boolean;
   name: string;
   blocks: RoleBlock[];
@@ -756,7 +755,7 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
       role: draft.name,
       config: {
         enabled: true,
-        guard_required: draft.guardRequired ?? false,
+        guard_required: false,
         permissions,
         // Humans set the constraints; operations are allowed or refused by policy alone.
         operation_delay_threshold: null,
@@ -1598,8 +1597,8 @@ export function describeChange(change: RuleChange, context: DescribeContext): { 
   if ("RevokeMembership" in change) return { title: `Remove ${change.RevokeMembership.member} from role "${change.RevokeMembership.role}"`, details: [] };
   if ("RemoveRole" in change) return { title: `Delete role "${change.RemoveRole.role}"`, details: [] };
   if ("SetCouncil" in change) return { title: "Replace the security council", details: [change.SetCouncil.members.join(", ")] };
-  if ("SetVisaPublicKey" in change) return { title: "Rotate the Guard visa key", details: [] };
-  if ("SetStatusPublicKey" in change) return { title: "Rotate the Guard status key", details: [] };
+  if ("SetVisaPublicKey" in change) return { title: "Rotate the Guard visa key (retired)", details: [] };
+  if ("SetStatusPublicKey" in change) return { title: "Rotate the Guard status key (retired)", details: [] };
   if ("SetSolanaPermissions" in change) {
     const { role, permissions } = change.SetSolanaPermissions;
     const details = permissions.map((permission) => {
@@ -1955,7 +1954,6 @@ function decompile(role: ChainRole, profile: ChainProfile): RoleDraft | null {
   const config = role.config;
   const draft: RoleDraft = {
     name: role.name,
-    guardRequired: config.guard_required ?? false,
     suppliersOnly,
     blocks,
     members: [],

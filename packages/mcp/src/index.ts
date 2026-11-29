@@ -253,7 +253,7 @@ export function createMandateMcpServer(tools: MandateMcpTools): McpServer {
   }, async (input) => result(await tools.check(input)));
   server.registerTool("pay", {
     title: "Pay through Euthyna",
-    description: "Prepare a bounded Vault payment, request a Guard visa, authorize it on NEAR, and register the authorization for the worker.",
+    description: "Prepare a bounded Vault payment, run the API's checks, authorize it on NEAR, and register the authorization for the worker.",
     inputSchema: {
       token: address,
       recipient: address,
@@ -351,7 +351,7 @@ export function createMandateMcpServer(tools: MandateMcpTools): McpServer {
   }, async (input) => result(await tools.marketTaskStatus(input)));
   server.registerTool("status", {
     title: "Read Euthyna operation status",
-    description: "Read the merged Vault, worker, receipt and visa status.",
+    description: "Read the merged Vault, worker and receipt status.",
     inputSchema: { opId },
     annotations: { readOnlyHint: true, idempotentHint: true },
   }, async (input) => result(await tools.status(input)));

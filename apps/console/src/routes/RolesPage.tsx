@@ -302,7 +302,6 @@ function RoleBuilder({ onClose, initialName = "", initialJob = null, initialLaw 
   const originalMembers = (existing?.members ?? []).filter((member) => member.member !== sealedId);
   const sealedWasMember = Boolean(sealedId && existing?.members.some((member) => member.member === sealedId));
   const [name, setName] = useState(initialName);
-  const [guardRequired, setGuardRequired] = useState(existing?.draft.guardRequired ?? false);
   const [suppliersOnly, setSuppliersOnly] = useState(existing?.draft.suppliersOnly ?? false);
   const [blocks, setBlocks] = useState<BlockDraft[]>(() => (existing ? existing.draft.blocks.map((block) => blockDraftOf(block, sealedWasMember)) : []));
   const [members, setMembers] = useState<string[]>(() => originalMembers.map((member) => member.member));
@@ -383,7 +382,7 @@ function RoleBuilder({ onClose, initialName = "", initialJob = null, initialLaw 
     ...(existing ? editFields() : {}),
   });
   const draftBase = (): RoleDraft => ({
-    guardRequired, suppliersOnly,
+    suppliersOnly,
     name,
     blocks: blocks.map((block): RoleBlock => block.kind === "payments"
       ? { kind: "payments", token: block.token as `0x${string}`, recipients: block.recipients.map((item) => ({ address: item.address as `0x${string}`, label: item.label })), budget: { amount: block.amount, periodDays: block.periodDays } }
@@ -501,10 +500,6 @@ function RoleBuilder({ onClose, initialName = "", initialJob = null, initialLaw 
             {name && !validRoleName(name) ? <span style={{ fontSize: 12, color: "#B8442B" }}>Lowercase letters, digits and dashes, 2 to 32 characters.</span> : null}
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            <label style={CHECK_ROW}>
-              <input type="checkbox" checked={guardRequired} onChange={(e) => { setGuardRequired(e.target.checked); setPreview(null); }} style={CHECKBOX} />
-              Require Guard approval (needs the API)
-            </label>
             <label style={CHECK_ROW}>
               <input type="checkbox" checked={suppliersOnly} onChange={(e) => { setSuppliersOnly(e.target.checked); setPreview(null); }} style={CHECKBOX} />
               Recipient must be a supplier

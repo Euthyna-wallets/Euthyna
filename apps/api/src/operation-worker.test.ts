@@ -55,7 +55,7 @@ function operation(overrides: Partial<VaultOperation> = {}): VaultOperation {
     created_at_ns: "1000000000",
     expires_at_ns: "50000000000",
     execute_after_ns: null,
-    visa_authorized: true,
+    authorized: true,
     cosigned_by: null,
     possibly_signed_at_ns: "10000000000",
     state: "PossiblySigned",
@@ -306,7 +306,7 @@ function harness(overrides: Partial<VaultOperation> = {}) {
     failureReport: (current: VaultOperation, hash: Hex, blockNumber: bigint) =>
       report(current, hash, blockNumber, "Failed"),
   };
-  const createWorker = () => new OperationWorker(store, near, base, guard, config, () => now);
+  const createWorker = () => new OperationWorker(store, near, base, config, () => now);
   return {
     store,
     near,
@@ -563,7 +563,7 @@ function scanning(vaults = [{ organizationId: "org-1", vaultAccountId: "vault.te
   let now = new Date(nowStart);
   return {
     store, near, base,
-    worker: new OperationWorker(store, near, base, guard as never, { ...config, discoverIntervalMs: 60_000 }, () => now),
+    worker: new OperationWorker(store, near, base, { ...config, discoverIntervalMs: 60_000 }, () => now),
     advance(milliseconds: number) { now = new Date(now.getTime() + milliseconds); },
   };
 }

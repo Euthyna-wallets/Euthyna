@@ -252,10 +252,16 @@ async fn published_vault_upgrades_by_vote_then_transfers_near_tokens() -> Result
         "old version accepted a NEAR rule"
     );
 
-    // The new code is ~60 KB larger (~0.6 NEAR of storage) and Nomos funds
-    // vaults tightly: anyone tops the vault up before the upgrade vote.
+    // Nomos funds vaults tightly: anyone tops the vault up before the upgrade
+    // vote, for the new code's extra bytes (10^19 yoctoNEAR a byte) and a margin.
+    let extra = (VAULT_WASM.len().saturating_sub(PUBLISHED_VAULT_WASM.len())) as u128;
     founder
-        .transfer_near(&vault_id, NearToken::from_near(1))
+        .transfer_near(
+            &vault_id,
+            NearToken::from_yoctonear(
+                extra * 10u128.pow(19) + NearToken::from_near(1).as_yoctonear(),
+            ),
+        )
         .await?
         .into_result()?;
     let logs = vote(json!({"Upgrade": {"code_hash": new_hash}})).await?;
