@@ -1573,3 +1573,39 @@ mod sponsored_flow {
         });
     }
 }
+
+#[cfg(test)]
+mod suspension_tests {
+    use super::*;
+
+    #[test]
+    fn council_suspends_a_member_at_once_and_its_prepared_operation_stops() {
+        let (mut v, id) = fixture(false, true);
+        context("council.testnet", 3);
+        v.suspend_member("payments".into(), "agent.testnet".parse().unwrap());
+        context("agent.testnet", 4);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = v.authorize(id, None);
+        }));
+        assert!(refused.is_err());
+        assert_eq!(
+            v.operations.get(&id).unwrap().state,
+            OperationState::Prepared
+        );
+    }
+
+    #[test]
+    fn a_member_cannot_suspend_another() {
+        let (mut v, _) = fixture(false, true);
+        context("agent.testnet", 3);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            v.suspend_member("payments".into(), "agent.testnet".parse().unwrap());
+        }));
+        assert!(refused.is_err());
+        let key = MembershipKey {
+            role: "payments".into(),
+            member: "agent.testnet".parse().unwrap(),
+        };
+        assert!(v.memberships.get(&key).unwrap().active);
+    }
+}

@@ -609,6 +609,30 @@ impl Vault {
         env::log_str(&format!("OMNIROLES_ROLE_RENOUNCED:{role}:{member}"));
     }
 
+    /// Stops one member at once, without the rule delay: the owner or a
+    /// council member may only take a right away this way. Its prepared and
+    /// queued operations no longer go through. Lifting it is a governed
+    /// `GrantMembership`, with its delay.
+    pub fn suspend_member(&mut self, role: String, member: AccountId) {
+        let caller = env::predecessor_account_id();
+        require!(
+            caller == self.owner_id || self.council.contains(&caller),
+            "ERR_OWNER_OR_COUNCIL"
+        );
+        let key = MembershipKey {
+            role: role.clone(),
+            member: member.clone(),
+        };
+        let membership = self
+            .memberships
+            .get_mut(&key)
+            .expect("ERR_MEMBERSHIP_NOT_FOUND");
+        membership.active = false;
+        env::log_str(&format!(
+            "OMNIROLES_MEMBERSHIP_SUSPENDED:{role}:{member}:{caller}"
+        ));
+    }
+
     pub fn pause(&mut self) {
         let caller = env::predecessor_account_id();
         require!(
@@ -828,6 +852,7 @@ impl Vault {
             env::block_timestamp() <= operation.expires_at_ns.0,
             "ERR_OPERATION_EXPIRED"
         );
+        self.assert_member_still_active(&operation);
         let role = self.roles.get(&operation.role).expect("ERR_ROLE_NOT_FOUND");
         if role.config.co_sign_threshold.is_some_and(|threshold| {
             Self::threshold_value(operation.measured_value.map(|value| value.0)) > threshold.0
@@ -870,6 +895,7 @@ impl Vault {
             .expect("ERR_OPERATION_NOT_FOUND");
         require!(operation.state == OperationState::Queued, "ERR_NOT_QUEUED");
         require!(operation.visa_authorized, "ERR_VISA_REQUIRED");
+        self.assert_member_still_active(operation);
         require!(
             env::block_timestamp()
                 >= operation
@@ -2128,6 +2154,20 @@ impl Vault {
             return Some("ERR_MEMBERSHIP_USES_EXHAUSTED");
         }
         None
+    }
+
+    /// An operation goes on only while its member still holds the role: a
+    /// suspension or a revocation after `prepare` stops it.
+    fn assert_member_still_active(&self, operation: &Operation) {
+        let key = MembershipKey {
+            role: operation.role.clone(),
+            member: operation.member.clone(),
+        };
+        let active = self
+            .memberships
+            .get(&key)
+            .is_some_and(|membership| membership.active);
+        require!(active, "ERR_MEMBERSHIP_REVOKED");
     }
 
     fn assert_membership_available(membership: &Membership, now: u64) {
