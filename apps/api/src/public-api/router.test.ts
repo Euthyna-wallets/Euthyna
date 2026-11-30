@@ -176,6 +176,9 @@ class MemoryActions {
   async setThreshold(input: Record<string, unknown>) {
     return this.record("setThreshold", input);
   }
+  async payees(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? [{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }] : null;
+  }
   async suspend(input: Record<string, unknown>) {
     return this.record("suspend", input);
   }
@@ -283,6 +286,18 @@ describe("public API v1", () => {
     expect(actions.created.at(-1)).toMatchObject({ kind: "wallet.request" });
     expect((await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "near" }), headers: { "idempotency-key": "wallet-002" } })).status).toBe(409);
     expect((await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "polygon" }), headers: { "idempotency-key": "wallet-003" } })).status).toBe(400);
+  });
+
+  it("reads the payees and asks the owners to add or remove one", async () => {
+    const { call, admin, reader, actions } = await setup();
+    expect(await (await call("/accounts/a1/payees", { key: reader })).json()).toEqual({ data: [{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }] });
+    const added = await call("/accounts/a1/payees", { method: "POST", key: admin, body: JSON.stringify({ address: "0x1111111111111111111111111111111111111111", label: "Acme supplies" }), headers: { "idempotency-key": "payee-0001" } });
+    expect(added.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({ kind: "payee.add", changes: [{ AddListAddresses: { list: "suppliers", entries: [{ address: new Array(20).fill(0x11), label: "Acme supplies" }] } }] });
+    expect((await call("/accounts/a1/payees", { method: "POST", key: admin, body: JSON.stringify({ address: "0x11", label: "x" }), headers: { "idempotency-key": "payee-0002" } })).status).toBe(400);
+    const removed = await call("/accounts/a1/payees/0x1111111111111111111111111111111111111111", { method: "DELETE", key: admin, headers: { "idempotency-key": "payee-0003" } });
+    expect(removed.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({ kind: "payee.remove", changes: [{ RemoveListAddress: { list: "suppliers", address: new Array(20).fill(0x11) } }] });
   });
 
   it("lists and creates agents; the agent key is never replayed", async () => {

@@ -9,7 +9,7 @@ import type { RoleDirectory } from "./roles.js";
 import { createAgentSchema, type PublicAgents } from "./agents.js";
 import { createAccountSchema, walletCalls, type AccountCreation } from "./account-creation.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
-import { grantChanges, membershipGrantSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
+import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
 import { idempotencyKey, once, requestHash, type IdempotencyStore } from "./idempotency.js";
@@ -23,7 +23,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -313,6 +313,29 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     decide(context, async (raw, base) => actions().setThreshold({ ...base, threshold: parse(raw, z.strictObject({ threshold: z.number().int().min(1).max(20) })).threshold })));
   app.put("/accounts/:account_id/agents/:agent_id/suspension", right("admin"), (context) =>
     decide(context, async (_raw, base) => actions().suspend({ ...base, member: await agentAccount(context) })));
+
+  const addressBytes = (address: string) => Array.from(Buffer.from(address.slice(2), "hex"));
+  app.get("/accounts/:account_id/payees", right("read"), async (context) => {
+    const list = await actions().payees(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!list) throw new ApiError(404, "not_found", "No such account");
+    return context.json({ data: list });
+  });
+  app.post("/accounts/:account_id/payees", right("admin"), (context) =>
+    decide(context, async (raw, base) => {
+      const payee = parse(raw, payeeSchema);
+      return actions().create({
+        ...base,
+        kind: "payee.add",
+        summary: `Let agents pay ${payee.label} (${payee.address})`,
+        changes: [{ AddListAddresses: { list: PAYEE_LIST, entries: [{ address: addressBytes(payee.address), label: payee.label }] } }],
+      });
+    }));
+  app.delete("/accounts/:account_id/payees/:address", right("admin"), (context) =>
+    decide(context, async (_raw, base) => {
+      const address = context.req.param("address") ?? "";
+      if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new ApiError(400, "invalid_request", "address: 0x and 40 hex characters");
+      return actions().create({ ...base, kind: "payee.remove", summary: `Stop paying ${address}`, changes: [{ RemoveListAddress: { list: PAYEE_LIST, address: addressBytes(address) } }] });
+    }));
 
   app.get("/actions/:action_id", right("read"), async (context) => {
     const action = await actions().get(context.get("integrator").organizationId, context.req.param("action_id") ?? "");
