@@ -2503,14 +2503,18 @@ export class OmniRolesService {
     let vault = await ask(role);
     if (!named && !vault.allowed) {
       const view: VaultView = (account, method, args) => this.near.viewFunction(account, method, args);
+      // When none allows it, the refusal shown is the first from a role the call matched (its budget
+      // or a limit refused it), else the first role's: "over budget" says more than "not this role".
+      let matched = MISMATCH.test(vault.reason ?? "") ? null : { role, vault };
       for (const other of (await heldRoles(view, agent.vaultAccountId, agent.nearAccountId)).filter((held) => held !== agent.role)) {
         const verdict = await ask(other);
         if (verdict.allowed) {
-          role = other;
-          vault = verdict;
+          matched = { role: other, vault: verdict };
           break;
         }
+        if (!matched && !MISMATCH.test(verdict.reason ?? "")) matched = { role: other, vault: verdict };
       }
+      if (matched) ({ role, vault } = matched);
     }
     const refusedByChecks = vault.allowed && checks ? await checks() : null;
     const result = {
@@ -3159,6 +3163,9 @@ export class OmniRolesService {
     throw new OmniRolesError(500, "artifact_missing", `${name} not found`);
   }
 }
+
+/** Vault refusals meaning the role does not cover the call at all (as opposed to a budget or a limit). */
+const MISMATCH = /TargetNotAllowed|FunctionNotAllowed|SendNotAllowed|"parameterNotAllowed"|"parameterNotOneOfAllowed"|"noArrayElementPasses"|"notEveryArrayElementPasses"|ERR_MEMBERSHIP_NOT_FOUND|ERR_ROLE_NOT_FOUND/;
 
 /** Plain-English reason for a vault refusal code. */
 export function explainRefusal(reason: string): string {
