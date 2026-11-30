@@ -7,6 +7,7 @@ import { once, requestHash, type IdempotencyStore, type StoredAnswer } from "./i
 import { hashSecret, newSecret, type IntegratorKeyStore, type IntegratorKeyView, type NewKey } from "./keys.js";
 import { resolveNetwork } from "./networks.js";
 import { operationStatus, operationView, type OperationDirectory, type OperationView } from "./operations.js";
+import type { RoleDirectory, RoleView } from "./roles.js";
 import { publicApi } from "./router.js";
 
 class MemoryKeys implements IntegratorKeyStore {
@@ -119,6 +120,31 @@ class MemoryWebhooks {
   }
 }
 
+const ROLE: RoleView = {
+  name: "payments",
+  enabled: true,
+  members: [],
+  evm: [],
+  solana: [],
+  near: [],
+  bank: null,
+  delay: null,
+  co_sign: null,
+  velocity: null,
+  evm_fees: { gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0", max_total_fee: "0" },
+  allowances: [],
+};
+
+class MemoryRoles implements RoleDirectory {
+  async list(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? [ROLE] : null;
+  }
+  async get(organizationId: string, accountId: string, role: string) {
+    if (organizationId !== "acme" || accountId !== "a1") return "no_account" as const;
+    return role === ROLE.name ? ROLE : null;
+  }
+}
+
 async function setup() {
   const keys = new MemoryKeys();
   const app = publicApi({
@@ -126,6 +152,7 @@ async function setup() {
     idempotency: new MemoryIdempotency(),
     accounts: new MemoryAccounts({ acme: [account("a1"), account("a2"), account("a3")], other: [account("o1")] }),
     operations: new MemoryOperations(),
+    roles: new MemoryRoles(),
     webhooks: new MemoryWebhooks(),
     limiter: new MemoryRateLimiter(1000, 60_000),
   });
@@ -137,6 +164,23 @@ async function setup() {
 }
 
 describe("public API v1", () => {
+  it("reads an account's roles with the read right, in its own organization only", async () => {
+    const { call, reader, keys } = await setup();
+    expect(await (await call("/accounts/a1/roles", { key: reader })).json()).toEqual({ data: [ROLE] });
+    expect(await (await call("/accounts/a1/roles/payments", { key: reader })).json()).toEqual(ROLE);
+    const missing = await call("/accounts/a1/roles/nope", { key: reader });
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ error: { code: "not_found", message: "No such role" } });
+    expect((await call("/accounts/a9/roles", { key: reader })).status).toBe(404);
+    expect((await call("/accounts/a9/roles/payments", { key: reader })).status).toBe(404);
+    expect((await call(`/accounts/a1/roles/${"r".repeat(65)}`, { key: reader })).status).toBe(400);
+    const outsider = (await keys.create({ organizationId: "other", name: "x", rights: ["read"], expiresInDays: 1 })).secret;
+    expect((await call("/accounts/a1/roles", { key: outsider })).status).toBe(404);
+    const writer = (await keys.create({ organizationId: "acme", name: "w", rights: ["admin"], expiresInDays: 1 })).secret;
+    expect((await call("/accounts/a1/roles", { key: writer })).status).toBe(403);
+    expect((await call("/accounts/a1/roles")).status).toBe(401);
+  });
+
   it("answers every refusal in the contract's one error shape", async () => {
     const { call, reader } = await setup();
     for (const [response, status, code] of [

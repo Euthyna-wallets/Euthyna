@@ -3,7 +3,7 @@
 `openapi.yaml` is the public API, written before the code (#242) and
 reviewed as such. It is a draft (`1.0.0-draft.1`), implemented route by route
 (see below). CI checks that it is valid OpenAPI 3.2
-(`npx @redocly/cli@2.84.0 lint api/openapi.yaml`).
+(`npx @redocly/cli@2.85.0 lint api/openapi.yaml`).
 
 What it fixes, before any code:
 
@@ -42,6 +42,7 @@ Decided:
 |---|---|
 | `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{key_id}` | `admin` |
 | `GET /v1/accounts`, `GET /v1/accounts/{account_id}` | `read` |
+| `GET /v1/accounts/{account_id}/roles`, `GET /v1/accounts/{account_id}/roles/{role}` | `read` |
 | `GET /v1/operations`, `GET /v1/operations/{operation_id}` (integrators) | `read` |
 | `GET /v1/webhooks` (with the `whpk_` key), `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | `read` / `admin` |
 | `POST /v1/operations/check`, `POST /v1/operations`, `PUT /v1/operations/{id}/authorization`, `PUT …/cancellation`, `GET /v1/operations/{id}` (agents) | agent key |
@@ -49,6 +50,10 @@ Decided:
 - The organization's first key is made by a console admin:
   `GET|POST /v1/console/api-keys`, `DELETE /v1/console/api-keys/{id}`.
   Keys are 32 random bytes, kept as SHA-256 (`integrator_key`), shown once.
+- Roles are read from the account's vault on NEAR when asked (`roles.ts`):
+  the names from its executed rule changes, each role, membership and budget
+  from the vault's own views. NEAR out of reach is `503 unavailable`, never
+  part of the roles.
 - Errors, the `Idempotency-Key` store (`idempotency_record`, 24 hours) and
   CAIP-2 network names (`networks.ts`) are in place for the routes that follow.
 - Webhooks (Standard Webhooks, `v1a` Ed25519): each organization's key is

@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { RateLimiter } from "../rate-limit.js";
 import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
+import type { RoleDirectory } from "./roles.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
 import { idempotencyKey, once, requestHash, type IdempotencyStore } from "./idempotency.js";
@@ -15,6 +16,7 @@ export interface PublicApiDependencies {
   idempotency: IdempotencyStore;
   accounts: AccountDirectory;
   operations: OperationDirectory;
+  roles?: RoleDirectory;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -130,6 +132,25 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
     if (!account) throw new ApiError(404, "not_found", "No such account");
     return context.json(account);
+  });
+
+  const roles = () => {
+    if (!deps.roles) throw new ApiError(503, "unavailable", "Roles cannot be read on this server");
+    return deps.roles;
+  };
+  app.get("/accounts/:account_id/roles", right("read"), async (context) => {
+    const list = await roles().list(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!list) throw new ApiError(404, "not_found", "No such account");
+    return context.json({ data: list });
+  });
+  app.get("/accounts/:account_id/roles/:role", right("read"), async (context) => {
+    const name = context.req.param("role") ?? "";
+    // The vault takes any name of at most 64 characters.
+    if (name.length < 1 || [...name].length > 64) throw new ApiError(400, "invalid_request", "role: 1 to 64 characters");
+    const role = await roles().get(context.get("integrator").organizationId, context.req.param("account_id") ?? "", name);
+    if (role === "no_account") throw new ApiError(404, "not_found", "No such account");
+    if (!role) throw new ApiError(404, "not_found", "No such role");
+    return context.json(role);
   });
 
   app.get("/operations", right("read"), async (context) => {
