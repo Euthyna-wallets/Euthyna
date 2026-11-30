@@ -702,11 +702,14 @@ export class OmniRolesService {
   }
 
   /**
-   * An account for owners given by the caller (the public API): its multisig with exactly these
-   * owners and threshold, and its vault, whose security council is the same owners.
+   * An account for owners given by the caller (the public API): its vault, which is its own
+   * multisig with exactly these owners (their keys) and threshold, and whose security council is
+   * the same owners (their accounts). No DAO: the vault is the multisig.
    */
-  async createForOwners(organizationId: string, name: string, owners: string[], threshold: number) {
-    const ids = this.accountIdsFor(name);
+  async createForOwners(organizationId: string, name: string, ownerWallets: Array<{ address: string; publicKey: string }>, threshold: number) {
+    const owners = ownerWallets.map((owner) => owner.address);
+    const vaultAccountId = this.accountIdsFor(name).vaultAccountId;
+    const ids = { daoAccountId: vaultAccountId, vaultAccountId };
     if (owners.length < 1 || owners.length > 20 || new Set(owners).size !== owners.length) throw new OmniRolesError(400, "invalid_owners", "1 to 20 distinct owners");
     if (threshold < 1 || threshold > owners.length) throw new OmniRolesError(400, "invalid_threshold", "the threshold must be between 1 and the number of owners");
     // Kept as "creating" now: the chain takes longer than a request may wait. A failed creation
@@ -730,7 +733,7 @@ export class OmniRolesService {
     const row = existing
       ? await this.prisma.treasury.update({ where: { id: existing.id }, data })
       : await this.prisma.treasury.create({ data: { organizationId, environment: consoleAccount ? `api:${ids.vaultAccountId}` : "uat", ...data } });
-    const done = this.createTreasury(organizationId, name, { ...ids, council: owners, threshold }, row.id).catch(async (error: unknown) => {
+    const done = this.createTreasury(organizationId, name, { ...ids, council: owners, threshold, ownerKeys: ownerWallets.map((owner) => owner.publicKey) }, row.id).catch(async (error: unknown) => {
       await this.prisma.treasury.update({ where: { id: row.id }, data: { status: "failed" } });
       throw error;
     });
@@ -740,7 +743,8 @@ export class OmniRolesService {
   private async createTreasury(
     organizationId: string,
     daoName: string,
-    plan: { daoAccountId: string; vaultAccountId: string; council: string[]; threshold: number },
+    /** With `ownerKeys`, the vault is its own multisig (owners: these keys) and there is no DAO. */
+    plan: { daoAccountId: string; vaultAccountId: string; council: string[]; threshold: number; ownerKeys?: string[] },
     /** The row an API creation already holds for this account. */
     rowId: string | null = null,
   ): Promise<{ daoTransaction: string; vaultTransaction: string }> {
@@ -754,7 +758,8 @@ export class OmniRolesService {
 
     // Resumable: a DAO or vault left by an earlier attempt for the same council
     // is reused; one that belongs to someone else means the name is taken.
-    const daoReady = await this.ownDao(plan.daoAccountId, council);
+    const multisig = plan.ownerKeys !== undefined;
+    const daoReady = multisig || (await this.ownDao(plan.daoAccountId, council));
     const vaultReady = await this.ownVault(plan.vaultAccountId, plan.daoAccountId);
 
     // Check the relayer can pay for what is left, so a half-made company is rare.
@@ -796,6 +801,7 @@ export class OmniRolesService {
         rule_expiration_ns: this.config.ruleExpirationNs,
         council,
         settlement_config: null,
+        ...(multisig ? { owners: { owners: plan.ownerKeys, threshold: plan.threshold } } : {}),
       };
       // Nomos creates the vault with no access key, owned by the DAO, from the
       // version pinned here; only the DAO can later move it to another version.

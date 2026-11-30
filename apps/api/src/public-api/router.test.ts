@@ -155,7 +155,9 @@ class MemoryActions {
   async get(organizationId: string, id: string) {
     return organizationId === "acme" && id === "act-1" ? ({ id, status: "awaiting_signatures" } as never) : null;
   }
-  async sign(organizationId: string, id: string, ownerId: string) {
+  signed: unknown[] = [];
+  async sign(organizationId: string, id: string, ownerId: string, signed: unknown) {
+    this.signed.push(signed);
     return organizationId === "acme" && id === "act-1" ? ({ id, signed_by: ownerId } as never) : null;
   }
   calls: { method: string; input: Record<string, unknown> }[] = [];
@@ -374,7 +376,7 @@ describe("public API v1", () => {
   });
 
   it("shows an action and takes an owner's signed delegate", async () => {
-    const { call, admin, reader } = await setup();
+    const { call, admin, reader, actions } = await setup();
     expect((await call("/actions/act-1", { key: reader })).status).toBe(200);
     expect((await call("/actions/act-9", { key: reader })).status).toBe(404);
     const body = JSON.stringify({ owner_id: "alice.testnet", signed_delegate: "AAAA" });
@@ -382,6 +384,11 @@ describe("public API v1", () => {
     const signed = await call("/actions/act-1/signatures", { method: "POST", key: admin, body });
     expect(await signed.json()).toEqual({ id: "act-1", signed_by: "alice.testnet" });
     expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: "alice.testnet" }) })).status).toBe(400);
+    // An owner of a multisig vault sends its NEP-413 signature instead; never both.
+    const key = "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp";
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln" }) })).status).toBe(200);
+    expect(actions.signed.at(-1)).toEqual({ signature: "c2ln" });
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln", signed_delegate: "x" }) })).status).toBe(400);
   });
 
   it("reads an account's roles with the read right, in its own organization only", async () => {

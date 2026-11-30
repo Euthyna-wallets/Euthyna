@@ -43,7 +43,7 @@ export interface AccountMaker {
   accountIdsFor(name: string): { daoAccountId: string; vaultAccountId: string };
   walletChains(): number[];
   /** Records the account as creating and starts making it; `done` settles when the chain has it. */
-  createForOwners(organizationId: string, name: string, owners: string[], threshold: number): Promise<{ treasuryId: string; done: Promise<unknown> }>;
+  createForOwners(organizationId: string, name: string, owners: Array<{ address: string; publicKey: string }>, threshold: number): Promise<{ treasuryId: string; done: Promise<unknown> }>;
 }
 
 export interface CreationChain {
@@ -134,7 +134,7 @@ export class AccountCreation {
 
     let started: { treasuryId: string; done: Promise<unknown> };
     try {
-      started = await this.maker.createForOwners(organizationId, input.name, owners, threshold);
+      started = await this.maker.createForOwners(organizationId, input.name, input.owners.map((owner) => ({ address: owner.address, publicKey: owner.public_key })), threshold);
     } catch (error) {
       const known = error as { status?: number; code?: string; message?: string };
       if (known.status && known.status < 500 && known.code) throw new ApiError(409, known.code, known.message ?? "The account could not be created");
@@ -190,19 +190,30 @@ export function apiAccountPromoter(
   return async (row: { id: string; status: string; daoAccountId: string; vaultAccountId: string }, wallets: VaultWallet[] | null): Promise<string> => {
     if (!wallets?.some((wallet) => wallet.address)) return row.status;
     try {
-      const [owner, vaultKeys, daoKeys, council, policy, published] = await Promise.all([
-        reads.view<string>(row.vaultAccountId, "owner_id", {}),
-        reads.accessKeys(row.vaultAccountId),
-        reads.accessKeys(row.daoAccountId),
-        reads.view<string[]>(row.vaultAccountId, "council", {}),
-        reads.view<{ roles: { kind: unknown }[] }>(row.daoAccountId, "get_policy", {}),
-        reads.publishedVault(row.vaultAccountId),
-      ]);
-      const owners = policy.roles.flatMap((role) => (role.kind as { Group?: string[] } | null)?.Group ?? []).sort();
-      // As the console checks a new company: its vault, its owners, no key anywhere.
-      const sound = owner === row.daoAccountId && vaultKeys.length === 0 && daoKeys.length === 0 && published &&
-        [...council].sort().join(",") === owners.join(",");
-      if (!sound) return row.status;
+      if (row.daoAccountId === row.vaultAccountId) {
+        // The vault is its own multisig: owned by itself, holding its owners, with no key.
+        const [owner, vaultKeys, owners, published] = await Promise.all([
+          reads.view<string>(row.vaultAccountId, "owner_id", {}),
+          reads.accessKeys(row.vaultAccountId),
+          reads.view<{ owners: string[]; threshold: number } | null>(row.vaultAccountId, "get_owners", {}),
+          reads.publishedVault(row.vaultAccountId),
+        ]);
+        if (!(owner === row.vaultAccountId && vaultKeys.length === 0 && owners && owners.owners.length > 0 && published)) return row.status;
+      } else {
+        const [owner, vaultKeys, daoKeys, council, policy, published] = await Promise.all([
+          reads.view<string>(row.vaultAccountId, "owner_id", {}),
+          reads.accessKeys(row.vaultAccountId),
+          reads.accessKeys(row.daoAccountId),
+          reads.view<string[]>(row.vaultAccountId, "council", {}),
+          reads.view<{ roles: { kind: unknown }[] }>(row.daoAccountId, "get_policy", {}),
+          reads.publishedVault(row.vaultAccountId),
+        ]);
+        const owners = policy.roles.flatMap((role) => (role.kind as { Group?: string[] } | null)?.Group ?? []).sort();
+        // As the console checks a new company: its vault, its owners, no key anywhere.
+        const sound = owner === row.daoAccountId && vaultKeys.length === 0 && daoKeys.length === 0 && published &&
+          [...council].sort().join(",") === owners.join(",");
+        if (!sound) return row.status;
+      }
     } catch {
       return row.status;
     }

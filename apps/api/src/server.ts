@@ -212,6 +212,14 @@ const bank = noah
 // Invoices paid to that IBAN, matched by the partner's signed FiatDeposit webhook.
 const invoices = noah ? new InvoiceService({ prisma, noah }) : undefined;
 
+/** A relayed transaction's hash, and its first failure (a vault or DAO error code) or null. */
+function relayOutcome(outcome: { transaction_outcome: { id: string }; receipts_outcome: Array<{ outcome: { status: unknown } }>; status: unknown }) {
+  const failed = [outcome.status, ...outcome.receipts_outcome.map((receipt) => receipt.outcome.status)]
+    .find((status) => status && typeof status === "object" && "Failure" in (status as object));
+  const failure = failed ? JSON.stringify((failed as { Failure: unknown }).Failure).match(/ERR_[A-Z_]+|"[A-Za-z]+Error"|[A-Za-z]+Error/)?.[0] ?? "failed" : null;
+  return { hash: outcome.transaction_outcome.id, failure };
+}
+
 // Owner actions: the owners' signed delegates, relayed by Euthyna's relayer, which pays the gas.
 const ownerReads = chequeChain((method, params) => near.proxyRpc(method, params));
 const ownerActions = new OwnerActions(prisma, {
@@ -226,11 +234,10 @@ const ownerActions = new OwnerActions(prisma, {
   accessKey: (account, publicKey) => ownerReads.accessKey(account, publicKey),
   blockHeight: () => ownerReads.blockHeight(),
   async relay(senderId, signedDelegate) {
-    const outcome = await near.relayDelegate(senderId, relayAction(signedDelegate));
-    const failed = [outcome.status, ...outcome.receipts_outcome.map((receipt) => receipt.outcome.status)]
-      .find((status) => status && typeof status === "object" && "Failure" in (status as object));
-    const failure = failed ? JSON.stringify((failed as { Failure: unknown }).Failure).match(/ERR_[A-Z_]+|"[A-Za-z]+Error"|[A-Za-z]+Error/)?.[0] ?? "failed" : null;
-    return { hash: outcome.transaction_outcome.id, failure };
+    return relayOutcome(await near.relayDelegate(senderId, relayAction(signedDelegate)));
+  },
+  async act(vault, args) {
+    return relayOutcome(await near.relayCall(vault, "owner_act", args, 300_000_000_000_000n));
   },
 }, () => new Date(), (vault) => omniroles.notice(vault, "vote"));
 

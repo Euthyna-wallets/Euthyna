@@ -365,8 +365,12 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     return context.json(action);
   });
   app.post("/actions/:action_id/signatures", right("admin"), async (context) => {
-    const input = await body(context, z.strictObject({ owner_id: z.string().min(2).max(64), signed_delegate: z.string().min(1).max(65_536) }));
-    const action = await actions().sign(context.get("integrator").organizationId, context.req.param("action_id") ?? "", input.owner_id, input.signed_delegate);
+    // A delegate for an account whose owners are a DAO; a NEP-413 signature when the vault is its own multisig.
+    const input = await body(context, z.union([
+      z.strictObject({ owner_id: z.string().min(2).max(64), signed_delegate: z.string().min(1).max(65_536) }),
+      z.strictObject({ owner_id: z.string().min(2).max(64), signature: z.string().min(1).max(256) }),
+    ]));
+    const action = await actions().sign(context.get("integrator").organizationId, context.req.param("action_id") ?? "", input.owner_id, "signed_delegate" in input ? input.signed_delegate : { signature: input.signature });
     if (!action) throw new ApiError(404, "not_found", "No such action");
     return context.json(action);
   });

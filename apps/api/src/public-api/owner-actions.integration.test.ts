@@ -24,6 +24,10 @@ import { kitChanges, profileRoles } from "./kits.js";
 import { grantChanges, OwnerActions, ownerProofMessage, OWNER_PROOF_RECIPIENT, roleChanges, roleWriteSchema, type ActionCall, type ActionView, type OwnerChain } from "./owner-actions.js";
 import { candidates, executedChanges, readRole } from "./roles.js";
 
+/** This DAO-owned account's payloads are all delegates. */
+type Delegate = Extract<ActionView["payloads"][number], { kind: "delegate" }>;
+const delegates = (action: ActionView) => action.payloads as Delegate[];
+
 const rpcUrl = process.env.NEAR_SANDBOX_RPC;
 const keyFile = process.env.NEAR_SANDBOX_KEY_FILE;
 const nearRequire = createRequire(createRequire(import.meta.url).resolve("near-api-js"));
@@ -43,6 +47,7 @@ function memoryDb(treasury: { id: string; organizationId: string; daoAccountId: 
     Object.entries(where).every(([key, value]) => {
       if (key === "OR") return (value as Record<string, unknown>[]).some((option) => matches(row, option));
       if (value && typeof value === "object" && "lt" in (value as object)) return row[key] instanceof Date && (row[key] as Date) < (value as { lt: Date }).lt;
+      if (value && typeof value === "object" && "equals" in (value as object)) return JSON.stringify(row[key]) === JSON.stringify((value as { equals: unknown }).equals);
       return row[key] === value;
     });
   return {
@@ -143,6 +148,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
           .find((status) => status && typeof status === "object" && "Failure" in (status as object));
         return { hash: outcome.transaction.hash, failure: failed ? JSON.stringify(failed).slice(0, 200) : null };
       },
+      act: async () => { throw new Error("this account is its DAO's"); },
     };
     const treasury = { id: "acc-1", organizationId: "acme", daoAccountId: ids.dao, vaultAccountId: ids.vault };
     const woken: string[] = [];
@@ -173,8 +179,8 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     });
     const created = (await service.create({ organizationId: "acme", accountId: "acc-1", kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", role), keyId: "k" }))!;
     expect(created).toMatchObject({ status: "awaiting_signatures", threshold: 2, proposal_id: null, multisig: ids.dao });
-    expect(created.payloads.map((payload) => payload.owner_id).sort()).toEqual([ids.alice, ids.bob].sort());
-    const aliceCalls = created.payloads.find((payload) => payload.owner_id === ids.alice)!.actions;
+    expect(delegates(created).map((payload) => payload.owner_id).sort()).toEqual([ids.alice, ids.bob].sort());
+    const aliceCalls = delegates(created).find((payload) => payload.owner_id === ids.alice)!.actions;
     expect(aliceCalls.map((call) => call.method_name)).toEqual(["add_proposal", "act_proposal"]);
     expect(aliceCalls[0]!.deposit).toBe(BOND.toString());
 
@@ -190,7 +196,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     expect(proposed.status).toBe("awaiting_signatures");
     expect(proposed.signatures).toEqual([{ owner_id: ids.alice, at: null }]);
     expect(proposed.payloads).toHaveLength(1);
-    const bobCalls = proposed.payloads[0]!.actions;
+    const bobCalls = delegates(proposed)[0]!.actions;
     expect(bobCalls.map((call) => call.method_name)).toEqual(["act_proposal"]);
     // Alice cannot sign twice; Bob's stale "propose" payload is refused.
     await expect(service.sign("acme", created.id, ids.alice, await sign(ids.alice, keys.alice, bobCalls))).rejects.toMatchObject({ code: "not_an_owner" });
@@ -235,7 +241,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     const decide = async (action: ActionView, signers: [string, KeyPair][]) => {
       let current = action;
       for (const [owner, key] of signers) {
-        const payload = current.payloads.find((item) => item.owner_id === owner)!;
+        const payload = delegates(current).find((item) => item.owner_id === owner)!;
         current = (await service.sign("acme", action.id, owner, await sign(owner, key, payload.actions, payload.receiver_id)))!;
         await settle();
         current = (await service.get("acme", action.id))!;
@@ -282,9 +288,9 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     const suspension = (await service.suspend({ ...base, member: ids.agent }))!;
     expect(suspension).toMatchObject({ kind: "agent.suspend", threshold: 1, multisig: ids.dao, status: "awaiting_signatures" });
     // Only the vault's council signs a suspension (Alice); Bob is an owner, not on the council.
-    expect(suspension.payloads.map((payload) => payload.owner_id)).toEqual([ids.alice]);
-    expect(suspension.payloads[0]!.actions).toEqual([{ method_name: "suspend_member", args: { role: "payments", member: ids.agent }, gas: "20000000000000", deposit: "0" }]);
-    await expect(service.sign("acme", suspension.id, ids.bob, await sign(ids.bob, keys.bob, suspension.payloads[0]!.actions, ids.vault))).rejects.toMatchObject({ code: "not_an_owner" });
+    expect(delegates(suspension).map((payload) => payload.owner_id)).toEqual([ids.alice]);
+    expect(delegates(suspension)[0]!.actions).toEqual([{ method_name: "suspend_member", args: { role: "payments", member: ids.agent }, gas: "20000000000000", deposit: "0" }]);
+    await expect(service.sign("acme", suspension.id, ids.bob, await sign(ids.bob, keys.bob, delegates(suspension)[0]!.actions, ids.vault))).rejects.toMatchObject({ code: "not_an_owner" });
     const suspended = await decide(suspension, [[ids.alice, keys.alice]]);
     expect(suspended.status).toBe("executed");
     expect(await chain.view(ids.vault, "get_membership", { role: "payments", member: ids.agent }, "optimistic")).toMatchObject({ active: false });
@@ -318,5 +324,121 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     expect(await chain.view(ids.vault, "get_membership", { role: "ops-base", member: ids.agent })).toMatchObject({ active: true });
     expect(await chain.view(ids.vault, "get_membership", { role: "ops-solana", member: ids.agent })).toMatchObject({ active: true });
     expect(await service.payees("acme", "acc-1")).toEqual([{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }]);
+  }, 600_000);
+
+  it("runs the owners' actions on a vault that is its own multisig: one transaction, no DAO", async () => {
+    const validator = JSON.parse(readFileSync(keyFile!, "utf8")) as { account_id: string; secret_key?: string; private_key?: string };
+    const root = validator.account_id;
+    const rootKey = KeyPair.fromString((validator.secret_key ?? validator.private_key) as `ed25519:${string}`);
+    const tag = `m${Date.now().toString(36)}`;
+    const ids = { vault: `vault-${tag}.${root}`, mpc: `mpc-${tag}.${root}`, alice: `alice-${tag}.${root}`, bob: `bob-${tag}.${root}`, carol: `carol-${tag}.${root}`, relayer: `relayer-${tag}.${root}` };
+    const keys = { alice: KeyPair.fromRandom("ed25519"), bob: KeyPair.fromRandom("ed25519"), carol: KeyPair.fromRandom("ed25519"), outsider: KeyPair.fromRandom("ed25519"), relayer: KeyPair.fromRandom("ed25519") };
+    const pk = (key: KeyPair) => key.getPublicKey().toString();
+    const keyStore = new keyStores.InMemoryKeyStore();
+    for (const id of [root, ids.vault, ids.mpc]) await keyStore.setKey("sandbox", id, rootKey);
+    await keyStore.setKey("sandbox", ids.relayer, keys.relayer);
+    const near = new Near({ networkId: "sandbox", nodeUrl: rpcUrl!, keyStore });
+    const admin = await near.account(root);
+    await admin.createAccount(ids.relayer, keys.relayer.getPublicKey(), 10n * NEAR);
+    await admin.createAccount(ids.carol, keys.carol.getPublicKey(), NEAR);
+    for (const [id, wasm] of [[ids.vault, "vault.wasm"], [ids.mpc, "mock_mpc.wasm"]] as const) {
+      await admin.createAccount(id, rootKey.getPublicKey(), 20n * NEAR);
+      await (await near.account(id)).deployContract(res(wasm));
+    }
+    await (await near.account(ids.mpc)).functionCall({
+      contractId: ids.mpc, methodName: "new",
+      args: { public_key: "secp256k1:4No43FuGUrLugkr3DYjSa7ieGvmBvLC674qyaPtpEhW96kxmr2DRgHKJbUZv7dstGJEeHAvc5sTcsiQbuFs7APHN" },
+    });
+    // The vault is its own owner; Alice and Bob, by their keys, decide two of two.
+    await (await near.account(ids.vault)).functionCall({
+      contractId: ids.vault, methodName: "new", gas: 100_000_000_000_000n,
+      args: {
+        client_id: "acme", owner_id: ids.vault, mpc_contract_id: ids.mpc, policy_version: 1, registry_version: 1,
+        operation_ttl_ns: 120_000_000_000, rule_delay_ns: 2_000_000_000, rule_expiration_ns: 600_000_000_000, council: [ids.alice],
+        owners: { owners: [pk(keys.alice), pk(keys.bob)], threshold: 2 },
+      },
+    });
+    const rpc = async <T>(method: string, params: unknown): Promise<T> => {
+      const response = await fetch(rpcUrl!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      const body = await response.json() as { result?: T; error?: unknown };
+      if (body.error) throw new Error(JSON.stringify(body.error));
+      return body.result as T;
+    };
+    const reads = chequeChain(rpc);
+    const relayer = await near.account(ids.relayer);
+    const acts: string[] = [];
+    const chain: OwnerChain = {
+      async view<T>(account: string, method: string, args: Record<string, unknown>, finality: "final" | "optimistic" = "final") {
+        const result = await rpc<{ result?: number[]; error?: string }>("query", { request_type: "call_function", finality, account_id: account, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") });
+        if (!result.result) throw new Error(`${account}.${method}: ${result.error}`);
+        return JSON.parse(Buffer.from(result.result).toString("utf8")) as T;
+      },
+      accessKey: (account, key) => reads.accessKey(account, key),
+      blockHeight: () => reads.blockHeight(),
+      relay: async () => { throw new Error("a multisig vault takes no delegate"); },
+      async act(vault, args) {
+        const outcome = await relayer.signAndSendTransaction({ receiverId: vault, actions: [transactions.functionCall("owner_act", args, 300_000_000_000_000n, 0n)] }).catch((error: unknown) => ({ error }));
+        if ("error" in outcome) return { hash: "failed", failure: String(outcome.error).match(/ERR_[A-Z_]+/)?.[0] ?? "failed" };
+        const failed = [outcome.status, ...outcome.receipts_outcome.map((receipt: { outcome: { status: unknown } }) => receipt.outcome.status)]
+          .find((status) => status && typeof status === "object" && "Failure" in (status as object));
+        acts.push(outcome.transaction.hash);
+        return { hash: outcome.transaction.hash, failure: failed ? JSON.stringify(failed).match(/ERR_[A-Z_]+/)?.[0] ?? "failed" : null };
+      },
+    };
+    const treasury = { id: "acc-m", organizationId: "acme", daoAccountId: ids.vault, vaultAccountId: ids.vault };
+    const service = new OwnerActions(memoryDb(treasury), chain, () => new Date(), () => {});
+    const base = { organizationId: "acme", accountId: "acc-m", keyId: "k" };
+    type Message = Extract<ActionView["payloads"][number], { kind: "message" }>;
+    /** What the owner's wallet does with signMessage: NEP-413 over the payload. */
+    const signMessage = (key: KeyPair, payload: Message) =>
+      Buffer.from(key.sign(createHash("sha256").update(serializeNep413({ message: payload.message, recipient: payload.recipient, nonce: Buffer.from(payload.nonce, "base64") })).digest()).signature).toString("base64");
+    const decide = async (action: ActionView, signers: KeyPair[]) => {
+      let current = action;
+      for (const key of signers) {
+        const payload = current.payloads.find((item) => item.owner_id === pk(key)) as Message;
+        current = (await service.sign("acme", action.id, pk(key), { signature: signMessage(key, payload) }))!;
+      }
+      return current;
+    };
+    const settle = () => new Promise((done) => setTimeout(done, 2_500));
+
+    expect(await service.ownersOf("acme", "acc-m")).toEqual({ multisig: ids.vault, threshold: 2, owners: [pk(keys.alice), pk(keys.bob)].map((id) => ({ id, kind: "wallet", label: id, address: id })) });
+    // A role, approved by both: one transaction, after both signatures.
+    const role = (await service.create({ ...base, kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", roleWriteSchema.parse({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } })) }))!;
+    expect(role).toMatchObject({ status: "awaiting_signatures", threshold: 2, multisig: ids.vault });
+    expect(role.payloads.map((payload) => [payload.owner_id, payload.kind])).toEqual([[pk(keys.alice), "message"], [pk(keys.bob), "message"]]);
+    // Not Alice's signature over another message, nor an outsider's.
+    const alicePayload = role.payloads[0] as Message;
+    await expect(service.sign("acme", role.id, pk(keys.alice), { signature: signMessage(keys.alice, { ...alicePayload, message: "something else" }) })).rejects.toMatchObject({ code: "invalid_signature" });
+    await expect(service.sign("acme", role.id, pk(keys.outsider), { signature: signMessage(keys.outsider, alicePayload) })).rejects.toMatchObject({ code: "not_an_owner" });
+    const half = await decide(role, [keys.alice]);
+    expect(half).toMatchObject({ status: "awaiting_signatures", signatures: [{ owner_id: pk(keys.alice) }] });
+    expect(acts).toHaveLength(0);
+    const done = await decide(half, [keys.bob]);
+    expect(done.status).toBe("executed");
+    expect(done.rule_change?.state).toBe("queued");
+    expect(acts).toHaveLength(1);
+    await expect(service.sign("acme", role.id, pk(keys.bob), { signature: "x" })).rejects.toMatchObject({ code: "action_closed" });
+
+    // The largest kit, which a DAO's callback could not take, and a wallet: each one transaction.
+    const kit = kitChanges("defi", "desk", { swap: { budget: { amount: "5000000", period_seconds: 86_400 } }, wrap: { budget: { amount: "10000000000000000", period_seconds: 86_400 } }, yield: { budget: { amount: "10000000000000000", period_seconds: 86_400 } } }, "testnet");
+    expect((await decide((await service.create({ ...base, kind: "kit.apply", summary: "Apply the DeFi kit", changes: kit.changes }))!, [keys.alice, keys.bob])).status).toBe("executed");
+    const wallet = (await service.create({ ...base, kind: "wallet.request", summary: "Request the Base wallet", calls: [{ method: "request_wallet", chainId: 84532 }] }))!;
+    expect((await decide(wallet, [keys.alice, keys.bob])).status).toBe("executed");
+    await settle();
+    expect(await chain.view<{ address: number[] | null }>(ids.vault, "get_wallet", { chain_id: 84532 }, "optimistic")).toMatchObject({ address: expect.any(Array) });
+
+    // The owners themselves: one decides from now on, then Carol joins by her key.
+    await expect(service.setThreshold({ ...base, threshold: 3 })).rejects.toMatchObject({ code: "threshold_too_high" });
+    expect((await decide((await service.setThreshold({ ...base, threshold: 1 }))!, [keys.alice, keys.bob])).status).toBe("executed");
+    expect((await service.ownersOf("acme", "acc-m"))!.threshold).toBe(1);
+    const nonce = Buffer.alloc(32, 9);
+    const proof = Buffer.from(keys.carol.sign(createHash("sha256").update(serializeNep413({ message: ownerProofMessage(ids.carol, "acc-m"), recipient: OWNER_PROOF_RECIPIENT, nonce })).digest()).signature).toString("base64");
+    const addCarol = (await service.addOwner({ ...base, owner: ids.carol, publicKey: pk(keys.carol), nonce: nonce.toString("base64"), signature: proof }))!;
+    expect((await decide(addCarol, [keys.bob])).status).toBe("executed");
+    expect((await service.ownersOf("acme", "acc-m"))!.owners.map((owner) => owner.id)).toEqual([pk(keys.alice), pk(keys.bob), pk(keys.carol)]);
+    const removeAlice = (await service.removeOwner({ ...base, owner: pk(keys.alice) }))!;
+    expect((await decide(removeAlice, [keys.carol])).status).toBe("executed");
+    expect((await service.ownersOf("acme", "acc-m"))!.owners.map((owner) => owner.id)).toEqual([pk(keys.bob), pk(keys.carol)]);
   }, 600_000);
 });

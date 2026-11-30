@@ -1,0 +1,601 @@
+//! The vault as its own multisig: owners (ed25519 public keys) and a threshold.
+//!
+//! A vault created with `owners` is its own owner (`owner_id` is its account):
+//! what only the owner may do (queue a rule change, derive a wallet, unpause,
+//! submit DAO transactions, change the owners) runs through `owner_act`, once
+//! `threshold` distinct owners signed it. Anyone may relay the call and pay
+//! its gas, Euthyna included: the relayer cannot change what was approved.
+//!
+//! Each owner signs a NEP-413 message (what NEAR wallets sign with
+//! `signMessage`): recipient this vault, nonce the action's challenge. The
+//! challenge binds the vault, an action id used once, an expiry and the
+//! action itself; the message is what the owner's wallet shows, signed too.
+//!
+//! Stored under raw keys (not new struct fields), so the vault's state layout
+//! is unchanged: an existing vault moves here by an upgrade, then its owner
+//! hands over with `adopt_owners`.
+use crate::*;
+use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
+use near_sdk::{CurveType, PublicKey};
+
+const DOMAIN: &str = "euthyna:vault-owners:v1";
+/// NEP-413: 2^31 + 413, before the payload.
+const NEP413_TAG: u32 = 2_147_484_061;
+const KEY_OWNERS: &[u8] = b"own:s";
+const KEY_USED: &[u8] = b"own:u:";
+const MAX_OWNERS: usize = 20;
+const MAX_CALLS: usize = 16;
+const MAX_CALLS_TGAS: u64 = 250;
+/// The callback that frees the action id when its calls failed.
+const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
+const MAX_MESSAGE_BYTES: usize = 1_024;
+/// What owners may run through `owner_act`: the vault's owner-only methods.
+/// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
+const OWNER_METHODS: [&str; 6] = [
+    "queue_rule_change",
+    "request_wallet",
+    "request_solana_wallet",
+    "pause",
+    "unpause",
+    "submit_transactions",
+];
+
+/// The owners and how many of them must sign.
+#[near(serializers = [borsh, json])]
+#[derive(Clone, Debug, PartialEq)]
+pub struct Owners {
+    pub owners: Vec<PublicKey>,
+    pub threshold: u32,
+}
+
+/// A call to this vault, as its owner, with no deposit.
+#[near(serializers = [borsh, json])]
+#[derive(Clone, Debug, PartialEq)]
+pub struct OwnerCall {
+    pub method: String,
+    pub args: Base64VecU8,
+    pub gas_tgas: u64,
+}
+
+/// What the owners approve.
+#[near(serializers = [borsh, json])]
+#[derive(Clone, Debug, PartialEq)]
+pub enum OwnerAction {
+    /// One receipt, in order, all or nothing.
+    Calls { calls: Vec<OwnerCall> },
+    /// Replaces the owners and the threshold at once.
+    SetOwners { owners: Owners },
+}
+
+/// One owner's NEP-413 signature over the action's challenge.
+#[near(serializers = [json])]
+#[derive(Clone, Debug)]
+pub struct OwnerApproval {
+    pub public_key: PublicKey,
+    /// The NEP-413 message the owner signed: shown by the wallet.
+    pub message: String,
+    /// ed25519, 64 bytes.
+    pub signature: Base64VecU8,
+}
+
+#[derive(BorshSerialize)]
+#[borsh(crate = "near_sdk::borsh")]
+struct Nep413Payload<'a> {
+    message: &'a str,
+    nonce: [u8; 32],
+    recipient: &'a str,
+    callback_url: Option<String>,
+}
+
+#[derive(BorshSerialize)]
+#[borsh(crate = "near_sdk::borsh")]
+struct Challenge<'a> {
+    domain: &'a str,
+    vault: &'a str,
+    action_id: [u8; 32],
+    expires_at_ns: u64,
+    action: &'a OwnerAction,
+}
+
+fn read<T: BorshDeserialize>(key: &[u8]) -> Option<T> {
+    env::storage_read(key).map(|bytes| {
+        T::try_from_slice(&bytes).unwrap_or_else(|_| env::panic_str("ERR_OWNERS_STATE"))
+    })
+}
+
+fn used_key(action_id: &[u8; 32]) -> Vec<u8> {
+    [KEY_USED, action_id.as_slice()].concat()
+}
+
+fn action_id_bytes(action_id: &str) -> [u8; 32] {
+    let bytes = hex::decode(action_id).unwrap_or_else(|_| env::panic_str("ERR_ACTION_ID"));
+    bytes
+        .try_into()
+        .unwrap_or_else(|_| env::panic_str("ERR_ACTION_ID"))
+}
+
+pub(crate) fn validate_owners(owners: &Owners) {
+    require!(!owners.owners.is_empty(), "ERR_NO_OWNERS");
+    require!(owners.owners.len() <= MAX_OWNERS, "ERR_TOO_MANY_OWNERS");
+    for (index, key) in owners.owners.iter().enumerate() {
+        require!(key.curve_type() == CurveType::ED25519, "ERR_OWNER_KEY");
+        require!(!owners.owners[..index].contains(key), "ERR_DUPLICATE_OWNER");
+    }
+    require!(
+        owners.threshold >= 1 && owners.threshold as usize <= owners.owners.len(),
+        "ERR_THRESHOLD"
+    );
+}
+
+pub(crate) fn store_owners(owners: &Owners) {
+    validate_owners(owners);
+    env::storage_write(KEY_OWNERS, &borsh::to_vec(owners).unwrap());
+}
+
+/// The hash of a NEP-413 message, as a wallet signs it.
+fn nep413_hash(message: &str, nonce: [u8; 32], recipient: &str) -> [u8; 32] {
+    let payload = Nep413Payload {
+        message,
+        nonce,
+        recipient,
+        callback_url: None,
+    };
+    let mut bytes = NEP413_TAG.to_le_bytes().to_vec();
+    bytes.extend(borsh::to_vec(&payload).unwrap());
+    env::sha256_array(&bytes)
+}
+
+#[near]
+impl Vault {
+    /// The owners, when the vault is its own multisig.
+    pub fn get_owners(&self) -> Option<Owners> {
+        read(KEY_OWNERS)
+    }
+
+    /// What each owner signs to approve `action`: the NEP-413 nonce (hex), with this vault as recipient.
+    pub fn owner_challenge(
+        &self,
+        action_id: String,
+        expires_at_ns: U64,
+        action: OwnerAction,
+    ) -> String {
+        hex::encode(self.challenge(&action_id_bytes(&action_id), expires_at_ns.0, &action))
+    }
+
+    /// Whether an owner action id was used.
+    pub fn is_owner_action_used(&self, action_id: String) -> bool {
+        env::storage_has_key(&used_key(&action_id_bytes(&action_id)))
+    }
+
+    /// Runs `action` once `threshold` distinct owners signed it, before it expires, once.
+    pub fn owner_act(
+        &mut self,
+        action_id: String,
+        expires_at_ns: U64,
+        action: OwnerAction,
+        approvals: Vec<OwnerApproval>,
+    ) -> Option<Promise> {
+        let owners: Owners =
+            read(KEY_OWNERS).unwrap_or_else(|| env::panic_str("ERR_NOT_A_MULTISIG"));
+        require!(
+            self.owner_id == env::current_account_id(),
+            "ERR_NOT_A_MULTISIG"
+        );
+        require!(
+            env::block_timestamp() < expires_at_ns.0,
+            "ERR_ACTION_EXPIRED"
+        );
+        let id = action_id_bytes(&action_id);
+        require!(!env::storage_has_key(&used_key(&id)), "ERR_ACTION_USED");
+        require!(approvals.len() <= MAX_OWNERS, "ERR_TOO_MANY_APPROVALS");
+        let challenge = self.challenge(&id, expires_at_ns.0, &action);
+        let recipient = env::current_account_id();
+        let mut approved: Vec<&PublicKey> = Vec::new();
+        for approval in &approvals {
+            require!(
+                owners.owners.contains(&approval.public_key),
+                "ERR_NOT_AN_OWNER"
+            );
+            require!(
+                !approved.contains(&&approval.public_key),
+                "ERR_DUPLICATE_APPROVAL"
+            );
+            require!(approval.message.len() <= MAX_MESSAGE_BYTES, "ERR_MESSAGE");
+            let signature: [u8; 64] = approval
+                .signature
+                .0
+                .clone()
+                .try_into()
+                .unwrap_or_else(|_| env::panic_str("ERR_SIGNATURE"));
+            let key: [u8; 32] = approval.public_key.as_bytes()[1..].try_into().unwrap();
+            let hash = nep413_hash(&approval.message, challenge, recipient.as_str());
+            require!(env::ed25519_verify(&signature, hash, &key), "ERR_SIGNATURE");
+            approved.push(&approval.public_key);
+        }
+        require!(
+            approved.len() as u32 >= owners.threshold,
+            "ERR_NOT_ENOUGH_APPROVALS"
+        );
+        env::storage_write(&used_key(&id), &[]);
+        env::log_str(&format!("OMNIROLES_OWNERS_ACTED:{action_id}"));
+        match action {
+            OwnerAction::Calls { calls } => {
+                require!(!calls.is_empty() && calls.len() <= MAX_CALLS, "ERR_CALLS");
+                let total: u64 = calls.iter().map(|call| call.gas_tgas).sum();
+                require!(
+                    calls.iter().all(|call| call.gas_tgas > 0) && total <= MAX_CALLS_TGAS,
+                    "ERR_GAS"
+                );
+                let mut promise = Promise::new(env::current_account_id());
+                for call in calls {
+                    require!(
+                        OWNER_METHODS.contains(&call.method.as_str()),
+                        "ERR_OWNER_METHOD"
+                    );
+                    promise = promise.function_call(
+                        call.method,
+                        call.args.0,
+                        NearToken::from_yoctonear(0),
+                        Gas::from_tgas(call.gas_tgas),
+                    );
+                }
+                // The id is used now, so the same approvals cannot run twice while the calls are in
+                // flight; it is freed if they fail, so that the owners' approvals can be sent again.
+                Some(
+                    promise.then(
+                        Promise::new(env::current_account_id()).function_call(
+                            "on_owner_act".to_owned(),
+                            near_sdk::serde_json::to_vec(
+                                &near_sdk::serde_json::json!({ "action_id": action_id }),
+                            )
+                            .unwrap(),
+                            NearToken::from_yoctonear(0),
+                            OWNER_ACT_CALLBACK_GAS,
+                        ),
+                    ),
+                )
+            }
+            OwnerAction::SetOwners { owners } => {
+                store_owners(&owners);
+                env::log_str("OMNIROLES_OWNERS_SET");
+                None
+            }
+        }
+    }
+
+    /// After an action's calls: frees its id when they failed (nothing of them was kept).
+    #[private]
+    pub fn on_owner_act(&mut self, action_id: String) -> bool {
+        // The result itself is not read: only whether the calls succeeded.
+        let ok = !matches!(env::promise_result_checked(0, 0), Err(PromiseError::Failed));
+        if !ok {
+            env::storage_remove(&used_key(&action_id_bytes(&action_id)));
+            env::log_str(&format!("OMNIROLES_OWNERS_ACT_FAILED:{action_id}"));
+        }
+        ok
+    }
+
+    /// The current owner (a DAO) hands the vault over to `owners`: the vault becomes its own multisig.
+    pub fn adopt_owners(&mut self, owners: Owners) {
+        self.assert_owner();
+        require!(
+            self.owner_id != env::current_account_id(),
+            "ERR_ALREADY_A_MULTISIG"
+        );
+        store_owners(&owners);
+        self.owner_id = env::current_account_id();
+        env::log_str("OMNIROLES_OWNERS_SET");
+    }
+}
+
+impl Vault {
+    fn challenge(
+        &self,
+        action_id: &[u8; 32],
+        expires_at_ns: u64,
+        action: &OwnerAction,
+    ) -> [u8; 32] {
+        let vault = env::current_account_id();
+        env::sha256_array(
+            borsh::to_vec(&Challenge {
+                domain: DOMAIN,
+                vault: vault.as_str(),
+                action_id: *action_id,
+                expires_at_ns,
+                action,
+            })
+            .unwrap(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+    use near_sdk::{test_utils::VMContextBuilder, testing_env};
+
+    const VAULT: &str = "acme.euthyna-vaults.testnet";
+
+    fn context(caller: &str, now: u64) {
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id(VAULT.parse().unwrap())
+                .predecessor_account_id(caller.parse().unwrap())
+                .block_timestamp(now)
+                .prepaid_gas(Gas::from_tgas(300))
+                .build()
+        );
+    }
+    fn key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+    fn public(key: &SigningKey) -> PublicKey {
+        format!(
+            "ed25519:{}",
+            bs58::encode(key.verifying_key().as_bytes()).into_string()
+        )
+        .parse()
+        .unwrap()
+    }
+    fn vault(owner_id: &str, owners: Option<Owners>) -> Vault {
+        near_sdk::mock::with_mocked_blockchain(|b| {
+            b.take_storage();
+        });
+        context("euthyna-vaults.testnet", 1);
+        Vault::new(
+            "acme".into(),
+            owner_id.parse().unwrap(),
+            "mpc.testnet".parse().unwrap(),
+            1,
+            1,
+            1_000_000_000,
+            10,
+            100,
+            vec!["council.testnet".parse().unwrap()],
+            None,
+            owners,
+        )
+    }
+    fn owners(keys: &[&SigningKey], threshold: u32) -> Owners {
+        Owners {
+            owners: keys.iter().map(|key| public(key)).collect(),
+            threshold,
+        }
+    }
+    const ID: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+    /// What an owner's wallet does: sign the NEP-413 message whose nonce is the challenge.
+    fn approve(
+        v: &Vault,
+        key: &SigningKey,
+        id: &str,
+        expires: u64,
+        action: &OwnerAction,
+        recipient: &str,
+    ) -> OwnerApproval {
+        let challenge: [u8; 32] =
+            hex::decode(v.owner_challenge(id.into(), U64(expires), action.clone()))
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let message = "Approve: set the role payments on acme".to_string();
+        let signature = key.sign(&nep413_hash(&message, challenge, recipient));
+        OwnerApproval {
+            public_key: public(key),
+            message,
+            signature: Base64VecU8(signature.to_bytes().to_vec()),
+        }
+    }
+    fn queue() -> OwnerAction {
+        OwnerAction::Calls {
+            calls: vec![OwnerCall {
+                method: "queue_rule_change".into(),
+                args: Base64VecU8(br#"{"change":{"RemoveRole":{"role":"x"}}}"#.to_vec()),
+                gas_tgas: 20,
+            }],
+        }
+    }
+    fn panics(work: impl FnOnce() + std::panic::UnwindSafe, error: &str) {
+        let message = std::panic::catch_unwind(work).expect_err("did not panic");
+        let text = message
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| message.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        assert!(text.contains(error), "{text} does not say {error}");
+    }
+
+    #[test]
+    fn a_threshold_of_owners_runs_an_action_once() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let mut v = vault(VAULT, Some(owners(&[&a, &b, &c], 2)));
+        assert_eq!(v.owner_id(), VAULT.parse::<AccountId>().unwrap());
+        let action = queue();
+        let approvals = vec![
+            approve(&v, &a, ID, 50, &action, VAULT),
+            approve(&v, &c, ID, 50, &action, VAULT),
+        ];
+        // Anyone relays: the relayer is no owner.
+        context("relayer.testnet", 10);
+        assert!(
+            v.owner_act(ID.into(), U64(50), action.clone(), approvals.clone())
+                .is_some()
+        );
+        assert!(v.is_owner_action_used(ID.into()));
+        let mut again = v;
+        panics(
+            move || {
+                again.owner_act(ID.into(), U64(50), queue(), approvals);
+            },
+            "ERR_ACTION_USED",
+        );
+    }
+
+    #[test]
+    fn refuses_what_the_owners_did_not_sign() {
+        let (a, b, outsider) = (key(1), key(2), key(9));
+        let v = vault(VAULT, Some(owners(&[&a, &b], 2)));
+        let action = queue();
+        let ok_a = approve(&v, &a, ID, 50, &action, VAULT);
+        let ok_b = approve(&v, &b, ID, 50, &action, VAULT);
+        let run = |approvals: Vec<OwnerApproval>,
+                   action: OwnerAction,
+                   expires: u64,
+                   now: u64,
+                   error: &str| {
+            let mut v = vault(VAULT, Some(owners(&[&a, &b], 2)));
+            context("relayer.testnet", now);
+            panics(
+                move || {
+                    v.owner_act(ID.into(), U64(expires), action, approvals);
+                },
+                error,
+            );
+        };
+        run(
+            vec![ok_a.clone()],
+            action.clone(),
+            50,
+            10,
+            "ERR_NOT_ENOUGH_APPROVALS",
+        );
+        run(
+            vec![ok_a.clone(), ok_a.clone()],
+            action.clone(),
+            50,
+            10,
+            "ERR_DUPLICATE_APPROVAL",
+        );
+        run(
+            vec![ok_a.clone(), approve(&v, &outsider, ID, 50, &action, VAULT)],
+            action.clone(),
+            50,
+            10,
+            "ERR_NOT_AN_OWNER",
+        );
+        // Another action, another expiry or another vault as recipient: the signatures no longer match.
+        let other = OwnerAction::Calls {
+            calls: vec![OwnerCall {
+                method: "unpause".into(),
+                args: Base64VecU8(b"{}".to_vec()),
+                gas_tgas: 10,
+            }],
+        };
+        run(
+            vec![ok_a.clone(), ok_b.clone()],
+            other,
+            50,
+            10,
+            "ERR_SIGNATURE",
+        );
+        run(
+            vec![ok_a.clone(), ok_b.clone()],
+            action.clone(),
+            60,
+            10,
+            "ERR_SIGNATURE",
+        );
+        run(
+            vec![
+                ok_a.clone(),
+                approve(&v, &b, ID, 50, &action, "other.testnet"),
+            ],
+            action.clone(),
+            50,
+            10,
+            "ERR_SIGNATURE",
+        );
+        let mut changed = ok_b.clone();
+        changed.message = "Approve something else".into();
+        run(
+            vec![ok_a.clone(), changed],
+            action.clone(),
+            50,
+            10,
+            "ERR_SIGNATURE",
+        );
+        run(
+            vec![ok_a.clone(), ok_b.clone()],
+            action.clone(),
+            50,
+            50,
+            "ERR_ACTION_EXPIRED",
+        );
+        // Never a callback or `migrate`, though the vault calling itself passes #[private].
+        let migrate = OwnerAction::Calls {
+            calls: vec![OwnerCall {
+                method: "migrate".into(),
+                args: Base64VecU8(b"{}".to_vec()),
+                gas_tgas: 10,
+            }],
+        };
+        run(
+            vec![
+                approve(&v, &a, ID, 50, &migrate, VAULT),
+                approve(&v, &b, ID, 50, &migrate, VAULT),
+            ],
+            migrate,
+            50,
+            10,
+            "ERR_OWNER_METHOD",
+        );
+    }
+
+    #[test]
+    fn owners_change_the_owners_never_below_one_or_their_threshold() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let mut v = vault(VAULT, Some(owners(&[&a, &b], 2)));
+        let set = OwnerAction::SetOwners {
+            owners: owners(&[&a, &c], 1),
+        };
+        let approvals = vec![
+            approve(&v, &a, ID, 50, &set, VAULT),
+            approve(&v, &b, ID, 50, &set, VAULT),
+        ];
+        context("relayer.testnet", 10);
+        assert!(v.owner_act(ID.into(), U64(50), set, approvals).is_none());
+        assert_eq!(v.get_owners(), Some(owners(&[&a, &c], 1)));
+        let id2 = "0202020202020202020202020202020202020202020202020202020202020202";
+        let bad = OwnerAction::SetOwners {
+            owners: owners(&[&a], 2),
+        };
+        let approvals = vec![approve(&v, &a, id2, 50, &bad, VAULT)];
+        panics(
+            move || {
+                v.owner_act(id2.into(), U64(50), bad, approvals);
+            },
+            "ERR_THRESHOLD",
+        );
+    }
+
+    #[test]
+    fn a_dao_owned_vault_hands_over_to_owners_and_init_refuses_another_owner() {
+        let a = key(1);
+        let mut v = vault("dao.sputnikv2.testnet", None);
+        assert_eq!(v.get_owners(), None);
+        context("stranger.testnet", 1);
+        let mut stranger = vault("dao.sputnikv2.testnet", None);
+        context("stranger.testnet", 1);
+        panics(
+            move || stranger.adopt_owners(owners(&[&a], 1)),
+            "ERR_OWNER_ONLY",
+        );
+        context("dao.sputnikv2.testnet", 1);
+        v.adopt_owners(owners(&[&key(1)], 1));
+        assert_eq!(v.owner_id(), VAULT.parse::<AccountId>().unwrap());
+        // The DAO is no longer the owner.
+        context("dao.sputnikv2.testnet", 1);
+        panics(
+            move || {
+                let _ = v.request_wallet(84532);
+            },
+            "ERR_OWNER_ONLY",
+        );
+        panics(
+            || {
+                vault("dao.sputnikv2.testnet", Some(owners(&[&key(1)], 1)));
+            },
+            "ERR_OWNER_IS_THE_VAULT",
+        );
+    }
+}
