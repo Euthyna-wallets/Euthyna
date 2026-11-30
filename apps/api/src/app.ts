@@ -28,8 +28,10 @@ import { PaymentError, type PaymentService } from "./payments.js";
 import { routeLabel, rpcUsage, withOrigin } from "./rpc-usage.js";
 import type { AgentGasKeeper } from "./agent-gas.js";
 import { PAIRING_TTL_MS, newPairingCode, pairingCodeHash, type PairingRecord, type PairingStore } from "./pairings.js";
+import { agentCallSchema, nearTransactionSchema, operationIdBytes, submitSchema, vaultRequest } from "./public-api/agent-call.js";
 import { ApiError, errorResponse } from "./public-api/errors.js";
-import { createKeySchema, keyView, publicApi, type PublicApiDependencies } from "./public-api/router.js";
+import { operationStatus } from "./public-api/operations.js";
+import { body as contractBody, createKeySchema, keyView, publicApi, type PublicApiDependencies } from "./public-api/router.js";
 
 const requestSchema = z.object({
   vaultAccountId: z.string().min(2),
@@ -67,17 +69,6 @@ const addressSchema = z
   .string()
   .regex(/^0x[0-9a-fA-F]{40}$/)
   .transform((value) => value as `0x${string}`);
-
-const opIdSchema = z.object({
-  opId: z.array(z.number().int().min(0).max(255)).length(32),
-  invoice: z.object({
-    text: z.string().max(10_000).optional(),
-    claimedRecipient: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional(),
-  }).optional(),
-});
-const authorizationSchema = z.object({
-  nearTransactionHash: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,64}$/),
-});
 
 const supplierSchema = z.object({
   name: z.string().min(1).max(120),
@@ -315,6 +306,16 @@ async function parseJson<T>(context: AppContext, schema: z.ZodType<T>): Promise<
   return parsed.data;
 }
 
+/** A payment error in the contract's error shape. */
+async function asApiError<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof PaymentError) throw new ApiError(error.status as 422, error.code, error.message);
+    throw error;
+  }
+}
+
 export function createApp({
   near,
   auth,
@@ -503,12 +504,6 @@ export function createApp({
   app.use("/v1/operations", toPublicApi);
   app.use("/v1/operations/*", toPublicApi);
 
-  app.post("/v1/operations/pay", requireAgent(auth, agentLimiter), async (context) => {
-    const agent = context.get("agent");
-    const input = await parseJson(context, opIdSchema);
-    const result = await payments.pay(agent.organizationId, agent, input.opId, input.invoice);
-    return context.json(result.body, result.status);
-  });
   // An agent that acts on its vault without this server (a payout, a call in an unguarded role)
   // says so: the jobs read that vault now instead of on their next round.
   // The agent's call to its vault or to the sealed-orders contract, as a signed delegate: the
@@ -564,44 +559,71 @@ export function createApp({
     return context.json(announced);
   });
 
-  app.post("/v1/operations/:opId/authorization", requireAgent(auth, agentLimiter), async (context) => {
+  // The agent's operations, in the contract's shape (api/openapi.yaml). The agent prepares and
+  // authorizes on its vault with its own key; this server checks what it prepared.
+  const agentOperation = async (organizationId: string, agent: { agentId: string }, id: string) => {
+    const opId = operationIdBytes(id);
+    const kept = await publicApiDependencies?.operations.get(organizationId, id);
+    if (kept) {
+      if (kept.agent_id !== agent.agentId) throw new ApiError(403, "forbidden", "This operation belongs to another agent");
+      return kept;
+    }
+    const onChain = await asApiError(() => payments.getOperation(organizationId, agent.agentId, opId));
+    if (!onChain.vaultState) throw new ApiError(404, "not_found", "No such operation");
+    const now = new Date().toISOString();
+    return { id, account_id: null, agent_id: agent.agentId, kind: null, status: operationStatus(String(onChain.vaultState)), reference: "", network: null, transaction: null, refusal: null, created_at: now, updated_at: now };
+  };
+  app.post("/v1/operations/check", requireAgent(auth, agentLimiter), async (context) => {
+    if (!omniroles) throw new ApiError(503, "unavailable", "Checks are not available on this server");
     const agent = context.get("agent");
-    const raw = context.req.param("opId") ?? "";
-    if (!/^0x[0-9a-fA-F]{64}$/.test(raw)) throw new HTTPException(400, { message: "invalid opId" });
-    const opId = Array.from(Buffer.from(raw.slice(2), "hex"));
-    const input = await parseJson(context, authorizationSchema);
-    const recorded = await payments.recordAuthorization(
-      agent.organizationId,
-      agent,
-      opId,
-      input.nearTransactionHash,
-    );
-    omniroles?.agentActed(agent.vaultAccountId);
-    return context.json(recorded);
+    const call = await contractBody(context, agentCallSchema);
+    const request = vaultRequest(call, nearParentAccount.endsWith(".testnet") ? "testnet" : "mainnet");
+    const invoice = call.invoice ? { text: call.invoice.text, claimedRecipient: call.invoice.claimed_recipient } : undefined;
+    if (call.advisory_only) {
+      const verdict = checkInvoice({ calldata: request.calldata }, invoice);
+      return context.json({ allowed: verdict.allowed, reason: verdict.reason, refused_by: verdict.allowed ? null : "api", requires_delay: false, requires_cosign: false, wallet_busy: false });
+    }
+    const result = await omniroles.checkOperation(agent.organizationId, agent, request, () => payments.preview(agent.organizationId, agent, request));
+    return context.json({
+      allowed: result.allowed,
+      reason: result.reason,
+      refused_by: result.refusedBy,
+      requires_delay: result.requires_delay,
+      requires_cosign: result.requires_cosign,
+      wallet_busy: result.wallet_busy ?? false,
+    });
   });
-
-  app.post("/v1/operations/:opId/cancellation", requireAgent(auth, agentLimiter), async (context) => {
+  app.post("/v1/operations", requireAgent(auth, agentLimiter), async (context) => {
     const agent = context.get("agent");
-    const raw = context.req.param("opId") ?? "";
-    if (!/^0x[0-9a-fA-F]{64}$/.test(raw)) throw new HTTPException(400, { message: "invalid opId" });
-    const opId = Array.from(Buffer.from(raw.slice(2), "hex"));
-    const input = await parseJson(context, authorizationSchema);
-    const cancelled = await payments.recordCancellation(
-      agent.organizationId,
-      agent,
-      opId,
-      input.nearTransactionHash,
-    );
+    const input = await contractBody(context, submitSchema);
+    const invoice = input.invoice ? { text: input.invoice.text, claimedRecipient: input.invoice.claimed_recipient } : undefined;
+    const result = await asApiError(() => payments.pay(agent.organizationId, agent, operationIdBytes(input.operation_id), invoice));
+    if (result.status !== 200) {
+      const refusal = result.body as { error?: string; message?: string; reasons?: string[] };
+      throw new ApiError(result.status as 422, refusal.error ?? "rule_refused", refusal.message ?? "The operation was refused", refusal.reasons ? { reasons: refusal.reasons } : undefined);
+    }
     omniroles?.agentActed(agent.vaultAccountId);
-    return context.json(cancelled);
+    return context.json(await agentOperation(agent.organizationId, agent, input.operation_id), 202);
   });
-
-  app.get("/v1/operations/:opId", requireAgent(auth, agentLimiter), async (context) => {
+  app.put("/v1/operations/:operation_id/authorization", requireAgent(auth, agentLimiter), async (context) => {
     const agent = context.get("agent");
-    const raw = context.req.param("opId") ?? "";
-    if (!/^0x[0-9a-fA-F]{64}$/.test(raw)) throw new HTTPException(400, { message: "invalid opId" });
-    const opId = Array.from(Buffer.from(raw.slice(2), "hex"));
-    return context.json(await payments.getOperation(agent.organizationId, agent.agentId, opId));
+    const id = context.req.param("operation_id") ?? "";
+    const input = await contractBody(context, nearTransactionSchema);
+    await asApiError(() => payments.recordAuthorization(agent.organizationId, agent, operationIdBytes(id), input.near_transaction));
+    omniroles?.agentActed(agent.vaultAccountId);
+    return context.json(await agentOperation(agent.organizationId, agent, id));
+  });
+  app.put("/v1/operations/:operation_id/cancellation", requireAgent(auth, agentLimiter), async (context) => {
+    const agent = context.get("agent");
+    const id = context.req.param("operation_id") ?? "";
+    const input = await contractBody(context, nearTransactionSchema);
+    await asApiError(() => payments.recordCancellation(agent.organizationId, agent, operationIdBytes(id), input.near_transaction));
+    omniroles?.agentActed(agent.vaultAccountId);
+    return context.json(await agentOperation(agent.organizationId, agent, id), 202);
+  });
+  app.get("/v1/operations/:operation_id", requireAgent(auth, agentLimiter), async (context) => {
+    const agent = context.get("agent");
+    return context.json(await agentOperation(agent.organizationId, agent, context.req.param("operation_id") ?? ""));
   });
 
   app.get("/v1/console/registry", requireConsole(auth, consoleLimiter), async (context) => {
@@ -1122,26 +1144,6 @@ export function createApp({
       context.json(await omniroles.roles(orgOf(context))));
     app.get("/v1/console/omniroles/activity", requireConsole(auth, consoleLimiter), async (context) =>
       context.json(await omniroles.activity(orgOf(context))));
-    app.post("/v1/operations/check", requireAgent(auth, agentLimiter), async (context) => {
-      const agent = context.get("agent");
-      const input = await parseJson(context, z.object({ request: z.record(z.string(), z.unknown()), advisoryOnly: z.boolean().optional(), invoice: z.object({ text: z.string().max(100000).optional(), claimedRecipient: z.string().optional() }).optional() }));
-      const request = input.request;
-      if (input.advisoryOnly) return context.json(checkInvoice({ calldata: Array.isArray(request.calldata) ? request.calldata as number[] : [] }, input.invoice));
-      const guardable = typeof request.chain_id === "number" && Array.isArray(request.target) && Array.isArray(request.calldata);
-      return context.json(await omniroles.checkOperation(
-        agent.organizationId,
-        agent,
-        request,
-        guardable
-          ? () => payments.preview(agent.organizationId, agent, {
-            chain_id: request.chain_id as number,
-            target: request.target as number[],
-            calldata: request.calldata as number[],
-            reference: typeof request.reference === "string" ? request.reference : "",
-          })
-          : undefined,
-      ));
-    });
     app.get("/v1/agent/share-revenue", requireAgent(auth, agentLimiter), async (context) => {
       const amountWei = context.req.query("amountWei") ?? "";
       if (!/^\d{1,30}$/.test(amountWei)) return context.json({ error: "invalid_amount", message: "amountWei must be a whole number of wei" }, 400);

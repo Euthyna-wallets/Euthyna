@@ -54,25 +54,32 @@ bridge fee from the Omni Bridge API), `allowanceAmount` and the network fees.
 The agent prepares it like any other operation. The vault signs it only if the
 agent's role has a revenue-sharing budget for exactly this recipient.
 
+Agent operations follow the public contract (`api/openapi.yaml`): ids are 64
+lowercase hex characters without `0x`, errors are `{ error: { code, message,
+details? } }`, and statuses are the contract's (`prepared`, `signed`, `sent`,
+`confirmed`, `cancelling`, `cancelled`, `refused`, `failed`…).
+
 ### `POST /v1/operations/check`
 
-A dry run with nothing reserved. Body: `{ request }`, the vault
-`OperationRequest`. The vault's `check_operation` answers first. When the role
-allows the call, the API's checks answer next (registered suppliers, references
-already paid). The response has `allowed`, `refusedBy` (`vault` or `api`),
-`reason` and a readable `explanation`. Network fees are not checked. Both
-outcomes appear in Activity.
-
+A dry run with nothing reserved. Body: an `OperationRequest` of kind `call`
+(`network` as a CAIP-2 id or a chain's name, `to`, `data`, `value`,
+`allowance_amount`, `reference`, the fees, raw units). The vault's
+`check_operation` answers first. When the role allows the call, the API's
+checks answer next (registered suppliers, references already paid). The
+response has `allowed`, `refused_by` (`vault` or `api`), `reason`,
+`requires_delay`, `requires_cosign` and `wallet_busy`. Network fees are not
+checked. Both outcomes appear in Activity. With `advisory_only` and an
+`invoice`, only the invoice's own checks run.
 
 ### `POST /v1/operations/gas-quote`
 
 The network fees for the agent's next operation on Base Sepolia.
 
-### `POST /v1/operations/pay`
+### `POST /v1/operations`
 
 The agent has already called `prepare` on the vault. Body:
-`{ opId: number[32], invoice? }`. The API reads the prepared operation from
-the vault and checks:
+`{ operation_id, invoice? }`. The API reads the prepared operation from the
+vault and checks:
 
 - the recipient is a registered supplier wallet or the company wallet;
 - the invoice, when given: prompt injection, recipient mismatch, a reused
@@ -80,27 +87,28 @@ the vault and checks:
 
 Responses:
 
-- `200 { ok: true }`: the reference is consumed; the agent then calls
+- `202`, the `Operation`: the reference is consumed; the agent then calls
   `authorize` on the vault.
-- `422 { error, message, reasons }`: refused. There is no escalation: the
-  refusal is logged (`operation.refused`, reason `CHECK:<code>:<reasons>`) and
-  the SDK calls `cancel_prepared`. A member can then submit the same action as
-  a transaction for the members to vote on (see *Voted transactions*).
-- Sending the same `opId` again gives the same answer.
+- `422`, `{ error: { code, message, details: { reasons } } }`: refused. There
+  is no escalation: the refusal is logged (`operation.refused`, reason
+  `CHECK:<code>:<reasons>`) and the SDK calls `cancel_prepared`. A member can
+  then submit the same action as a transaction for the members to vote on
+  (see *Voted transactions*).
+- Sending the same `operation_id` again gives the same answer.
 
 These checks are advisory: they stop an agent that pays through the API, and
 the SDK and MCP server always do. An agent that calls its vault itself skips
 them; its bound is its role (put the suppliers on chain with `suppliersOnly`).
 
-### `POST /v1/operations/:opId/authorization`
+### `PUT /v1/operations/{id}/authorization`
 
-Body: `{ nearTransactionHash }`, the hash of the agent's `authorize` call. The
+Body: `{ near_transaction }`, the hash of the agent's `authorize` call. The
 worker uses it to recover the MPC signature if the vault could not store it.
 
-### `POST /v1/operations/:opId/cancellation` and `GET /v1/operations/:opId`
+### `PUT /v1/operations/{id}/cancellation` and `GET /v1/operations/{id}`
 
-These routes cancel an operation the agent owns, or read its state (vault
-state, EVM hash, confirmations).
+These routes record the agent's cancellation of an operation it owns, or read
+it as an `Operation`.
 
 ## MCP server
 

@@ -39,7 +39,7 @@ export const createKeySchema = z.strictObject({
   expires_in_days: z.number().int().min(1).max(365).default(90),
 });
 
-async function body<T>(context: Context, schema: z.ZodType<T>): Promise<T> {
+export async function body<T>(context: Context, schema: z.ZodType<T>): Promise<T> {
   const contentType = (context.req.header("content-type") ?? "").toLowerCase();
   if (!contentType.startsWith("application/json")) throw new ApiError(415, "invalid_request", "Content-Type: application/json");
   let raw: unknown;

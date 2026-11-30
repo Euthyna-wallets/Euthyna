@@ -431,7 +431,12 @@ async fn api(state: &State, uid: u32, request: &Request) -> Value {
             if body.to_string().len() > MAX_API_BODY {
                 return refuse("BAD_REQUEST", "body too large");
             }
-            http.post(&url).json(&body)
+            // Only POST and PUT reach here: api_path_allowed names no other method.
+            if method == "PUT" {
+                http.put(&url).json(&body)
+            } else {
+                http.post(&url).json(&body)
+            }
         }
     };
     call = call.header("x-api-key", access.key.as_str());

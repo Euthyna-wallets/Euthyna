@@ -285,12 +285,11 @@ async fn rotate_then_promote_switches_the_key() {
 #[test]
 fn forwards_only_the_agent_api_paths() {
     for (method, path) in [
-        ("POST", "/v1/operations/pay"),
+        ("POST", "/v1/operations"),
         ("POST", "/v1/operations/gas-quote"),
         ("POST", "/v1/operations/check"),
-        ("POST", "/v1/operations/0a1b2c/authorization"),
-        ("POST", "/v1/operations/0a1b2c/cancellation"),
-        ("POST", "/v1/operations/0x0a1b2c/authorization"),
+        ("PUT", "/v1/operations/0a1b2c/authorization"),
+        ("PUT", "/v1/operations/0a1b2c/cancellation"),
         ("POST", "/v1/operations/0x0a1b2c/announce"),
         ("POST", "/v1/agent/wake"),
         ("GET", "/v1/operations/0a1b2c"),
@@ -304,7 +303,13 @@ fn forwards_only_the_agent_api_paths() {
         ("POST", "/v1/console/agents"),
         ("GET", "/api/auth/get-session"),
         ("POST", "/v1/operations/../console/agents"),
-        ("POST", "/v1/operations/pay?x=1"),
+        ("POST", "/v1/operations?x=1"),
+        // Replaced by POST /v1/operations and PUT …/authorization, …/cancellation.
+        ("POST", "/v1/operations/pay"),
+        ("POST", "/v1/operations/0a1b2c/authorization"),
+        ("PUT", "/v1/operations/0a1b2c/announce"),
+        ("PUT", "/v1/operations"),
+        ("PUT", "/v1/operations/not-hex/authorization"),
         ("GET", "/v1/operations/not-hex"),
         ("GET", "/v1/operations/0x"),
         ("POST", "/v1/agent/wake?x=1"),

@@ -353,13 +353,47 @@ export class MandateAgentClient {
     const deadline = Date.now() + timeoutMs;
     while (true) {
       const current = await this.status(opId);
-      if (["Confirmed", "Cancelled", "Expired", "Rejected", "Reverted"].includes(String(current.status))) {
+      if (TERMINAL_STATUSES.has(String(current.status))) {
         return current;
       }
       if (Date.now() >= deadline) throw new Error(`operation status timed out after ${timeoutMs}ms`);
       await sleep(intervalMs);
     }
   }
+}
+
+/** Where an operation stops moving (api/openapi.yaml, `Operation.status`). */
+const TERMINAL_STATUSES = new Set(["confirmed", "cancelled", "expired", "refused", "reverted", "failed"]);
+
+/** An operation id as the API writes it in a path: 64 lowercase hex characters. */
+function operationPathId(opId: number[]): string {
+  return operationIdHex(opId).slice(2).toLowerCase();
+}
+
+/** A vault request as the API's `OperationRequest` of kind `call`. */
+export function callRequestBody(request: OmniRolesOperationRequest) {
+  return {
+    kind: "call" as const,
+    network: `eip155:${request.chain_id}`,
+    to: bytesToHex(Uint8Array.from(request.target)),
+    data: bytesToHex(Uint8Array.from(request.calldata)),
+    value: request.value,
+    allowance_amount: request.allowance_amount,
+    reference: request.reference,
+    gas_limit: request.gas_limit,
+    max_fee_per_gas: request.max_fee_per_gas,
+    max_priority_fee_per_gas: request.max_priority_fee_per_gas,
+  };
+}
+
+const invoiceBody = (invoice?: InvoiceContext) =>
+  invoice ? { invoice: { ...(invoice.text !== undefined ? { text: invoice.text } : {}), ...(invoice.claimedRecipient ? { claimed_recipient: invoice.claimedRecipient } : {}) } } : {};
+
+/** The API's error (`{ error: { code, message } }`) as a sentence. */
+function apiError(body: Record<string, unknown>, fallback: string): string {
+  const error = body.error as { code?: string; message?: string } | string | undefined;
+  if (error && typeof error === "object") return String(error.message ?? error.code ?? fallback);
+  return String(body.message ?? error ?? fallback);
 }
 
 export class HttpAgentApi implements AgentApiGateway {
@@ -371,16 +405,20 @@ export class HttpAgentApi implements AgentApiGateway {
 
   async preflightInvoice(request: OmniRolesOperationRequest, invoice?: InvoiceContext): Promise<void> {
     let response: { status: number; body: Record<string, unknown> };
-    try { response = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify({ request, invoice, advisoryOnly: true }), signal: AbortSignal.timeout(5_000) }); }
+    try { response = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify({ ...callRequestBody(request), ...invoiceBody(invoice), advisory_only: true }), signal: AbortSignal.timeout(5_000) }); }
     catch { return; }
     if (response.status === 200 && response.body.allowed === false) throw new Error(`Invoice refused: ${String(response.body.reason)}`);
   }
 
-  checkPayment(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }> {
-    return this.request("/v1/operations/pay", {
+  /** Submits the operation the agent prepared: 200 once the API's checks pass, else its refusal. */
+  async checkPayment(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }> {
+    const response = await this.request("/v1/operations", {
       method: "POST",
-      body: JSON.stringify({ opId, ...(invoice ? { invoice } : {}) }),
+      body: JSON.stringify({ operation_id: operationPathId(opId), ...invoiceBody(invoice) }),
     });
+    if (response.status === 202) return { status: 200, body: response.body };
+    const error = response.body.error as { code?: string; message?: string; details?: { reasons?: string[] } } | undefined;
+    return { status: response.status, body: { error: error?.code ?? "payment_refused", message: error?.message ?? "payment refused", ...(error?.details?.reasons ? { reasons: error.details.reasons } : {}) } };
   }
 
   async gasQuote(input: Pick<PaymentIntent, "token" | "recipient" | "amount">): Promise<AgentGasQuote> {
@@ -444,33 +482,42 @@ export class HttpAgentApi implements AgentApiGateway {
   }
 
   async recordAuthorization(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>> {
-    const result = await this.request(`/v1/operations/${operationIdHex(opId)}/authorization`, {
-      method: "POST",
-      body: JSON.stringify({ nearTransactionHash }),
+    const result = await this.request(`/v1/operations/${operationPathId(opId)}/authorization`, {
+      method: "PUT",
+      body: JSON.stringify({ near_transaction: nearTransactionHash }),
     });
-    if (result.status !== 200) throw new Error(String(result.body.message ?? result.body.error ?? "authorization registration failed"));
+    if (result.status !== 200) throw new Error(apiError(result.body, "authorization registration failed"));
     return result.body;
   }
 
   async recordCancellation(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>> {
-    const result = await this.request(`/v1/operations/${operationIdHex(opId)}/cancellation`, {
-      method: "POST",
-      body: JSON.stringify({ nearTransactionHash }),
+    const result = await this.request(`/v1/operations/${operationPathId(opId)}/cancellation`, {
+      method: "PUT",
+      body: JSON.stringify({ near_transaction: nearTransactionHash }),
     });
-    if (result.status !== 200) throw new Error(String(result.body.message ?? result.body.error ?? "cancellation registration failed"));
+    if (result.status !== 200 && result.status !== 202) throw new Error(apiError(result.body, "cancellation registration failed"));
     return result.body;
   }
 
   async status(opId: number[]): Promise<Record<string, unknown>> {
-    const result = await this.request(`/v1/operations/${operationIdHex(opId)}`, { method: "GET" });
-    if (result.status !== 200) throw new Error(String(result.body.message ?? result.body.error ?? "status lookup failed"));
+    const result = await this.request(`/v1/operations/${operationPathId(opId)}`, { method: "GET" });
+    if (result.status !== 200) throw new Error(apiError(result.body, "status lookup failed"));
     return result.body;
   }
 
   async check(request: OmniRolesOperationRequest): Promise<OperationCheckResult> {
-    const result = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify({ request }) });
-    if (result.status !== 200) throw new Error(String(result.body.message ?? result.body.error ?? "check failed"));
-    return result.body as unknown as OperationCheckResult;
+    const result = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify(callRequestBody(request)) });
+    if (result.status !== 200) throw new Error(apiError(result.body, "check failed"));
+    const body = result.body;
+    return {
+      allowed: body.allowed === true,
+      refusedBy: body.refused_by === "vault" || body.refused_by === "api" ? body.refused_by : null,
+      reason: typeof body.reason === "string" ? body.reason : null,
+      explanation: typeof body.explanation === "string" ? body.explanation : null,
+      requires_delay: body.requires_delay === true,
+      requires_cosign: body.requires_cosign === true,
+      wallet_busy: body.wallet_busy === true,
+    };
   }
 
   async mandate(): Promise<Record<string, unknown>> {

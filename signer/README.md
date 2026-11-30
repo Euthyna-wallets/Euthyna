@@ -110,7 +110,7 @@ One JSON object per line on the socket, one reply per line.
 → {"op":"sign_delegate","agent":"…","delegate_borsh_b64":"<Borsh DelegateAction, base64>"}
 ← {"ok":true,"signature":"ed25519:…","public_key":"ed25519:…","hash":"…"}
 
-→ {"op":"api","agent":"…","method":"POST","path":"/v1/operations/pay","body":{…}}
+→ {"op":"api","agent":"…","method":"POST","path":"/v1/operations","body":{"operation_id":"…"}}
 ← {"ok":true,"status":200,"body":{…}}
 ```
 

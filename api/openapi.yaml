@@ -700,28 +700,34 @@ paths:
     post:
       tags: [Operations]
       operationId: createOperation
-      summary: A transfer, a swap or a bridge, by the agent, within its role
+      summary: Submit an operation the agent prepared on its vault
       description: |
-        Open to every agent, with nia-edge or without: an agent behind
-        nia-edge has its call decided by Nia first, then comes here like any
-        other.
-        Euthyna plans the operation (route, token, fees), the vault checks it
-        against the agent's role and reserves its allowance, then NEAR MPC
-        signs it and Euthyna sends it. The agent's key authorizes its own
-        operation; Euthyna holds no key that moves money.
+        Open to every agent, with nia-edge or without (an agent behind nia-edge
+        has its call decided by Nia first). The agent prepares the operation
+        on its vault with its own key (`prepare`, the request `check`
+        answered for); Euthyna reads it from the vault and runs its checks
+        (registered recipients, the invoice, a reused reference). Once
+        accepted the agent authorizes it on the vault with the same key, and
+        records that here. Euthyna holds no key that moves money.
       security:
         - agentKey: []
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/OperationRequest'
+              type: object
+              additionalProperties: false
+              required: [operation_id]
+              properties:
+                operation_id:
+                  type: string
+                  pattern: '^[0-9a-f]{64}$'
+                invoice:
+                  $ref: '#/components/schemas/Invoice'
       responses:
         '202':
-          description: The operation, with its status
+          description: Accepted; the agent authorizes it on its vault next
           content:
             application/json:
               schema:
@@ -780,18 +786,48 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/operations/{operation_id}/authorization:
+    parameters:
+      - $ref: '#/components/parameters/OperationId'
+    put:
+      tags: [Operations]
+      operationId: recordAuthorization
+      summary: The agent's `authorize` transaction on NEAR, for the worker to follow
+      security:
+        - agentKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NearTransaction'
+      responses:
+        '200':
+          description: The operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
   /v1/operations/{operation_id}/cancellation:
     parameters:
       - $ref: '#/components/parameters/OperationId'
     put:
       tags: [Operations]
       operationId: cancelOperation
-      summary: Cancel an operation not signed yet; its allowance comes back
+      summary: The agent's cancellation on NEAR, of an operation not signed yet; its allowance comes back
       security:
         - agentKey: []
-        - integratorKey: []
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NearTransaction'
       responses:
         '202':
           description: The operation, being cancelled
@@ -1754,8 +1790,71 @@ components:
           items:
             $ref: '#/components/schemas/RoleName'
 
+    NearTransaction:
+      type: object
+      additionalProperties: false
+      required: [near_transaction]
+      properties:
+        near_transaction:
+          type: string
+          pattern: '^[1-9A-HJ-NP-Za-km-z]{32,64}$'
+
+    Invoice:
+      type: object
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          maxLength: 10000
+        claimed_recipient:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{40}$'
+
     OperationRequest:
       oneOf:
+        - type: object
+          title: Call
+          description: Any call from the company wallet on an EVM chain, in raw units; what the SDK sends today.
+          additionalProperties: false
+          required: [kind, network, to, reference]
+          properties:
+            kind:
+              const: call
+            network:
+              $ref: '#/components/schemas/Network'
+            to:
+              type: string
+              pattern: '^0x[0-9a-fA-F]{40}$'
+            data:
+              type: string
+              pattern: '^0x([0-9a-fA-F]{2})*$'
+              default: '0x'
+            value:
+              type: string
+              pattern: '^\d{1,78}$'
+              default: '0'
+            allowance_amount:
+              type: string
+              pattern: '^\d{1,78}$'
+              default: '0'
+            reference:
+              type: string
+              minLength: 1
+              maxLength: 140
+            gas_limit:
+              type: string
+              pattern: '^\d{1,78}$'
+            max_fee_per_gas:
+              type: string
+              pattern: '^\d{1,78}$'
+            max_priority_fee_per_gas:
+              type: string
+              pattern: '^\d{1,78}$'
+            invoice:
+              $ref: '#/components/schemas/Invoice'
+            advisory_only:
+              type: boolean
+              description: Only the invoice's own checks.
         - type: object
           title: Transfer
           required: [kind, account_id, role, network, to, amount, reference]
@@ -1835,7 +1934,16 @@ components:
           type: boolean
         reason:
           type: [string, 'null']
-          description: The vault's own reason when it refuses.
+          description: The vault's own reason when it refuses, or `CHECK:<code>:<reasons>` for Euthyna's checks.
+        refused_by:
+          type: [string, 'null']
+          enum: [vault, api, null]
+        requires_delay:
+          type: boolean
+        requires_cosign:
+          type: boolean
+        wallet_busy:
+          type: boolean
         plan:
           type: object
           additionalProperties: true
