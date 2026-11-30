@@ -178,6 +178,9 @@ class MemoryActions {
   async setThreshold(input: Record<string, unknown>) {
     return this.record("setThreshold", input);
   }
+  async setOwnerDelay(input: Record<string, unknown>) {
+    return this.record("setOwnerDelay", input);
+  }
   async payees(organizationId: string, accountId: string) {
     return organizationId === "acme" && accountId === "a1" ? [{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }] : null;
   }
@@ -373,6 +376,15 @@ describe("public API v1", () => {
     expect((await call("/accounts/a1/agents/ag-1/suspension", { method: "PUT", key: admin, headers: { "idempotency-key": "susp-0001" } })).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "suspend", input: { member: "agent-1.testnet" } });
     expect((await call("/accounts/a1/agents/nobody/suspension", { method: "PUT", key: admin, headers: { "idempotency-key": "susp-0002" } })).status).toBe(404);
+  });
+
+  it("asks the owners for a delay on their own changes", async () => {
+    const { call, admin, reader, actions } = await setup();
+    const put = (key: string, body: unknown, idem: string) => call("/accounts/a1/owner-delay", { method: "PUT", key, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    expect((await put(reader, { seconds: 3600 }, "delay-0001")).status).toBe(403);
+    expect((await put(admin, { seconds: 3600 }, "delay-0002")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "setOwnerDelay", input: { seconds: 3600 } });
+    expect((await put(admin, { seconds: 91 * 86_400 }, "delay-0003")).status).toBe(400);
   });
 
   it("shows an action and takes an owner's signed delegate", async () => {

@@ -470,6 +470,16 @@ pub enum RuleChange {
     SetRuleDelay {
         seconds: U64,
     },
+    /// The owners and threshold of a vault that is its own multisig. Queued only by `owner_act`,
+    /// behind the owners' delay, under the council's veto.
+    SetOwners {
+        owners: crate::owners::Owners,
+    },
+    /// How long a change to the owners waits (0: at once). Queued only by `owner_act`, behind the
+    /// current owners' delay: it cannot be shortened faster than it allows.
+    SetOwnerDelay {
+        seconds: U64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

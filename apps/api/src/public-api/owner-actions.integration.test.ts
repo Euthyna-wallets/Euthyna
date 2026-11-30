@@ -402,7 +402,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     };
     const settle = () => new Promise((done) => setTimeout(done, 2_500));
 
-    expect(await service.ownersOf("acme", "acc-m")).toEqual({ multisig: ids.vault, threshold: 2, owners: [pk(keys.alice), pk(keys.bob)].map((id) => ({ id, kind: "wallet", label: id, address: id })) });
+    expect(await service.ownersOf("acme", "acc-m")).toEqual({ multisig: ids.vault, threshold: 2, owners: [pk(keys.alice), pk(keys.bob)].map((id) => ({ id, kind: "wallet", label: id, address: id })), owner_change_delay_seconds: 0 });
     // A role, approved by both: one transaction, after both signatures.
     const role = (await service.create({ ...base, kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", roleWriteSchema.parse({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } })) }))!;
     expect(role).toMatchObject({ status: "awaiting_signatures", threshold: 2, multisig: ids.vault });
@@ -440,5 +440,18 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     const removeAlice = (await service.removeOwner({ ...base, owner: pk(keys.alice) }))!;
     expect((await decide(removeAlice, [keys.carol])).status).toBe("executed");
     expect((await service.ownersOf("acme", "acc-m"))!.owners.map((owner) => owner.id)).toEqual([pk(keys.bob), pk(keys.carol)]);
+
+    // With a delay, an owner change waits as a rule (vetoable by the council), then anyone runs it.
+    expect((await decide((await service.setOwnerDelay({ ...base, seconds: 3 }))!, [keys.bob])).status).toBe("executed");
+    expect((await service.ownersOf("acme", "acc-m"))!.owner_change_delay_seconds).toBe(3);
+    const two = await decide((await service.setThreshold({ ...base, threshold: 2 }))!, [keys.bob]);
+    expect(two).toMatchObject({ status: "executed", rule_change: { state: "queued" } });
+    expect((await service.ownersOf("acme", "acc-m"))!.threshold).toBe(1);
+    await new Promise((done) => setTimeout(done, 4_000));
+    for (const rule of (await chain.view<{ queue_id: number[]; state: string }[]>(ids.vault, "list_rule_changes", { before: null, limit: 50 }, "optimistic")).filter((entry) => entry.state === "Queued")) {
+      await relayer.functionCall({ contractId: ids.vault, methodName: "execute_rule_change", args: { queue_id: rule.queue_id }, gas: 100_000_000_000_000n });
+    }
+    await settle();
+    expect((await service.ownersOf("acme", "acc-m"))!.threshold).toBe(2);
   }, 600_000);
 });

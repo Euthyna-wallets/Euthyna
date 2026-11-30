@@ -236,7 +236,8 @@ export interface OwnerChain {
 /** What the owners of a multisig vault approve, as the vault reads it. */
 export type MultisigAction =
   | { Calls: { calls: { method: string; args: string; gas_tgas: number }[] } }
-  | { SetOwners: { owners: { owners: string[]; threshold: number } } };
+  | { SetOwners: { owners: { owners: string[]; threshold: number } } }
+  | { SetOwnerDelay: { seconds: string } };
 type MultisigProposal = {
   multisig: { action_id: string; expires_at_ns: string; action: MultisigAction; approvals: { public_key: string; signature: string }[] };
 };
@@ -594,9 +595,15 @@ export class OwnerActions {
 
   /** The vault's entry for the first change the action queued (proposed by the vault itself). */
   private async multisigRuleChange(treasury: Treasury, row: ActionRow, action: MultisigAction): Promise<ActionView["rule_change"]> {
-    const first = "Calls" in action ? action.Calls.calls[0] : undefined;
-    if (!first || first.method !== "queue_rule_change") return null;
-    const change = (JSON.parse(Buffer.from(first.args, "base64").toString("utf8")) as { change: unknown }).change;
+    let change: unknown;
+    if ("Calls" in action) {
+      const first = action.Calls.calls[0];
+      if (!first || first.method !== "queue_rule_change") return null;
+      change = (JSON.parse(Buffer.from(first.args, "base64").toString("utf8")) as { change: unknown }).change;
+    } else {
+      // An owner change waits behind the owners' delay as a rule; without a delay it is already done.
+      change = action;
+    }
     const rules = await this.chain.view<QueuedRule[]>(treasury.vaultAccountId, "list_rule_changes", { before: null, limit: 50 }, "optimistic");
     const created = BigInt(row.createdAt.getTime()) * 1_000_000n;
     const entry = rules.find((rule) => rule.proposed_by === treasury.vaultAccountId && BigInt(rule.queued_at_ns) >= created && canonical(rule.change) === canonical(change));
@@ -845,7 +852,17 @@ export class OwnerActions {
   async ownersOf(organizationId: string, accountId: string) {
     const vault = await this.multisigOf(organizationId, accountId);
     if (vault) {
-      return { multisig: vault.treasury.vaultAccountId, threshold: vault.threshold, owners: vault.owners.map((key) => ({ id: key, kind: "wallet" as const, label: key, address: key })) };
+      // A vault version before the delay has none: its owner changes apply at once.
+      const delay = await this.read(() => this.chain.view<string>(vault.treasury.vaultAccountId, "get_owner_delay", {}, "optimistic").catch((error: unknown) => {
+        if (/MethodNotFound|MethodResolveError/.test(String(error))) return "0";
+        throw error;
+      }));
+      return {
+        multisig: vault.treasury.vaultAccountId,
+        threshold: vault.threshold,
+        owners: vault.owners.map((key) => ({ id: key, kind: "wallet" as const, label: key, address: key })),
+        owner_change_delay_seconds: Number(delay),
+      };
     }
     const found = await this.policyOf(organizationId, accountId);
     if (!found) return null;
@@ -920,6 +937,16 @@ export class OwnerActions {
       summary: `Remove ${input.owner} as an owner`,
       daoKind: { RemoveMemberFromRole: { member_id: input.owner, role: role.name } },
     });
+  }
+
+  /** How long owner changes wait from now on (0: at once), under the council's veto; itself behind the current delay. */
+  async setOwnerDelay(input: { organizationId: string; accountId: string; keyId: string; seconds: number }) {
+    const vault = await this.multisigOf(input.organizationId, input.accountId);
+    if (!vault) {
+      if (!(await this.treasury(input.organizationId, input.accountId))) return null;
+      throw new ApiError(409, "owners_unsupported", "This account's owners are a DAO: its vault holds no owners to delay");
+    }
+    return this.create({ ...input, kind: "owners.delay", summary: input.seconds === 0 ? "Owner changes apply at once" : `Owner changes wait ${input.seconds} s`, multisig: { SetOwnerDelay: { seconds: String(input.seconds) } } });
   }
 
   async setThreshold(input: { organizationId: string; accountId: string; keyId: string; threshold: number }) {

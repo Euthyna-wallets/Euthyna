@@ -24,7 +24,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -268,6 +268,11 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
       return { kind: "membership.revoke", summary: `Take ${named(name, roles)} from ${member}`, changes: roles.map((role) => ({ RevokeMembership: { role, member } })) };
     });
   });
+  app.put("/accounts/:account_id/owner-delay", right("admin"), (context) =>
+    decide(context, async (raw, base) => {
+      const { seconds } = parse(raw, z.strictObject({ seconds: z.number().int().min(0).max(90 * 86_400) }));
+      return actions().setOwnerDelay({ ...base, seconds });
+    }));
   app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
   app.put("/accounts/:account_id/kits/:kit_id", right("admin"), (context) => {
     const kitId = context.req.param("kit_id") ?? "";
