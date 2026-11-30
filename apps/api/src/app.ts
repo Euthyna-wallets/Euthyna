@@ -1368,6 +1368,11 @@ export function createApp({
 
   app.onError((error, context) => {
     if (error instanceof ApiError) return errorResponse(context, error);
+    // The contract's routes answer every error in its one shape, an agent's 401 and 429 included.
+    if (error instanceof HTTPException && context.req.path.startsWith("/v1/operations")) {
+      const code = ({ 401: "unauthorized", 403: "forbidden", 404: "not_found", 429: "rate_limited" } as Record<number, string>)[error.status] ?? "invalid_request";
+      return errorResponse(context, new ApiError(error.status as 400, code, error.message || code));
+    }
     if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof RecoveryError) {
       return context.json({ error: error.code, message: error.message }, error.status);
