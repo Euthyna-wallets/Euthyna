@@ -27,6 +27,8 @@ export function robHireSettings(input: NodeJS.ProcessEnv = process.env): RobHire
 
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
+  /** "true" in production: the public host is behind Cloudflare, and nothing reaches the API around it. */
+  ONLY_VIA_CLOUDFLARE: z.enum(["true", "false"]).default("false"),
   NEAR_NETWORK_ID: z.string().default("testnet"),
   NEAR_RPC_URL: z.string().url().default("https://rpc.testnet.near.org"),
   /** Used while NEAR_RPC_URL refuses for its quota or rate (a public endpoint): server only, like NEAR_RPC_URL. */

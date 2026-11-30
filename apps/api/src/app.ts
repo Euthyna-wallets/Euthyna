@@ -29,6 +29,7 @@ import { routeLabel, rpcUsage, withOrigin } from "./rpc-usage.js";
 import type { AgentGasKeeper } from "./agent-gas.js";
 import { PAIRING_TTL_MS, newPairingCode, pairingCodeHash, type PairingRecord, type PairingStore } from "./pairings.js";
 import { agentCallSchema, nearTransactionSchema, operationIdBytes, submitSchema, vaultRequest } from "./public-api/agent-call.js";
+import { fromCloudflare } from "./cloudflare.js";
 import { ApiError, errorResponse } from "./public-api/errors.js";
 import { operationStatus } from "./public-api/operations.js";
 import { body as contractBody, createKeySchema, keyView, publicApi, type PublicApiDependencies } from "./public-api/router.js";
@@ -136,6 +137,8 @@ export interface AppDependencies {
   agentRelay?: AgentRelay | undefined;
   /** Euthyna's SOL tank, which pays Solana fees for company wallets; absent when off. */
   solanaFuel?: SolanaFuel | undefined;
+  /** Refuse what Fly's proxy received from outside Cloudflare (the public host is behind it). */
+  onlyViaCloudflare?: boolean | undefined;
   /** The public API v1 (api/openapi.yaml); absent when not configured. */
   publicApi?: PublicApiDependencies | undefined;
 }
@@ -340,8 +343,22 @@ export function createApp({
   solanaFuel,
   agentRelay,
   publicApi: publicApiDependencies,
+  onlyViaCloudflare,
 }: AppDependencies): Hono<{ Variables: AppVariables }> {
   const app = new Hono<{ Variables: AppVariables }>();
+  // Fly's proxy names the client it received the request from. Through Cloudflare that is an
+  // edge address; anything else came around it (euthyna-api.fly.dev). The private network
+  // (the console, the worker) carries no such header.
+  if (onlyViaCloudflare) {
+    app.use("*", async (context, next) => {
+      const client = context.req.header("fly-client-ip");
+      // /health says nothing and Fly's own checks reach it.
+      if (client && !fromCloudflare(client) && context.req.path !== "/health") {
+        return context.json({ error: { code: "forbidden", message: "Use https://api.euthyna.io" } }, 403);
+      }
+      await next();
+    });
+  }
   agentGas = agentGasKeeper;
   const agentLimiter = new MemoryRateLimiter(120, 60_000);
   const consoleLimiter = new MemoryRateLimiter(600, 60_000);

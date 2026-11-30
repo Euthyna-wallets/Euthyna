@@ -205,6 +205,7 @@ function testApp(options?: {
   treasuryStatus?: string;
   sponsorshipReservation?: import("./auth-gateway.js").NearSponsorshipReservation;
   publicApi?: import("./public-api/router.js").PublicApiDependencies;
+  onlyViaCloudflare?: boolean;
 }) {
   const auth = new FakeAuth();
   const pairings = new MemoryPairingStore();
@@ -306,6 +307,7 @@ function testApp(options?: {
     nearParentAccount: "mandateos.testnet",
     pairings,
     publicApi: options?.publicApi,
+    onlyViaCloudflare: options?.onlyViaCloudflare,
   });
   return { app, auth, nearCalls, pairings };
 }
@@ -921,5 +923,21 @@ describe("integrator keys from the console", () => {
     expect((await app.request("/v1/webhooks", { headers: { "x-api-key": "key-a" } })).status).toBe(401);
     // The bank partner's inbound webhook stays its own route (off here: 404, not the public API's 401).
     expect((await app.request("/v1/webhooks/noah", { method: "POST", body: "{}" })).status).toBe(404);
+  });
+});
+
+describe("the public host is behind Cloudflare", () => {
+  it("refuses what Fly's proxy received from outside Cloudflare, and nothing on the private network", async () => {
+    const { app } = testApp({ onlyViaCloudflare: true });
+    expect((await app.request("/health", { headers: { "fly-client-ip": "203.0.113.7" } })).status).toBe(200);
+    const around = await app.request("/v1/accounts", { headers: { "fly-client-ip": "203.0.113.7" } });
+    expect(around.status).toBe(403);
+    expect(((await around.json()) as { error: { code: string } }).error.code).toBe("forbidden");
+    for (const edge of ["104.16.0.1", "172.71.255.254", "2606:4700::1"]) {
+      expect((await app.request("/v1/solana/fee-tank", { headers: { "fly-client-ip": edge } })).status, edge).not.toBe(403);
+    }
+    expect((await app.request("/v1/solana/fee-tank")).status).not.toBe(403);
+    expect((await app.request("/v1/accounts", { headers: { "fly-client-ip": "not an ip" } })).status).toBe(403);
+    expect((await testApp().app.request("/v1/solana/fee-tank", { headers: { "fly-client-ip": "203.0.113.7" } })).status).not.toBe(403);
   });
 });
