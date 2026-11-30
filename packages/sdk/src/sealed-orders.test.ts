@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exactInputSingleCalldata, minOut, parseOrder, rateFromPrice, rateOf, RATE_SCALE, serializeOrder, vaultTag } from "./sealed-orders.js";
+import { exactInputSingleCalldata, minOut, parseOrder, rateFromPrice, rateOf, RATE_SCALE, sealArgs, serializeOrder, vaultTag } from "./sealed-orders.js";
 
 describe("sealed orders, as contracts/sealed-orders computes them", () => {
   it("takes the same minimum output as the contract's unit test", () => {
@@ -20,6 +20,14 @@ describe("sealed orders, as contracts/sealed-orders computes them", () => {
     expect(bytes.subarray(0, 4).toString("hex")).toBe("04e45aaf");
     expect(bytes.subarray(4 + 3 * 32 - 2, 4 + 3 * 32).toString("hex")).toBe("0bb8");
     expect(bytes[4 + 6 * 32 - 1]).toBe(7);
+  });
+
+  it("takes every commitment below the field's modulus, as the contract does", () => {
+    // contracts/sealed-orders: a_field_element_is_anything_below_the_modulus
+    const seal = (commitment: string) => sealArgs({ vault: "v.testnet", role: "r", chainId: 84532, commitment: commitment as `0x${string}`, slippageBps: 50 });
+    expect(seal(`0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000`).commitment).toMatch(/^0x3064/);
+    expect(() => seal(`0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001`)).toThrow("not a field element");
+    expect(() => seal(`0x${"ff".repeat(32)}`)).toThrow("not a field element");
   });
 
   it("tags a vault as the contract and prove.mjs do", () => {

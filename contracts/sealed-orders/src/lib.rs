@@ -840,13 +840,20 @@ fn parse_address(text: &str) -> [u8; 20] {
         .unwrap_or_else(|_| env::panic_str("ERR_ADDRESS"))
 }
 
+/// The BN254 scalar field's modulus, big-endian.
+const BN254_MODULUS: [u8; 32] = [
+    0x30, 0x64, 0x4e, 0x72, 0xe1, 0x31, 0xa0, 0x29, 0xb8, 0x50, 0x45, 0xb6, 0x81, 0x81, 0x58, 0x5d,
+    0x28, 0x33, 0xe8, 0x48, 0x79, 0xb9, 0x70, 0x91, 0x43, 0xe1, 0xf5, 0x93, 0xf0, 0x00, 0x00, 0x01,
+];
+
 /// A 32-byte big-endian BN254 field element.
 fn parse_field(text: &str) -> [u8; 32] {
     let bytes: [u8; 32] = parse_hex(text)
         .try_into()
         .unwrap_or_else(|_| env::panic_str("ERR_FIELD"));
-    // The modulus starts with 0x30644e72…; anything below 0x30 in the first byte is a field.
-    require!(bytes[0] < 0x30, "ERR_FIELD");
+    // Below the BN254 scalar field's modulus, compared on all 32 bytes: a
+    // field element may start with 0x30 (from 0x3000… up to 0x30644e72…).
+    require!(bytes < BN254_MODULUS, "ERR_FIELD");
     bytes
 }
 
@@ -873,6 +880,29 @@ fn event(name: &str, data: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_element_is_anything_below_the_modulus() {
+        let modulus = "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001";
+        // Starts with 0x30 and is a field element: refused before, about 0.8% of commitments.
+        let high = "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000000";
+        assert_eq!(parse_field(high)[0], 0x30);
+        assert_eq!(
+            parse_field("0x3000000000000000000000000000000000000000000000000000000000000001")[0],
+            0x30
+        );
+        assert_eq!(parse_field(&format!("0x{}", "00".repeat(32))), [0; 32]);
+        for refused in [
+            modulus,
+            "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000002",
+            &format!("0x{}", "ff".repeat(32)),
+        ] {
+            assert!(
+                std::panic::catch_unwind(|| parse_field(refused)).is_err(),
+                "{refused}"
+            );
+        }
+    }
 
     #[test]
     fn calldata_is_exact_input_single() {
