@@ -60,6 +60,8 @@ import {
   type BankConfig,
   type BankPayout,
   type BankPermission,
+  COUNCIL_PERMISSIONS,
+  COUNCIL_ROLE,
 } from "@euthyna/sdk/roles";
 import { BASE_SEPOLIA_UNISWAP, describeSealedProposal, SEALED_SELL, sealedCancelKind, sealedOrderKind, type SealedSell } from "@euthyna/sdk";
 import bs58 from "bs58";
@@ -678,12 +680,47 @@ export class OmniRolesService {
   }
 
   async create(organizationId: string, daoName: string): Promise<{ daoTransaction: string; vaultTransaction: string }> {
+    const plan = await this.plan(organizationId, daoName);
+    const council = plan.council.map((member) => member.nearAccountId);
+    return (await this.createTreasury(organizationId, daoName, { ...plan, council, threshold: plan.threshold }));
+  }
+
+  /** Where an account of this name would live: its owners' multisig and its vault. */
+  accountIdsFor(name: string): { daoAccountId: string; vaultAccountId: string } {
+    const slug = slugify(name);
+    const ids = { daoAccountId: `${slug}.${this.config.daoFactoryId}`, vaultAccountId: `${slug}.${this.config.nomosId}` };
+    for (const accountId of Object.values(ids)) {
+      if (accountId.length > 64) throw new OmniRolesError(400, "account_id_too_long", `${accountId} is longer than 64 characters`);
+    }
+    return ids;
+  }
+
+  /** The EVM chains whose wallets Euthyna follows and signs for on this network. */
+  walletChains(): number[] {
+    return [...SUPPORTED_CHAINS];
+  }
+
+  /**
+   * An account for owners given by the caller (the public API): its multisig with exactly these
+   * owners and threshold, and its vault, whose security council is the same owners.
+   */
+  async createForOwners(organizationId: string, name: string, owners: string[], threshold: number) {
+    const ids = this.accountIdsFor(name);
+    if (owners.length < 1 || owners.length > 20 || new Set(owners).size !== owners.length) throw new OmniRolesError(400, "invalid_owners", "1 to 20 distinct owners");
+    if (threshold < 1 || threshold > owners.length) throw new OmniRolesError(400, "invalid_threshold", "the threshold must be between 1 and the number of owners");
+    return this.createTreasury(organizationId, name, { ...ids, council: owners, threshold });
+  }
+
+  private async createTreasury(
+    organizationId: string,
+    daoName: string,
+    plan: { daoAccountId: string; vaultAccountId: string; council: string[]; threshold: number },
+  ): Promise<{ daoTransaction: string; vaultTransaction: string }> {
     const existing = await this.prisma.treasury.findUnique({
       where: { organizationId_environment: { organizationId, environment: "uat" } },
     });
     if (existing) throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
-    const plan = await this.plan(organizationId, daoName);
-    const council = plan.council.map((member) => member.nearAccountId);
+    const council = plan.council;
     const version = await this.latestVaultVersion();
     const deposit = await this.near.viewFunction<string>(this.config.nomosId, "vault_deposit", { code_hash: version.codeHash });
 
@@ -704,7 +741,7 @@ export class OmniRolesService {
     if (!daoReady) {
       const daoArgs = {
         config: { name: `${daoName} treasury DAO`, purpose: "Set the rules AI agents follow with company funds", metadata: "" },
-        policy: this.daoPolicy(plan),
+        policy: this.ownersPolicy(council, plan.threshold),
       };
       daoTransaction = await this.near.callFunction(
         this.config.daoFactoryId,
@@ -786,6 +823,18 @@ export class OmniRolesService {
       throw new OmniRolesError(409, "account_taken", `${vaultAccountId} already exists and is not this company's vault; choose another company name`);
     }
     return true;
+  }
+
+  /** The owners' multisig: one group, every owner may propose and approve, `threshold` of them decide. */
+  private ownersPolicy(owners: string[], threshold: number) {
+    return {
+      roles: [{ name: COUNCIL_ROLE, kind: { Group: owners }, permissions: [...COUNCIL_PERMISSIONS], vote_policy: {} }],
+      default_vote_policy: { weight_kind: "RoleWeight", quorum: "0", threshold: String(threshold) },
+      proposal_bond: this.config.proposalBondYocto,
+      proposal_period: this.config.proposalPeriodNs,
+      bounty_bond: this.config.proposalBondYocto,
+      bounty_forgiveness_period: this.config.proposalPeriodNs,
+    };
   }
 
   private daoPolicy(plan: { council: Array<{ nearAccountId: string }> }, options: { shareholders?: boolean } = {}) {
@@ -1171,6 +1220,17 @@ export class OmniRolesService {
     if (!treasury) return null;
     const wallet = await this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_solana_wallet", {});
     return wallet?.address ? { address: base58Encode(wallet.address), vaultAccountId: treasury.vaultAccountId } : null;
+  }
+
+  /** The vault was made by this Nomos and runs a version published there (code read from NEAR). */
+  async runsPublishedVault(vaultAccountId: string): Promise<boolean> {
+    const [source, account] = await Promise.all([
+      this.near.viewFunction<string>(vaultAccountId, "code_source"),
+      this.near.getAccount(vaultAccountId),
+    ]);
+    if (source !== this.config.nomosId) return false;
+    const published = (await this.vaultVersions(source)).map((version) => version.codeHash);
+    return published.includes(account.global_contract_hash ?? account.code_hash);
   }
 
   async status(organizationId: string) {

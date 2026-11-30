@@ -7,6 +7,8 @@ import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
 import type { RoleDirectory } from "./roles.js";
 import { createAgentSchema, type PublicAgents } from "./agents.js";
+import { createAccountSchema, walletCalls, type AccountCreation } from "./account-creation.js";
+import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { grantChanges, membershipGrantSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
@@ -20,6 +22,7 @@ export interface PublicApiDependencies {
   operations: OperationDirectory;
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
+  creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
   actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
@@ -256,6 +259,25 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     if (!deps.agents) throw new ApiError(503, "unavailable", "Agents are not available on this server");
     return deps.agents;
   };
+  const creation = () => {
+    if (!deps.creation) throw new ApiError(503, "unavailable", "Accounts cannot be created on this server");
+    return deps.creation;
+  };
+  app.post("/accounts/creation-challenge", right("admin"), async (context) =>
+    context.json(await creation().challenge(context.get("integrator").organizationId)));
+  app.post("/accounts", right("admin"), (context) =>
+    idempotent(context, deps.idempotency, now(), async (raw) => {
+      const caller = context.get("integrator");
+      return { status: 202, body: await creation().create(caller.organizationId, caller.id, parse(raw, createAccountSchema)) };
+    }));
+  app.post("/accounts/:account_id/wallets", right("admin"), (context) =>
+    decide(context, async (raw, base) => {
+      const { network } = parse(raw, z.strictObject({ network: z.string().min(1).max(64) }));
+      const calls = walletCalls([network], creation().network, creation().evmChains);
+      if (calls.length === 0) throw new ApiError(409, "wallet_exists", `The account's vault is its wallet on ${resolveNetwork(network, creation().network)}`);
+      return actions().create({ ...base, kind: "wallet.request", summary: `Request the wallet on ${resolveNetwork(network, creation().network)}`, calls });
+    }));
+
   app.get("/accounts/:account_id/agents", right("read"), async (context) => {
     const list = await agents().list(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
     if (!list) throw new ApiError(404, "not_found", "No such account");

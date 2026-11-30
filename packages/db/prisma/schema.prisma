@@ -933,3 +933,16 @@ model OwnerAction {
   @@index([organizationId, createdAt])
   @@map("owner_action")
 }
+
+/// A challenge the owners of a new account sign (NEP-413 nonce): used once, 10 minutes.
+model CreationChallenge {
+  /// sha256 of the challenge; the challenge itself is not kept.
+  id             String    @id
+  organizationId String
+  expiresAt      DateTime
+  usedAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([organizationId])
+  @@map("creation_challenge")
+}

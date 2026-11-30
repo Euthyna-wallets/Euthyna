@@ -101,10 +101,15 @@ paths:
       operationId: createAccount
       summary: Open an account on the chosen networks, owned by the owners given
       description: |
-        Creates the account's vault and its owner contract without any access
-        key, then requests one wallet per network (#236). The owners are proved
-        at creation: a passkey by its registration, a wallet by its signature
-        over `creation_challenge`. Euthyna holds no right on the account.
+        Creates the owners' multisig and the account's vault, both without any
+        access key, then asks the owners to request one wallet per network
+        (`setup_action_id`, an owner action). Each owner proves at creation
+        that it holds its NEAR account: it signs, with a full-access key, the
+        NEP-413 message `Create the Euthyna account <name> with <account_id>
+        as an owner` for the recipient `api.euthyna.io`, with the challenge
+        of `POST /v1/accounts/creation-challenge` as nonce (used once, 10
+        minutes). Euthyna holds no right on the account. One account per
+        organization.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -116,11 +121,18 @@ paths:
               $ref: '#/components/schemas/AccountCreate'
       responses:
         '202':
-          description: The account is being created
+          description: The account, created; `creating` until its first wallet is derived
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Account'
+                allOf:
+                  - $ref: '#/components/schemas/Account'
+                  - type: object
+                    required: [setup_action_id]
+                    properties:
+                      setup_action_id:
+                        type: [string, 'null']
+                        description: The owner action that requests the wallets, if any network was asked for.
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -192,7 +204,12 @@ paths:
     post:
       tags: [Accounts]
       operationId: addWallet
-      summary: Add a wallet on a network (#238)
+      summary: Ask the owners to add a wallet on a network
+      description: |
+        An owner action: the owners approve, then the vault derives the
+        wallet's address with NEAR MPC. The account's NEAR wallet is its vault
+        itself (409 `wallet_exists`); a network whose wallets are not offered
+        yet is refused (`network_unsupported`).
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -202,13 +219,11 @@ paths:
           application/json:
             schema:
               type: object
+              additionalProperties: false
               required: [network]
               properties:
                 network:
                   $ref: '#/components/schemas/Network'
-                label:
-                  type: string
-                  maxLength: 32
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
@@ -1448,15 +1463,19 @@ components:
 
     AccountCreate:
       type: object
-      required: [name, networks, owners]
+      additionalProperties: false
+      required: [name, challenge, owners]
       properties:
         name:
           type: string
           maxLength: 64
+          description: Its NEAR accounts are derived from it.
+        challenge:
+          type: string
+          description: From `POST /v1/accounts/creation-challenge`; every owner signs with it as NEP-413 nonce.
         networks:
           type: array
-          minItems: 1
-          uniqueItems: true
+          maxItems: 8
           items:
             $ref: '#/components/schemas/Network'
         owners:
@@ -1464,16 +1483,25 @@ components:
           minItems: 1
           maxItems: 20
           items:
-            $ref: '#/components/schemas/OwnerProof'
+            type: object
+            additionalProperties: false
+            required: [kind, account_id, public_key, signature]
+            properties:
+              kind:
+                const: near
+              account_id:
+                type: string
+              public_key:
+                type: string
+                description: ed25519:…, a full-access key of the account
+              signature:
+                type: string
+                description: NEP-413 signature, base64
         threshold:
           type: integer
           minimum: 1
           maximum: 20
-          default: 1
-        rule_delay_seconds:
-          type: integer
-          minimum: 60
-          default: 86400
+          description: How many owners must approve. Default two thirds of the owners, rounded up.
 
     Account:
       type: object

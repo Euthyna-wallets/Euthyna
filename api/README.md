@@ -41,7 +41,8 @@ Decided:
 | Route | Right |
 |---|---|
 | `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{key_id}` | `admin` |
-| `GET /v1/accounts`, `GET /v1/accounts/{account_id}` | `read` |
+| `GET /v1/accounts`, `GET /v1/accounts/{account_id}` (wallets read from the vault) | `read` |
+| `POST /v1/accounts/creation-challenge`, `POST /v1/accounts` (owners proved by NEP-413), `POST /v1/accounts/{account_id}/wallets` (owner action) | `admin` |
 | `GET /v1/accounts/{account_id}/roles`, `GET /v1/accounts/{account_id}/roles/{role}` | `read` |
 | `PUT`, `DELETE /v1/accounts/{account_id}/roles/{role}`; `PUT`, `DELETE …/agents/{agent_id}/memberships/{role}` (owner actions) | `admin` |
 | `GET /v1/accounts/{account_id}/owners`; `POST …/owners`, `DELETE …/owners/{owner_id}`, `PUT …/threshold` (owner actions) | `read`; `admin` |

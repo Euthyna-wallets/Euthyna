@@ -193,8 +193,22 @@ class MemoryAgents {
   }
 }
 
+class MemoryCreation {
+  network = "testnet" as const;
+  evmChains = [84532];
+  made: unknown[] = [];
+  async challenge() {
+    return { challenge: "c".repeat(44), expires_at: "2026-11-30T00:10:00.000Z" };
+  }
+  async create(organizationId: string, keyId: string, input: unknown) {
+    this.made.push({ organizationId, keyId, input });
+    return { id: "acc-new", status: "creating", setup_action_id: null } as never;
+  }
+}
+
 async function setup() {
   const keys = new MemoryKeys();
+  const creation = new MemoryCreation();
   const actions = new MemoryActions();
   const app = publicApi({
     keys,
@@ -203,6 +217,7 @@ async function setup() {
     operations: new MemoryOperations(),
     roles: new MemoryRoles(),
     agents: new MemoryAgents(),
+    creation,
     actions,
     webhooks: new MemoryWebhooks(),
     limiter: new MemoryRateLimiter(1000, 60_000),
@@ -211,7 +226,7 @@ async function setup() {
   const reader = (await keys.create({ organizationId: "acme", name: "dash", rights: ["read"], expiresInDays: 30 })).secret;
   const call = (path: string, init: RequestInit & { key?: string } = {}) =>
     app.request(path, { ...init, headers: { ...(init.key ? { authorization: `Bearer ${init.key}` } : {}), ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
-  return { keys, call, admin, reader, actions };
+  return { keys, call, admin, reader, actions, creation };
 }
 
 const ROLE_BODY = JSON.stringify({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } });
@@ -252,6 +267,22 @@ describe("public API v1", () => {
     expect(revoked.status).toBe(202);
     expect(actions.created.at(-1)?.changes).toEqual([{ RevokeMembership: { role: "payments", member: "agent-1.testnet" } }]);
     expect((await call("/accounts/a1/agents/nobody/memberships/payments", { method: "PUT", key: admin, headers: { "idempotency-key": "grant-0002" } })).status).toBe(404);
+  });
+
+  it("creates an account from its owners' proofs, and asks the owners for a wallet", async () => {
+    const { call, admin, reader, creation, actions } = await setup();
+    expect((await call("/accounts/creation-challenge", { method: "POST", key: reader })).status).toBe(403);
+    expect(await (await call("/accounts/creation-challenge", { method: "POST", key: admin })).json()).toMatchObject({ challenge: expect.any(String) });
+    const body = { name: "Acme", challenge: "c".repeat(44), owners: [{ kind: "near", account_id: "a.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln" }], networks: ["base"] };
+    const made = await call("/accounts", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": "acct-0001" } });
+    expect(made.status).toBe(202);
+    expect(creation.made).toHaveLength(1);
+    expect((await call("/accounts", { method: "POST", key: admin, body: JSON.stringify({ ...body, owners: [{ ...body.owners[0], kind: "passkey" }] }), headers: { "idempotency-key": "acct-0002" } })).status).toBe(400);
+    const wallet = await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "base" }), headers: { "idempotency-key": "wallet-001" } });
+    expect(wallet.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({ kind: "wallet.request" });
+    expect((await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "near" }), headers: { "idempotency-key": "wallet-002" } })).status).toBe(409);
+    expect((await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "polygon" }), headers: { "idempotency-key": "wallet-003" } })).status).toBe(400);
   });
 
   it("lists and creates agents; the agent key is never replayed", async () => {
