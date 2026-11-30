@@ -18,7 +18,8 @@ export interface AgentView {
   name: string;
   /** The agent's own account, holding the key it made. */
   address: string;
-  status: "active" | "revoked";
+  /** creating: its account is being made; revoked: its key no longer works (or its account could not be made). */
+  status: "creating" | "active" | "revoked";
   /** The roles the vault shows it holding now (an active membership). */
   roles: string[];
   created_at: string;
@@ -47,7 +48,11 @@ export interface AgentMaker {
   revoke(organizationId: string, agentId: string): Promise<void>;
 }
 
-type Row = { id: string; name: string; nearAccountId: string; active: boolean; createdAt: Date };
+type Row = { id: string; name: string; nearAccountId: string; active: boolean; createdAt: Date; provisioning?: { status: string } | null };
+const SELECT = { id: true, name: true, nearAccountId: true, active: true, createdAt: true, provisioning: { select: { status: true } } } as const;
+/** Its account exists once provisioned; an agent without a provisioning record predates it. */
+const statusOf = (row: Row): AgentView["status"] =>
+  !row.active ? "revoked" : !row.provisioning || ["provisioned", "confirmed"].includes(row.provisioning.status) ? "active" : "creating";
 
 export class PublicAgents {
   constructor(
@@ -55,6 +60,8 @@ export class PublicAgents {
     private readonly view: VaultView,
     private readonly maker: AgentMaker,
     private readonly nearParent: string,
+    /** Tests wait for the account; the server answers at once. */
+    private readonly waitForProvisioning = false,
   ) {}
 
   private async treasury(organizationId: string, accountId: string) {
@@ -81,7 +88,7 @@ export class PublicAgents {
   }
 
   private viewOf(row: Row, roles: string[]): AgentView {
-    return { id: row.id, name: row.name, address: row.nearAccountId, status: row.active ? "active" : "revoked", roles, created_at: row.createdAt.toISOString() };
+    return { id: row.id, name: row.name, address: row.nearAccountId, status: statusOf(row), roles, created_at: row.createdAt.toISOString() };
   }
 
   async list(organizationId: string, accountId: string): Promise<AgentView[] | null> {
@@ -89,7 +96,7 @@ export class PublicAgents {
     if (!treasury) return null;
     const rows = await this.db.agent.findMany({
       where: { organizationId, vaultAccountId: treasury.vaultAccountId },
-      select: { id: true, name: true, nearAccountId: true, active: true, createdAt: true },
+      select: SELECT,
       orderBy: { createdAt: "asc" },
       take: 200,
     });
@@ -120,16 +127,14 @@ export class PublicAgents {
       vaultAccountId: treasury.vaultAccountId,
       mpcPath: `agents/${input.role}/base`,
     });
-    try {
-      await this.maker.provision(organizationId, agentId);
-    } catch (error) {
-      // No agent without its account: the key given back must not outlive a failed creation.
+    // Its account is made in the background: the chain may take longer than a request may wait.
+    // No agent without its account: if it cannot be made, the agent is revoked and its key stops.
+    const provisioning = this.maker.provision(organizationId, agentId).catch(async (error: unknown) => {
+      console.error(`agent ${nearAccountId} not provisioned:`, error instanceof Error ? error.message : error);
       await this.maker.revoke(organizationId, agentId);
-      const status = (error as { status?: number }).status;
-      if (status === 429) throw new ApiError(429, "rate_limited", "Euthyna's daily budget for new agent accounts is spent; retry tomorrow");
-      throw new ApiError(502, "agent_account_failed", "The agent's account could not be created; nothing was kept");
-    }
-    const row = await this.db.agent.findUniqueOrThrow({ where: { id: agentId }, select: { id: true, name: true, nearAccountId: true, active: true, createdAt: true } });
+    });
+    if (this.waitForProvisioning) await provisioning;
+    const row = await this.db.agent.findUniqueOrThrow({ where: { id: agentId }, select: SELECT });
     return { ...this.viewOf(row, []), agent_key: apiKey };
   }
 }

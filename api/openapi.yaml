@@ -599,8 +599,10 @@ paths:
         sent. Euthyna creates the agent's account with that key, limited
         to calling the account's vault, and returns an agent key for the agent
         endpoints, shown once (a replay of the same `Idempotency-Key` gives
-        `agent_key: null`). Giving the agent its role is an owner action
-        (`memberships`). If its account cannot be created, nothing is kept.
+        `agent_key: null`). The agent is `creating` until its account exists
+        (seconds), then `active`; if its account cannot be made it is
+        `revoked` and its key never works. Giving the agent its role is an
+        owner action (`memberships`).
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -2091,7 +2093,7 @@ components:
           type: string
         status:
           type: string
-          enum: [active, revoked]
+          enum: [creating, active, revoked]
           description: Revoked agents' keys no longer work. A suspended agent is active with no role.
         roles:
           type: array
