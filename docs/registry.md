@@ -42,6 +42,25 @@ then the wallet signs. Members approve it in **Decisions**. The API needs
 
 ## On testnet
 
+### Current: Nomos `euthyna-accounts.testnet`, versions as global contracts (2026-11-30)
+
+Vault versions are published as NEAR global contracts by their hash (NEP-591):
+the code is stored once on the network and cannot change, and each vault refers
+to it. Publishing burns the code's storage once (10 NEAR per 100 KB: 85.1 NEAR
+for the 851,167-byte vault); a new vault then needs only 0.1 NEAR for its own
+state, instead of about 11.8 NEAR for a copy of the code. A vault upgrades to the
+global code of the hash its owners voted, behind the rule delay; nothing is
+fetched from Nomos. Accounts made through the API are their own multisig.
+
+| Step | Result | Transaction |
+| --- | --- | --- |
+| Create `euthyna-accounts.testnet` (faucet), deploy `contracts/res/nomos.wasm`, `new` with owner `euthyna-vaults-owner.testnet`, delete its only key | no access key | |
+| Publish the vault (`publish_version`, 85.13 NEAR attached) | version `FCcoVE2YQDiwy5rq1qVcyZiSaSSokgQXBnTznRfN4oAV` | `7nKyT9LwJ6Qy7VjsEPL6RM2JZbbMrEAbqq3eyUVPNyWP` |
+
+The earlier factory `euthyna-vaults.testnet` keeps serving its versions' code to
+the vaults it created (`contracts/res/nomos_v1_CpT2v3ir.wasm`, the build deployed
+there); they upgrade by fetching it, as before.
+
 ### Current: `euthyna-directory.testnet` and Nomos `euthyna-nomos.testnet` (2026-11-07)
 
 The owner key of `euthyna.testnet` was lost, so `nomos.euthyna.testnet` can no

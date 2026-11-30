@@ -45,8 +45,6 @@ const MAX_ROLE_PERMISSIONS: usize = 32;
 const MAX_CONDITIONS: usize = 64;
 const MAX_COMP_VALUE_BYTES: usize = 1024;
 const MAX_COUNCIL: usize = 16;
-const CODE_FETCH_GAS: Gas = Gas::from_tgas(30);
-const UPGRADE_CALLBACK_GAS: Gas = Gas::from_tgas(80);
 const MIGRATE_GAS: Gas = Gas::from_tgas(30);
 const UPGRADE_MIN_GAS: Gas = Gas::from_tgas(250);
 
@@ -64,12 +62,6 @@ trait ExtMpc {
         predecessor: Option<AccountId>,
         domain_id: Option<u64>,
     ) -> String;
-}
-
-#[allow(dead_code)]
-#[ext_contract(ext_code_source)]
-trait ExtCodeSource {
-    fn code_of(&self, code_hash: near_sdk::json_types::Base58CryptoHash);
 }
 
 #[allow(dead_code)]
@@ -523,48 +515,28 @@ impl Vault {
             return PromiseOrValue::Promise(near_tokens::storage_deposit(token));
         }
         match upgrade {
-            Some(code_hash) => PromiseOrValue::Promise(
-                ext_code_source::ext(self.code_source.clone())
-                    .with_static_gas(CODE_FETCH_GAS)
-                    .code_of(code_hash)
-                    .then(
-                        ext_self::ext(env::current_account_id())
-                            .with_static_gas(UPGRADE_CALLBACK_GAS)
-                            .on_upgrade_code(code_hash),
-                    ),
-            ),
+            // Versions are published as global contracts (by hash, so immutable): the vault moves
+            // to the code with exactly the hash the owners voted for, which NEAR resolves itself.
+            Some(code_hash) => {
+                env::log_str(&format!("OMNIROLES_UPGRADED:{}", String::from(&code_hash)));
+                let hash: [u8; 32] = code_hash.into();
+                PromiseOrValue::Promise(
+                    Promise::new(env::current_account_id())
+                        .use_global_contract(hash)
+                        .function_call(
+                            "migrate".to_owned(),
+                            b"{}".to_vec(),
+                            NearToken::from_yoctonear(0),
+                            MIGRATE_GAS,
+                        ),
+                )
+            }
             None => PromiseOrValue::Value(()),
         }
     }
 
     pub fn code_source(&self) -> AccountId {
         self.code_source.clone()
-    }
-
-    /// Deploys the fetched code only if it has the hash the DAO voted for.
-    #[private]
-    pub fn on_upgrade_code(
-        &mut self,
-        code_hash: near_sdk::json_types::Base58CryptoHash,
-    ) -> Promise {
-        let code = match env::promise_result_checked(0, 4 * 1024 * 1024) {
-            Ok(code) => code,
-            Err(_) => env::panic_str("ERR_UPGRADE_CODE_UNAVAILABLE"),
-        };
-        let expected: [u8; 32] = code_hash.into();
-        require!(
-            env::sha256_array(&code) == expected,
-            "ERR_UPGRADE_CODE_HASH"
-        );
-        env::log_str(&format!("OMNIROLES_UPGRADED:{}", String::from(&code_hash)));
-        Promise::new(env::current_account_id())
-            .deploy_contract(code)
-            .function_call(
-                "migrate".to_owned(),
-                b"{}".to_vec(),
-                NearToken::from_yoctonear(0),
-                MIGRATE_GAS,
-            )
     }
 
     /// Runs on the new code right after an upgrade. Same state layout: read as is.

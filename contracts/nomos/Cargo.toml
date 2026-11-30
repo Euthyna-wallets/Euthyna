@@ -17,7 +17,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 borsh.workspace = true
-near-sdk.workspace = true
+near-sdk = { workspace = true, features = ["global-contracts"] }
 
 [dev-dependencies]
 near-sdk = { workspace = true, features = ["unit-testing"] }
