@@ -263,3 +263,26 @@ fn members_never_fall_below_the_threshold() {
         .is_err()
     );
 }
+
+#[test]
+#[should_panic(expected = "ERR_TOO_MANY_APPROVALS")]
+fn more_assertions_than_members_are_refused_before_any_check() {
+    let (mut owner, keys) = owner(1);
+    let challenge = owner.challenge(0, wallet());
+    let one = assert_with(&keys[0].0, &keys[0].1, &challenge, ORIGIN, 0x05);
+    owner.act(0, wallet(), vec![one; MAX_MEMBERS as usize + 1]);
+}
+
+#[test]
+#[should_panic(expected = "ERR_RELYING_PARTY")]
+fn a_relying_party_has_a_bounded_name() {
+    let (_, keys) = owner(1);
+    let origin = format!("https://{}", "a".repeat(MAX_NAME_BYTES));
+    Owner::new(
+        "vault.testnet".parse().unwrap(),
+        vec![keys[0].1.clone()],
+        1,
+        RP.into(),
+        origin,
+    );
+}

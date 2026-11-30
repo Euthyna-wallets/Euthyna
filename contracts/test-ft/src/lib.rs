@@ -76,6 +76,7 @@ impl FungibleTokenMetadataProvider for TestFt {
 
 #[near]
 impl FungibleTokenResolver for TestFt {
+    #[private]
     fn ft_resolve_transfer(
         &mut self,
         sender_id: AccountId,
