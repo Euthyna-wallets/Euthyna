@@ -390,6 +390,81 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/accounts/{account_id}/payees:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Roles]
+      operationId: listPayees
+      summary: Who the account's agents may pay, as the vault holds it
+      description: |
+        The payees the owners put on the account's vault, the same on every
+        EVM network. Euthyna refuses an agent's transfer to anyone else before
+        it is signed; a role may also restrict its recipients itself.
+      x-rights: [read]
+      responses:
+        '200':
+          description: The payees
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Payee'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Roles]
+      operationId: addPayee
+      summary: Ask the owners to add a payee
+      description: An owner action; it takes effect after the rule delay.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Payee'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/payees/{address}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: address
+        in: path
+        required: true
+        schema:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{40}$'
+    delete:
+      tags: [Roles]
+      operationId: removePayee
+      summary: Ask the owners to remove a payee
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
   /v1/accounts/{account_id}/roles:
     parameters:
       - $ref: '#/components/parameters/AccountId'
@@ -2020,6 +2095,20 @@ components:
                 type: string
               period_seconds:
                 type: integer
+
+    Payee:
+      type: object
+      additionalProperties: false
+      required: [address, label]
+      properties:
+        address:
+          type: string
+          pattern: '^0x[0-9a-fA-F]{40}$'
+        label:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: Public on chain: a company's name, never a person's.
 
     AllowanceKey:
       type: string

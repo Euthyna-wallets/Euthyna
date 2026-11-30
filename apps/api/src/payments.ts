@@ -217,7 +217,7 @@ export class PaymentService {
       }
     }
     const context: RecipientContext = {
-      suppliers: await this.registry.activeSupplierWallets(organizationId, operation.transaction.chain_id),
+      suppliers: await this.knownRecipients(organizationId, agent.vaultAccountId, operation.transaction.chain_id),
       companyWallet: await this.companyWallet(agent.vaultAccountId, operation.transaction.chain_id),
     };
     const decision = evaluateOperation(context, operation);
@@ -241,7 +241,7 @@ export class PaymentService {
       return { code: "reference_consumed", reasons: [`reference ${request.reference} was already paid`] };
     }
     const decision = evaluateOperation({
-      suppliers: await this.registry.activeSupplierWallets(organizationId, request.chain_id),
+      suppliers: await this.knownRecipients(organizationId, agent.vaultAccountId, request.chain_id),
       companyWallet: await this.companyWallet(agent.vaultAccountId, request.chain_id),
     }, { request } as unknown as VaultOperation);
     return decision.decision === "refuse" ? { code: "recipient_refused", reasons: decision.reasons } : null;
@@ -249,11 +249,29 @@ export class PaymentService {
 
   /** Recipients the checks accept on a chain: the registered suppliers and the company wallet. */
   async recipients(organizationId: string, agent: { vaultAccountId: string }, chainId: number) {
-    const suppliers = await this.registry.activeSupplierWallets(organizationId, chainId);
+    const suppliers = await this.knownRecipients(organizationId, agent.vaultAccountId, chainId);
     return {
       companyWallet: await this.companyWallet(agent.vaultAccountId, chainId).catch(() => null),
       suppliers: suppliers.map((supplier) => ({ name: supplier.name, address: getAddress(supplier.address) })),
     };
+  }
+
+  /**
+   * The suppliers the console's registry holds, and the payees the account's owners put on its vault
+   * (the vault's "suppliers" list, the same on every EVM chain): the API's are on chain only.
+   */
+  private async knownRecipients(organizationId: string, vaultAccountId: string, chainId: number) {
+    const [registered, payees] = await Promise.all([
+      this.registry.activeSupplierWallets(organizationId, chainId),
+      this.near.viewFunction<Array<{ address: number[]; label: string }>>(vaultAccountId, "get_address_list", { list: "suppliers" }).catch(() => []),
+    ]);
+    const known = new Set(registered.map((supplier) => supplier.address.toLowerCase()));
+    return [
+      ...registered,
+      ...payees
+        .map((payee) => ({ id: `payee:${bytesToHex(Uint8Array.from(payee.address))}`, name: payee.label, address: getAddress(bytesToHex(Uint8Array.from(payee.address))) }))
+        .filter((payee) => !known.has(payee.address.toLowerCase())),
+    ];
   }
 
   private async companyWallet(vaultAccountId: string, chainId: number): Promise<`0x${string}` | null> {

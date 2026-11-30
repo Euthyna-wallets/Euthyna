@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@euthyna/db";
 import { PROPOSAL_MARKER, proposalArgs, type RuleChange, type VaultCall } from "@euthyna/sdk/roles";
 import { verifySignature } from "@near-wallet-selector/core";
+import { getAddress } from "viem";
 import { z } from "zod";
 
 import { ChequeError, decodeDelegate, type DecodedDelegate } from "../market/cheque.js";
@@ -80,6 +81,14 @@ export const roleWriteSchema = z.strictObject({
   })).max(5).default([]),
 });
 export type RoleWrite = z.infer<typeof roleWriteSchema>;
+
+export const payeeSchema = z.strictObject({
+  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+  label: z.string().min(1).max(64).regex(/^[\x20-\x7e]+$/),
+});
+
+/** The list of payees agents may pay, on the vault, the same on every EVM network. */
+export const PAYEE_LIST = "suppliers";
 
 export const membershipGrantSchema = z.strictObject({
   starts_at: z.iso.datetime().nullable().default(null),
@@ -718,5 +727,13 @@ export class OwnerActions {
     if (roles.length === 0) throw new ApiError(409, "nothing_to_suspend", "The agent holds no active role on this account");
     if (roles.length > MAX_SUSPEND_ROLES) throw new ApiError(409, "too_many_roles", `More than ${MAX_SUSPEND_ROLES} roles: suspend them from the console`);
     return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}`, suspend: { member: input.member, roles } });
+  }
+
+  /** The payees the owners put on the account's vault: agents may pay them (the vault's "suppliers" list). */
+  async payees(organizationId: string, accountId: string): Promise<{ address: string; label: string }[] | null> {
+    const treasury = await this.treasury(organizationId, accountId);
+    if (!treasury) return null;
+    const entries = await this.read(() => this.chain.view<{ address: number[]; label: string }[]>(treasury.vaultAccountId, "get_address_list", { list: "suppliers" }, "optimistic"));
+    return entries.map((entry) => ({ address: getAddress(`0x${Buffer.from(entry.address).toString("hex")}`), label: entry.label }));
   }
 }
