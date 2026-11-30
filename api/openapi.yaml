@@ -38,9 +38,7 @@ info:
     identifier: Apache-2.0
 servers:
   - url: https://api.euthyna.io
-    description: Production (mainnet, after the audit, #249)
-  - url: https://api.testnet.euthyna.io
-    description: Testnet
+    description: Euthyna API
 security:
   - integratorKey: []
 tags:
@@ -1317,15 +1315,15 @@ components:
       type: string
       description: |
         A chain by its CAIP-2 id (`namespace:reference`): `eip155:8453` (Base),
-        `eip155:84532` (Base Sepolia), `near:mainnet`, `near:testnet`,
+        `eip155:1` (Ethereum), `near:mainnet`,
         `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`,
         `bip122:000000000019d6689c085ae165831e93` (Bitcoin). A request may
         also name a chain (`base`, `ethereum`, `solana`…): the server reads it
-        as its own network's chain, mainnet or testnet. Answers always give the
+        as the chain it serves under that name. Answers always give the
         CAIP-2 id. A chain the server does not serve is refused
         (`network_unsupported`), never mapped to another.
       pattern: '^([-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}|[a-z][a-z0-9-]{1,31})$'
-      examples: ['eip155:8453', 'near:testnet', 'base']
+      examples: ['eip155:8453', 'near:mainnet', 'base']
 
     RoleName:
       type: string
