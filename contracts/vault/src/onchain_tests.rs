@@ -28,6 +28,7 @@ fn fixture(guard_required: bool, unlimited: bool) -> (Vault, OperationId) {
         100,
         vec!["council.testnet".parse().unwrap()],
         None,
+        None,
     );
     v.wallets.insert(
         84532,

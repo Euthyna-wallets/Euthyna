@@ -4,6 +4,7 @@ mod conditions;
 mod evm;
 mod foreign;
 pub mod near_tokens;
+pub mod owners;
 pub mod solana;
 mod sponsored;
 mod types;
@@ -149,6 +150,7 @@ impl Vault {
         rule_expiration_ns: u64,
         council: Vec<AccountId>,
         settlement_config: Option<SettlementConfig>,
+        owners: Option<owners::Owners>,
     ) -> Self {
         require!(!client_id.is_empty(), "ERR_EMPTY_CLIENT_ID");
         require!(operation_ttl_ns > 0, "ERR_ZERO_OPERATION_TTL");
@@ -157,6 +159,14 @@ impl Vault {
         Self::validate_council(&council);
         let settlement_config = settlement_config.unwrap_or_default();
         Self::validate_settlement_config(&settlement_config);
+        // A vault with owners is its own multisig: its owner is itself, acting through `owner_act`.
+        if let Some(owners) = &owners {
+            require!(
+                owner_id == env::current_account_id(),
+                "ERR_OWNER_IS_THE_VAULT"
+            );
+            owners::store_owners(owners);
+        }
         Self {
             address_lists: Default::default(),
             settlement_config,

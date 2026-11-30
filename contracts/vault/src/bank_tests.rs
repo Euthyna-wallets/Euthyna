@@ -65,6 +65,7 @@ fn fixture() -> Vault {
         100,
         vec!["council.testnet".parse().unwrap()],
         None,
+        None,
     );
     v.wallets.insert(
         84532,

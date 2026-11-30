@@ -459,6 +459,7 @@ mod tests {
             100,
             vec!["council.testnet".parse().unwrap()],
             None,
+            None,
         );
         v.apply_rule_change(
             RuleChange::SetRole {
