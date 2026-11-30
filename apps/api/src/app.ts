@@ -28,6 +28,8 @@ import { PaymentError, type PaymentService } from "./payments.js";
 import { routeLabel, rpcUsage, withOrigin } from "./rpc-usage.js";
 import type { AgentGasKeeper } from "./agent-gas.js";
 import { PAIRING_TTL_MS, newPairingCode, pairingCodeHash, type PairingRecord, type PairingStore } from "./pairings.js";
+import { ApiError, errorResponse } from "./public-api/errors.js";
+import { createKeySchema, keyView, publicApi, type PublicApiDependencies } from "./public-api/router.js";
 
 const requestSchema = z.object({
   vaultAccountId: z.string().min(2),
@@ -143,6 +145,8 @@ export interface AppDependencies {
   agentRelay?: AgentRelay | undefined;
   /** Euthyna's SOL tank, which pays Solana fees for company wallets; absent when off. */
   solanaFuel?: SolanaFuel | undefined;
+  /** The public API v1 (api/openapi.yaml); absent when not configured. */
+  publicApi?: PublicApiDependencies | undefined;
 }
 
 /** A role draft from the console's role editor (`/proposals/role`). */
@@ -333,6 +337,7 @@ export function createApp({
   agentGasKeeper,
   solanaFuel,
   agentRelay,
+  publicApi: publicApiDependencies,
 }: AppDependencies): Hono<{ Variables: AppVariables }> {
   const app = new Hono<{ Variables: AppVariables }>();
   agentGas = agentGasKeeper;
@@ -1311,7 +1316,35 @@ export function createApp({
     return context.json(await bank.openSolana(context.get("console").organizationId));
   });
 
+  // Integrator keys, from the console: the first key of an organization is made here, by an admin.
+  app.get("/v1/console/api-keys", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    if (!publicApiDependencies) throw new HTTPException(404, { message: "the public API is not configured" });
+    const keys = await publicApiDependencies.keys.list(context.get("console").organizationId);
+    return context.json({ data: keys.map(keyView) });
+  });
+  app.post("/v1/console/api-keys", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    if (!publicApiDependencies) throw new HTTPException(404, { message: "the public API is not configured" });
+    const identity = context.get("console");
+    const input = await parseJson(context, createKeySchema);
+    const { key, secret } = await publicApiDependencies.keys.create({
+      organizationId: identity.organizationId,
+      name: input.name,
+      rights: input.rights,
+      expiresInDays: input.expires_in_days,
+      createdByUserId: identity.userId,
+    });
+    return context.json({ ...keyView(key), secret }, 201);
+  });
+  app.delete("/v1/console/api-keys/:id", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    if (!publicApiDependencies) throw new HTTPException(404, { message: "the public API is not configured" });
+    const revoked = await publicApiDependencies.keys.revoke(context.get("console").organizationId, context.req.param("id") ?? "", new Date());
+    if (!revoked) throw new HTTPException(404, { message: "no such key" });
+    return context.body(null, 204);
+  });
+  if (publicApiDependencies) app.route("/v1", publicApi(publicApiDependencies));
+
   app.onError((error, context) => {
+    if (error instanceof ApiError) return errorResponse(context, error);
     if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof RecoveryError) {
       return context.json({ error: error.code, message: error.message }, error.status);

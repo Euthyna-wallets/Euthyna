@@ -204,6 +204,7 @@ function testApp(options?: {
   consoleRole?: "admin" | "member";
   treasuryStatus?: string;
   sponsorshipReservation?: import("./auth-gateway.js").NearSponsorshipReservation;
+  publicApi?: import("./public-api/router.js").PublicApiDependencies;
 }) {
   const auth = new FakeAuth();
   const pairings = new MemoryPairingStore();
@@ -302,6 +303,7 @@ function testApp(options?: {
     consoleOrigin,
     nearParentAccount: "mandateos.testnet",
     pairings,
+    publicApi: options?.publicApi,
   });
   return { app, auth, nearCalls, pairings };
 }
@@ -836,5 +838,47 @@ describe("agent pairing", () => {
       body: JSON.stringify({ name: "Mario", role: "yield manager", vaultAccountId: "vault-1.near" }),
     });
     expect(response.status).toBe(400);
+  });
+});
+
+describe("integrator keys from the console", () => {
+  it("lets an admin make the organization's first key, and only an admin", async () => {
+    const { hashSecret, newSecret } = await import("./public-api/keys.js");
+    const rows: { id: string; organizationId: string; secretHash: string; revokedAt: Date | null; [k: string]: unknown }[] = [];
+    const keys: import("./public-api/keys.js").IntegratorKeyStore = {
+      async create(input) {
+        const secret = newSecret();
+        const key = { id: `k${rows.length}`, organizationId: input.organizationId, name: input.name, prefix: secret.slice(0, 12), rights: input.rights, createdAt: new Date(), expiresAt: new Date(Date.now() + 86_400_000), lastUsedAt: null };
+        rows.push({ ...key, secretHash: hashSecret(secret), revokedAt: null });
+        return { key, secret };
+      },
+      async verify(secret) {
+        return (rows.find((row) => row.secretHash === hashSecret(secret) && !row.revokedAt) as never) ?? null;
+      },
+      async list(organizationId) {
+        return rows.filter((row) => row.organizationId === organizationId && !row.revokedAt) as never;
+      },
+      async revoke(organizationId, id, now) {
+        const row = rows.find((r) => r.id === id && r.organizationId === organizationId && !r.revokedAt);
+        if (row) row.revokedAt = now;
+        return !!row;
+      },
+    };
+    const publicApi = {
+      keys,
+      idempotency: { find: async () => null, keep: async () => true },
+      accounts: { list: async () => ({ data: [], next_cursor: null }), get: async () => null },
+      limiter: { allow: () => true },
+    };
+    const member = testApp({ consoleRole: "member", publicApi }).app;
+    const refused = await member.request("/v1/console/api-keys", { method: "POST", headers: consoleHeaders({ cookie: "session-member" }), body: JSON.stringify({ name: "ci", rights: ["read"] }) });
+    expect(refused.status).toBe(403);
+    const { app } = testApp({ publicApi });
+    const made = await app.request("/v1/console/api-keys", { method: "POST", headers: consoleHeaders({ cookie: "session-admin" }), body: JSON.stringify({ name: "ci", rights: ["admin", "read"] }) });
+    expect(made.status).toBe(201);
+    const { secret } = (await made.json()) as { secret: string };
+    // The key reaches the public API, and nothing of the console.
+    expect((await app.request("/v1/accounts", { headers: { authorization: `Bearer ${secret}` } })).status).toBe(200);
+    expect((await app.request("/v1/console/api-keys", { headers: { authorization: `Bearer ${secret}`, origin: consoleOrigin } })).status).toBe(401);
   });
 });

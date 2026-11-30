@@ -1,3 +1,7 @@
+import { PrismaAccounts } from "./public-api/accounts.js";
+import { PrismaIdempotency } from "./public-api/idempotency.js";
+import { PrismaIntegratorKeys } from "./public-api/keys.js";
+import { MemoryRateLimiter } from "./rate-limit.js";
 import { AgentRelay } from "./agent-relay.js";
 import { SolanaFuel, solanaTankSeed, solanaWalletOf } from "./solana-fuel.js";
 import { createHash } from "node:crypto";
@@ -201,7 +205,14 @@ const bank = noah
 // Invoices paid to that IBAN, matched by the partner's signed FiatDeposit webhook.
 const invoices = noah ? new InvoiceService({ prisma, noah }) : undefined;
 
+const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
 const app = createApp({
+  publicApi: {
+    keys: new PrismaIntegratorKeys(prisma),
+    idempotency: new PrismaIdempotency(prisma),
+    accounts: new PrismaAccounts(prisma, publicApiNetwork),
+    limiter: new MemoryRateLimiter(600, 60_000),
+  },
   near,
   auth,
   treasuries: omniroles,
