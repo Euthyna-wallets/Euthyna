@@ -21,7 +21,7 @@ import { AgentProvisioningError, type AgentProvisioningService } from "./agent-p
 import type { AgentIdentity, AuthGateway, ConsoleIdentity } from "./auth-gateway.js";
 import type { SolanaFuel } from "./solana-fuel.js";
 import { AgentRelayError, type AgentRelay } from "./agent-relay.js";
-import type { NearClient } from "./near.js";
+import { OperationNotFoundError, type NearClient } from "./near.js";
 import { MemoryRateLimiter, type RateLimiter } from "./rate-limit.js";
 import { RegistryError, type RegistryService } from "./registry-db.js";
 import { PaymentError, type PaymentService } from "./payments.js";
@@ -312,6 +312,7 @@ async function asApiError<T>(work: () => Promise<T>): Promise<T> {
     return await work();
   } catch (error) {
     if (error instanceof PaymentError) throw new ApiError(error.status as 422, error.code, error.message);
+    if (error instanceof OperationNotFoundError) throw new ApiError(404, "operation_not_found", "The vault holds no operation under this id");
     throw error;
   }
 }
@@ -503,6 +504,14 @@ export function createApp({
   };
   app.use("/v1/operations", toPublicApi);
   app.use("/v1/operations/*", toPublicApi);
+  // Keys and accounts are the public API's alone, whatever the credential.
+  const onlyPublicApi = async (context: AppContext, next: Next) => {
+    if (!integratorApp) return next();
+    const url = new URL(context.req.url);
+    url.pathname = url.pathname.replace(/^\/v1/, "");
+    return integratorApp.fetch(new Request(url, context.req.raw));
+  };
+  for (const path of ["/v1/keys", "/v1/keys/*", "/v1/accounts", "/v1/accounts/*"]) app.use(path, onlyPublicApi);
 
   // An agent that acts on its vault without this server (a payout, a call in an unguarded role)
   // says so: the jobs read that vault now instead of on their next round.
@@ -1355,7 +1364,6 @@ export function createApp({
     if (!revoked) throw new HTTPException(404, { message: "no such key" });
     return context.body(null, 204);
   });
-  if (integratorApp) app.route("/v1", integratorApp);
 
   app.onError((error, context) => {
     if (error instanceof ApiError) return errorResponse(context, error);
