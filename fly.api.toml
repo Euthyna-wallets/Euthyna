@@ -1,5 +1,5 @@
-# Euthyna API and background worker: no public service, reached from the console
-# over Fly's private network (euthyna-api.internal:3000).
+# Euthyna API and background worker. The API is public at https://api.euthyna.io
+# (Cloudflare, proxied, in front of this app); the worker serves nothing.
 app = "euthyna-api"
 primary_region = "cdg"
 
@@ -7,9 +7,28 @@ primary_region = "cdg"
   dockerfile = "Dockerfile"
   build-target = "runtime"
 
+[env]
+  # Nothing reaches the API around Cloudflare (euthyna-api.fly.dev): see src/cloudflare.ts.
+  ONLY_VIA_CLOUDFLARE = "true"
+
 [processes]
   api = "node apps/api/dist/server.js"
   worker = "node apps/api/dist/worker.js"
+
+[http_service]
+  processes = ["api"]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "20s"
 
 [[vm]]
   processes = ["api"]

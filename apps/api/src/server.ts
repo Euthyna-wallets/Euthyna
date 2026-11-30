@@ -209,6 +209,7 @@ const invoices = noah ? new InvoiceService({ prisma, noah }) : undefined;
 
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
 const app = createApp({
+  onlyViaCloudflare: env.ONLY_VIA_CLOUDFLARE === "true",
   publicApi: {
     keys: new PrismaIntegratorKeys(prisma),
     idempotency: new PrismaIdempotency(prisma),
