@@ -6,7 +6,8 @@ import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
 const treasury = { organizationId: "org-1", daoAccountId: "acme.dao.testnet", vaultAccountId: "acme-vault.testnet" };
 
-function service(input: { vault: { allowed: boolean; reason: string | null } }) {
+/** A vault where `allows` lists the roles whose rules allow the request, and the agent holds `held`. */
+function service(input: { vault: { allowed: boolean; reason: string | null }; allows?: string[]; held?: string[] }) {
   const audit: Array<Record<string, unknown>> = [];
   const prisma = {
     treasury: { findUnique: async () => treasury },
@@ -17,16 +18,24 @@ function service(input: { vault: { allowed: boolean; reason: string | null } }) 
       },
     },
   } as unknown as PrismaClient;
+  const held = input.held ?? ["suppliers"];
   const near = {
-    viewFunction: vi.fn(async (_account: string, method: string) => {
-      if (method === "check_operation") return { ...input.vault, requires_delay: false, requires_cosign: false };
+    viewFunction: vi.fn(async (account: string, method: string, args: { role?: string }) => {
+      expect(account).toBe("agent-vault.testnet");
+      if (method === "check_operation") {
+        const allowed = input.allows ? input.allows.includes(args.role!) : input.vault.allowed;
+        return { allowed, reason: allowed ? null : (input.vault.reason ?? "ERR_PERMISSION_DENIED"), requires_delay: false, requires_cosign: false };
+      }
+      if (method === "rule_sequence") return held.length;
+      if (method === "list_rule_changes") return held.map((role) => ({ state: "Executed", change: { GrantMembership: { role, member: "bot.testnet" } } })).reverse();
+      if (method === "get_membership") return { active: held.includes(args.role!) };
       throw new Error(`unexpected view ${method}`);
     }),
   } as unknown as NearClient;
-  return { omniroles: new OmniRolesService(prisma, near, {} as OmniRolesConfig), audit };
+  return { omniroles: new OmniRolesService(prisma, near, {} as OmniRolesConfig), audit, near };
 }
 
-const agent = { agentId: "agent-1", nearAccountId: "bot.testnet", role: "suppliers" };
+const agent = { agentId: "agent-1", nearAccountId: "bot.testnet", vaultAccountId: "agent-vault.testnet", role: "suppliers" };
 const request = { chain_id: 84532, target: Array(20).fill(1), calldata: [0xa9, 0x05, 0x9c, 0xbb], reference: "INV-1" };
 
 describe("agent dry run", () => {
@@ -55,5 +64,19 @@ describe("agent dry run", () => {
     expect(result).toMatchObject({ allowed: true, refusedBy: null, explanation: null });
     expect(audit[0]).toMatchObject({ action: "operation.allowed" });
   });
-});
 
+  it("acts under another role the agent holds when its first does not allow it, as Zodiac's roles", async () => {
+    const { omniroles, audit } = service({ vault: { allowed: false, reason: "ERR_PERMISSION_DENIED" }, allows: ["ops-base"], held: ["suppliers", "ops-base", "ops-solana"] });
+    const result = await omniroles.checkOperation("org-1", agent, request, async () => null);
+    expect(result).toMatchObject({ allowed: true, role: "ops-base" });
+    expect(audit[0]).toMatchObject({ action: "operation.allowed", metadata: { role: "ops-base" } });
+  });
+
+  it("asks only the role the agent names, and refuses as the first role when none allows it", async () => {
+    const named = service({ vault: { allowed: false, reason: "ERR_PERMISSION_DENIED" }, allows: ["ops-base"], held: ["suppliers", "ops-base"] });
+    expect(await named.omniroles.checkOperation("org-1", agent, request, async () => null, "ops-solana")).toMatchObject({ allowed: false, role: "ops-solana" });
+    expect(named.near.viewFunction).toHaveBeenCalledTimes(1);
+    const none = service({ vault: { allowed: false, reason: "ERR_PERMISSION_DENIED" }, allows: [], held: ["suppliers", "ops-base"] });
+    expect(await none.omniroles.checkOperation("org-1", agent, request, async () => null)).toMatchObject({ allowed: false, role: "suppliers", reason: "ERR_PERMISSION_DENIED" });
+  });
+});
