@@ -502,7 +502,11 @@ paths:
     put:
       tags: [Kits]
       operationId: applyKit
-      summary: Apply a kit with its parameters; it becomes the roles it lists
+      summary: Apply a kit as a profile; it becomes the several roles it lists, after the rule delay
+      description: |
+        One owner action creates every role of the kit, named
+        `<profile>-<kit role>`, in one rule change. A member is given the
+        profile (`memberships/{profile}`), which gives it each of its roles.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -512,9 +516,9 @@ paths:
           application/json:
             schema:
               type: object
-              required: [role, parameters]
+              required: [profile, parameters]
               properties:
-                role:
+                profile:
                   $ref: '#/components/schemas/RoleName'
                 parameters:
                   type: object
@@ -698,6 +702,9 @@ paths:
       operationId: createOperation
       summary: A transfer, a swap or a bridge, by the agent, within its role
       description: |
+        Open to every agent, with nia-edge or without: an agent behind
+        nia-edge has its call decided by Nia first, then comes here like any
+        other.
         Euthyna plans the operation (route, token, fees), the vault checks it
         against the agent's role and reserves its allowance, then NEAR MPC
         signs it and Euthyna sends it. The agent's key authorizes its own
@@ -1692,7 +1699,7 @@ components:
 
     Kit:
       type: object
-      required: [id, name, networks, parameters]
+      required: [id, name, networks, roles, parameters]
       properties:
         id:
           type: string
@@ -1704,6 +1711,17 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Network'
+        roles:
+          type: array
+          description: The roles the kit creates, under one profile.
+          items:
+            type: object
+            required: [name, summary]
+            properties:
+              name:
+                type: string
+              summary:
+                type: string
         parameters:
           type: object
           description: A JSON Schema of the kit's parameters.

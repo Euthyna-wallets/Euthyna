@@ -22,13 +22,14 @@ What it fixes, before any code:
 - **One error shape** with stable codes, and an `Idempotency-Key` on every
   `POST` that moves funds or changes a rule.
 
-Open questions for review:
+Decided:
 
-1. Agents with nia-edge prepare and authorize on chain with their own key; is
-   `POST /v1/operations` (Euthyna plans and relays) for agents without
-   nia-edge only, or for both?
-2. `OperationRequest` covers transfer, swap and bridge with Euthyna choosing
-   the route. Should a caller be able to pin a route (`via`), or never?
-3. `Network` names one list for testnet and mainnet (the server decides
-   which); or explicit chain ids?
-4. Are kits applied as one role (as drafted) or as several?
+1. `POST /v1/operations` is open to every agent, with nia-edge or without.
+2. A kit is applied as a profile that creates several roles at once.
+
+Still open:
+
+3. Can the caller choose a swap's or a bridge's route (`via`), or does
+   Euthyna always choose?
+4. Networks named (`base`, the server deciding mainnet or testnet), or by
+   CAIP-2 id (`eip155:8453`, `eip155:84532`)?
