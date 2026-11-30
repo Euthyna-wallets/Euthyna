@@ -232,6 +232,7 @@ function testApp(options?: {
     proxyRpc: async (method: string) => ({ proxiedMethod: method }),
   } as unknown as NearClient;
   const registry = {} as unknown as RegistryService;
+  let vaultState = "Prepared";
   const payments = {
     gasQuote: async () => ({
       gas: {
@@ -246,14 +247,15 @@ function testApp(options?: {
       },
       warnings: [],
     }),
-    pay: async () => ({ status: 200, body: {} }),
-    getOperation: async () => ({}),
+    pay: async (_organizationId: string, _agent: AgentIdentity, opId: number[]) =>
+      opId[0] === 9 ? { status: 422, body: { error: "recipient_refused", message: "not a supplier", reasons: ["not a supplier"] } } : { status: 200, body: { ok: true } },
+    getOperation: async () => ({ vaultState }),
     recordAuthorization: async (
       organizationId: string,
       agent: AgentIdentity,
       opId: number[],
       nearTransactionHash: string,
-    ) => ({
+    ) => (vaultState = "PossiblySigned", {
       organizationId,
       agentId: agent.agentId,
       opId,
@@ -265,7 +267,7 @@ function testApp(options?: {
       agent: AgentIdentity,
       opId: number[],
       nearTransactionHash: string,
-    ) => ({
+    ) => (vaultState = "CancellationRequested", {
       organizationId,
       agentId: agent.agentId,
       opId,
@@ -313,22 +315,22 @@ const consoleHeaders = (extra: Record<string, string> = {}) =>
   headers({ origin: consoleOrigin, ...extra });
 
 describe("agent and console boundaries", () => {
-  it("rejects an unauthenticated pay request", async () => {
+  it("rejects an unauthenticated operation", async () => {
     const { app } = testApp();
-    const response = await app.request("/v1/operations/pay", {
+    const response = await app.request("/v1/operations", {
       method: "POST",
       headers: headers({}),
-      body: JSON.stringify({ opId: Array(32).fill(1) }),
+      body: JSON.stringify({ operation_id: "01".repeat(32) }),
     });
     expect(response.status).toBe(401);
   });
 
   it("rejects a console session on an agent route", async () => {
     const { app } = testApp();
-    const response = await app.request("/v1/operations/pay", {
+    const response = await app.request("/v1/operations", {
       method: "POST",
       headers: consoleHeaders({ cookie: "session-admin" }),
-      body: JSON.stringify({ opId: Array(32).fill(1) }),
+      body: JSON.stringify({ operation_id: "01".repeat(32) }),
     });
     expect(response.status).toBe(401);
   });
@@ -347,56 +349,74 @@ describe("agent and console boundaries", () => {
     expect(list.status).toBe(401);
   });
 
-  it("accepts a pay request from a valid agent credential", async () => {
+  it("takes an operation the agent prepared, in the contract's shape, and answers its status", async () => {
     const { app } = testApp();
-    const response = await app.request("/v1/operations/pay", {
+    const response = await app.request("/v1/operations", {
       method: "POST",
       headers: headers({ "x-api-key": "key-a" }),
-      body: JSON.stringify({ opId: Array(32).fill(1) }),
+      body: JSON.stringify({ operation_id: "01".repeat(32) }),
     });
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toMatchObject({ id: "01".repeat(32), agent_id: "agent-a", status: "prepared" });
   });
 
-  it("records the finalized NEAR authorization transaction for worker recovery", async () => {
+  it("answers a refused operation in the contract's error shape, with the reasons", async () => {
     const { app } = testApp();
-    const nearTransactionHash = "1".repeat(43);
-    const response = await app.request(`/v1/operations/0x${"01".repeat(32)}/authorization`, {
+    const response = await app.request("/v1/operations", {
       method: "POST",
       headers: headers({ "x-api-key": "key-a" }),
-      body: JSON.stringify({ nearTransactionHash }),
+      body: JSON.stringify({ operation_id: "09".repeat(32) }),
     });
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      organizationId: "org-1",
-      agentId: "agent-a",
-      nearTransactionHash,
-      state: "PossiblySigned",
-    });
+    expect(response.status).toBe(422);
+    await expect(response.json()).resolves.toEqual({ error: { code: "recipient_refused", message: "not a supplier", details: { reasons: ["not a supplier"] } } });
   });
 
-  it("records an agent-signed cancellation transaction for worker recovery", async () => {
+  it("refuses a body or an id the contract does not describe", async () => {
     const { app } = testApp();
-    const nearTransactionHash = "2".repeat(43);
-    const response = await app.request(`/v1/operations/0x${"01".repeat(32)}/cancellation`, {
-      method: "POST",
+    for (const body of [{ opId: Array(32).fill(1) }, { operation_id: `0x${"01".repeat(32)}` }, { operation_id: "01".repeat(32), extra: 1 }]) {
+      const response = await app.request("/v1/operations", { method: "POST", headers: headers({ "x-api-key": "key-a" }), body: JSON.stringify(body) });
+      expect(response.status).toBe(400);
+      expect(((await response.json()) as { error: { code: string } }).error.code).toBe("invalid_request");
+    }
+    expect((await app.request(`/v1/operations/0x${"01".repeat(32)}`, { headers: { "x-api-key": "key-a" } })).status).toBe(400);
+  });
+
+  it("records the agent's NEAR authorization, then shows the operation signed", async () => {
+    const { app } = testApp();
+    const response = await app.request(`/v1/operations/${"01".repeat(32)}/authorization`, {
+      method: "PUT",
       headers: headers({ "x-api-key": "key-a" }),
-      body: JSON.stringify({ nearTransactionHash }),
+      body: JSON.stringify({ near_transaction: "1".repeat(43) }),
     });
     expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      organizationId: "org-1",
-      agentId: "agent-a",
-      nearTransactionHash,
-      state: "CancellationRequested",
+    await expect(response.json()).resolves.toMatchObject({ id: "01".repeat(32), status: "signed" });
+  });
+
+  it("records the agent's NEAR cancellation, then shows the operation cancelling", async () => {
+    const { app } = testApp();
+    const response = await app.request(`/v1/operations/${"01".repeat(32)}/cancellation`, {
+      method: "PUT",
+      headers: headers({ "x-api-key": "key-a" }),
+      body: JSON.stringify({ near_transaction: "2".repeat(43) }),
     });
+    expect(response.status).toBe(202);
+    await expect(response.json()).resolves.toMatchObject({ status: "cancelling" });
+  });
+
+  it("no longer serves the routes the contract replaced", async () => {
+    const { app } = testApp();
+    for (const [method, path] of [["POST", "/v1/operations/pay"], ["POST", `/v1/operations/0x${"01".repeat(32)}/authorization`], ["POST", `/v1/operations/0x${"01".repeat(32)}/cancellation`]] as const) {
+      const response = await app.request(path, { method, headers: headers({ "x-api-key": "key-a" }), body: "{}" });
+      expect(response.status).toBe(404);
+    }
   });
 
   it("refuses a revoked agent because no API key resolves", async () => {
     const { app } = testApp();
-    const response = await app.request("/v1/operations/pay", {
+    const response = await app.request("/v1/operations", {
       method: "POST",
       headers: headers({ "x-api-key": "revoked-key" }),
-      body: JSON.stringify({ opId: Array(32).fill(1) }),
+      body: JSON.stringify({ operation_id: "01".repeat(32) }),
     });
     expect(response.status).toBe(401);
   });

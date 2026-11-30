@@ -125,10 +125,10 @@ describe("MandateAgentClient", () => {
     expect(calls).toEqual(["cancel_nonce", "record_cancellation:near-cancel-hash"]);
   });
 
-  it("posts authorization and cancellation hashes to their operation endpoints", async () => {
-    const requests: Array<{ url: string; body: unknown }> = [];
+  it("puts authorization and cancellation transactions on their operation, as the contract writes them", async () => {
+    const requests: Array<{ url: string; method: string | undefined; body: unknown }> = [];
     const fetcher = async (input: string | URL | Request, init?: RequestInit) => {
-      requests.push({ url: String(input), body: JSON.parse(String(init?.body)) as unknown });
+      requests.push({ url: String(input), method: init?.method, body: JSON.parse(String(init?.body)) as unknown });
       return new Response(JSON.stringify({ state: "PossiblySigned" }), {
         status: 200,
         headers: { "content-type": "application/json" },
@@ -139,12 +139,14 @@ describe("MandateAgentClient", () => {
     await api.recordCancellation(opId, "near-cancel");
     expect(requests).toEqual([
       {
-        url: `http://localhost:3000/v1/operations/0x${"01".repeat(32)}/authorization`,
-        body: { nearTransactionHash: "near-authorize" },
+        url: `http://localhost:3000/v1/operations/${"01".repeat(32)}/authorization`,
+        method: "PUT",
+        body: { near_transaction: "near-authorize" },
       },
       {
-        url: `http://localhost:3000/v1/operations/0x${"01".repeat(32)}/cancellation`,
-        body: { nearTransactionHash: "near-cancel" },
+        url: `http://localhost:3000/v1/operations/${"01".repeat(32)}/cancellation`,
+        method: "PUT",
+        body: { near_transaction: "near-cancel" },
       },
     ]);
   });
@@ -246,3 +248,26 @@ describe("revenue sharing by an agent", () => {
   });
 });
 
+
+describe("HttpAgentApi and the public API", () => {
+  const opId = Array(32).fill(1);
+  const reply = (status: number, body: unknown) => async () => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  it("submits a prepared operation and reads a refusal in the contract's error shape", async () => {
+    const accepted = new HttpAgentApi("http://api", "k", reply(202, { id: "01".repeat(32), status: "prepared" }) as typeof fetch);
+    expect((await accepted.checkPayment(opId)).status).toBe(200);
+    const refused = new HttpAgentApi("http://api", "k", reply(422, { error: { code: "recipient_refused", message: "not a supplier", details: { reasons: ["not a supplier"] } } }) as typeof fetch);
+    expect(await refused.checkPayment(opId)).toEqual({ status: 422, body: { error: "recipient_refused", message: "not a supplier", reasons: ["not a supplier"] } });
+  });
+
+  it("checks a call as the contract's OperationRequest", async () => {
+    let sent: unknown;
+    const api = new HttpAgentApi("http://api", "k", (async (_url: string, init?: RequestInit) => {
+      sent = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ allowed: false, reason: "ERR_TARGET", refused_by: "vault", requires_delay: false, requires_cosign: false, wallet_busy: false }), { status: 200 });
+    }) as typeof fetch);
+    const verdict = await api.check({ chain_id: 84532, target: Array(20).fill(17), value: "0", calldata: [0xa9, 0x05], allowance_amount: "5", reference: "r1", gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" });
+    expect(sent).toEqual({ kind: "call", network: "eip155:84532", to: `0x${"11".repeat(20)}`, data: "0xa905", value: "0", allowance_amount: "5", reference: "r1", gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" });
+    expect(verdict).toMatchObject({ allowed: false, refusedBy: "vault", reason: "ERR_TARGET" });
+  });
+});

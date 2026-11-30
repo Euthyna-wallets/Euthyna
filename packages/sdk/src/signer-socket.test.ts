@@ -75,10 +75,10 @@ describe("euthyna-signer client", () => {
     });
     const api = new SignerAgentApi(new SignerSocket(path), AGENT);
     expect(await api.mandate()).toEqual({ mandate: "payments" });
-    await api.checkPayment([1, 2]);
+    await api.checkPayment(Array(32).fill(1));
     expect(seen).toEqual([
       { op: "api", agent: AGENT, method: "GET", path: "/v1/agent/mandate" },
-      { op: "api", agent: AGENT, method: "POST", path: "/v1/operations/pay", body: { opId: [1, 2] } },
+      { op: "api", agent: AGENT, method: "POST", path: "/v1/operations", body: { operation_id: "01".repeat(32) } },
     ]);
   });
 

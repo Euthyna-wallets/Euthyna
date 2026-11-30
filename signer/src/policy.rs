@@ -128,8 +128,12 @@ pub fn api_path_allowed(method: &str, path: &str) -> bool {
     };
     let segments: Vec<&str> = path.split('/').collect();
     match (method, segments.as_slice()) {
-        ("POST", ["", "v1", "operations", "pay" | "gas-quote" | "check"]) => query.is_empty(),
-        ("POST", ["", "v1", "operations", id, "authorization" | "cancellation" | "announce"]) => {
+        // The public API's agent operations (api/openapi.yaml): submit what the agent prepared,
+        // then record its NEAR authorization or cancellation.
+        ("POST", ["", "v1", "operations"]) => query.is_empty(),
+        ("POST", ["", "v1", "operations", "gas-quote" | "check"]) => query.is_empty(),
+        ("POST", ["", "v1", "operations", id, "announce"]) => hex(id) && query.is_empty(),
+        ("PUT", ["", "v1", "operations", id, "authorization" | "cancellation"]) => {
             hex(id) && query.is_empty()
         }
         // "This agent just acted on its vault": no argument, the API reads the vault now.
