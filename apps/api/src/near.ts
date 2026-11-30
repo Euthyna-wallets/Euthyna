@@ -73,6 +73,13 @@ export function extractMpcSignatures(status: NearTransactionStatus): MpcSignatur
   return signatures;
 }
 
+/** The vault holds no operation under this id (after waiting for final blocks). */
+export class OperationNotFoundError extends Error {
+  constructor() {
+    super("operation not found");
+  }
+}
+
 export class NearClient {
   private readonly accountPromise: Promise<Account>;
   private readonly limiter: RpcLimiter;
@@ -179,7 +186,7 @@ export class NearClient {
       if (operation) return operation;
       await new Promise((resolve) => setTimeout(resolve, 1_500));
     }
-    throw new Error("operation not found");
+    throw new OperationNotFoundError();
   }
 
   async executeActions(

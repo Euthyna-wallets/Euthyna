@@ -913,5 +913,9 @@ describe("integrator keys from the console", () => {
     const agent = await app.request(`/v1/operations/0x${"ab".repeat(32)}`, { headers: { "x-api-key": "key-a" } });
     expect(agent.status).not.toBe(401);
     expect((await app.request(`/v1/operations/0x${"ab".repeat(32)}`)).status).toBe(401);
+    // An agent's request to a route that does not exist is a 404, not the public API's 401.
+    expect((await app.request("/v1/operations/pay", { method: "POST", headers: headers({ "x-api-key": "key-a" }), body: "{}" })).status).toBe(404);
+    // Keys and accounts answer 401 without an integrator key, whatever else is sent.
+    expect((await app.request("/v1/accounts", { headers: { "x-api-key": "key-a" } })).status).toBe(401);
   });
 });
