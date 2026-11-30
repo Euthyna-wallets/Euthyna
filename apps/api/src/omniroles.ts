@@ -2160,7 +2160,8 @@ export class OmniRolesService {
     this.activationRunning = true;
     try {
       return await inBackground(async () => {
-        const treasuries = await this.prisma.treasury.findMany({ select: { organizationId: true, vaultAccountId: true, daoAccountId: true } });
+        // An account still being created through the API, or that failed, has nothing on chain to follow yet.
+        const treasuries = await this.prisma.treasury.findMany({ where: { status: { notIn: ["creating", "failed"] } }, select: { organizationId: true, vaultAccountId: true, daoAccountId: true } });
         for (const treasury of treasuries) {
           this.vaultOfOrganization.set(treasury.organizationId, treasury.vaultAccountId);
           // A company seen for the first time (just created, or this server just started) counts as active.
