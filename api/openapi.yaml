@@ -9,7 +9,7 @@ info:
 
     **Keys.** An integrator calls with its API key (`eut_…`), scoped to one
     tenant and given rights (`read`, `operations`, `admin`). An agent calls with
-    its agent key (`eua_…`) and reaches only the agent endpoints. Keys are
+    its agent key (`x-api-key`) and reaches only the agent endpoints. Keys are
     stored hashed. No endpoint takes a private key, a seed or a mnemonic.
 
     **Owner actions.** What only the owners of an account may decide (its
@@ -1181,10 +1181,10 @@ components:
       bearerFormat: eut_…
       description: An integrator's API key, scoped to one tenant; its rights are listed per operation (`x-rights`).
     agentKey:
-      type: http
-      scheme: bearer
-      bearerFormat: eua_…
-      description: An agent's key. It reaches only the operations that name it.
+      type: apiKey
+      in: header
+      name: x-api-key
+      description: An agent's key, as Euthyna gives it when the agent is paired. It reaches only the operations that name it.
 
   parameters:
     AccountId:

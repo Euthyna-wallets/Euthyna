@@ -1,0 +1,186 @@
+import { describe, expect, it } from "vitest";
+
+import { MemoryRateLimiter } from "../rate-limit.js";
+import { accountView, nearCodeHash, type AccountDirectory, type AccountView } from "./accounts.js";
+import { ApiError } from "./errors.js";
+import { once, requestHash, type IdempotencyStore, type StoredAnswer } from "./idempotency.js";
+import { hashSecret, newSecret, type IntegratorKeyStore, type IntegratorKeyView, type NewKey } from "./keys.js";
+import { resolveNetwork } from "./networks.js";
+import { publicApi } from "./router.js";
+
+class MemoryKeys implements IntegratorKeyStore {
+  rows: (IntegratorKeyView & { secretHash: string; revokedAt: Date | null })[] = [];
+  async create(input: NewKey) {
+    const secret = newSecret();
+    const key: IntegratorKeyView = {
+      id: `key-${this.rows.length + 1}`,
+      organizationId: input.organizationId,
+      name: input.name,
+      prefix: secret.slice(0, 12),
+      rights: input.rights,
+      createdAt: new Date("2026-11-30T00:00:00Z"),
+      expiresAt: new Date(Date.now() + input.expiresInDays * 86_400_000),
+      lastUsedAt: null,
+    };
+    this.rows.push({ ...key, secretHash: hashSecret(secret), revokedAt: null });
+    return { key, secret };
+  }
+  async verify(secret: string, now: Date) {
+    const row = this.rows.find((r) => r.secretHash === hashSecret(secret));
+    return row && !row.revokedAt && row.expiresAt > now ? row : null;
+  }
+  async list(organizationId: string) {
+    return this.rows.filter((r) => r.organizationId === organizationId && !r.revokedAt);
+  }
+  async revoke(organizationId: string, id: string, now: Date) {
+    const row = this.rows.find((r) => r.id === id && r.organizationId === organizationId && !r.revokedAt);
+    if (row) row.revokedAt = now;
+    return !!row;
+  }
+}
+
+class MemoryIdempotency implements IdempotencyStore {
+  kept = new Map<string, StoredAnswer>();
+  async find(organizationId: string, key: string) {
+    return this.kept.get(`${organizationId}/${key}`) ?? null;
+  }
+  async keep(organizationId: string, key: string, answer: StoredAnswer) {
+    if (this.kept.has(`${organizationId}/${key}`)) return false;
+    this.kept.set(`${organizationId}/${key}`, answer);
+    return true;
+  }
+}
+
+const account = (id: string): AccountView =>
+  accountView(
+    {
+      id,
+      status: "active",
+      baseChainId: 84532,
+      daoAccountId: `${id}-dao.testnet`,
+      vaultAccountId: `${id}-vault.testnet`,
+      vaultWasmSha256: "1".repeat(64),
+      createdAt: new Date("2026-11-01T00:00:00Z"),
+      organization: { name: "Acme" },
+    },
+    "testnet",
+  );
+
+class MemoryAccounts implements AccountDirectory {
+  constructor(private readonly byOrg: Record<string, AccountView[]>) {}
+  async list(organizationId: string, cursor: string | undefined, limit: number) {
+    const all = this.byOrg[organizationId] ?? [];
+    const start = cursor ? all.findIndex((a) => a.id === cursor) + 1 : 0;
+    const page = all.slice(start, start + limit);
+    return { data: page, next_cursor: start + limit < all.length ? (page.at(-1)?.id ?? null) : null };
+  }
+  async get(organizationId: string, id: string) {
+    return (this.byOrg[organizationId] ?? []).find((a) => a.id === id) ?? null;
+  }
+}
+
+async function setup() {
+  const keys = new MemoryKeys();
+  const app = publicApi({
+    keys,
+    idempotency: new MemoryIdempotency(),
+    accounts: new MemoryAccounts({ acme: [account("a1"), account("a2"), account("a3")], other: [account("o1")] }),
+    limiter: new MemoryRateLimiter(1000, 60_000),
+  });
+  const admin = (await keys.create({ organizationId: "acme", name: "ci", rights: ["admin", "read"], expiresInDays: 30 })).secret;
+  const reader = (await keys.create({ organizationId: "acme", name: "dash", rights: ["read"], expiresInDays: 30 })).secret;
+  const call = (path: string, init: RequestInit & { key?: string } = {}) =>
+    app.request(path, { ...init, headers: { ...(init.key ? { authorization: `Bearer ${init.key}` } : {}), ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
+  return { keys, call, admin, reader };
+}
+
+describe("public API v1", () => {
+  it("answers every refusal in the contract's one error shape", async () => {
+    const { call, reader } = await setup();
+    for (const [response, status, code] of [
+      [await call("/accounts"), 401, "unauthorized"],
+      [await call("/accounts", { key: "eut_not-a-key" }), 401, "unauthorized"],
+      [await call("/keys", { key: reader }), 403, "forbidden"],
+      [await call("/accounts/o1", { key: reader }), 404, "not_found"],
+      [await call("/accounts?limit=500", { key: reader }), 400, "invalid_request"],
+    ] as const) {
+      expect(response.status).toBe(status);
+      const body = (await response.json()) as { error: { code: string; message: string } };
+      expect(body.error.code).toBe(code);
+      expect(typeof body.error.message).toBe("string");
+    }
+  });
+
+  it("shows a key's secret once, keeps only its hash, and stops a revoked key at once", async () => {
+    const { call, admin, keys } = await setup();
+    const made = await call("/keys", { key: admin, method: "POST", body: JSON.stringify({ name: "worker", rights: ["read"] }) });
+    expect(made.status).toBe(201);
+    const created = (await made.json()) as { id: string; secret: string; prefix: string };
+    expect(created.secret).toMatch(/^eut_[A-Za-z0-9_-]{43}$/);
+    expect(created.secret.startsWith(created.prefix)).toBe(true);
+    expect(JSON.stringify(keys.rows)).not.toContain(created.secret);
+    const listed = (await (await call("/keys", { key: admin })).json()) as { data: Record<string, unknown>[] };
+    expect(listed.data.map((k) => k.name)).toContain("worker");
+    expect(JSON.stringify(listed)).not.toContain(created.secret);
+    expect((await call("/accounts", { key: created.secret })).status).toBe(200);
+    expect((await call(`/keys/${created.id}`, { key: admin, method: "DELETE" })).status).toBe(204);
+    expect((await call("/accounts", { key: created.secret })).status).toBe(401);
+    expect((await call(`/keys/${created.id}`, { key: admin, method: "DELETE" })).status).toBe(404);
+  });
+
+  it("refuses a body the contract does not describe", async () => {
+    const { call, admin } = await setup();
+    const extra = await call("/keys", { key: admin, method: "POST", body: JSON.stringify({ name: "x", rights: ["read"], owner: "someone-else" }) });
+    expect(extra.status).toBe(400);
+    const right = await call("/keys", { key: admin, method: "POST", body: JSON.stringify({ name: "x", rights: ["root"] }) });
+    expect(right.status).toBe(400);
+  });
+
+  it("lists only the caller's accounts, page by page, networks as CAIP-2 ids", async () => {
+    const { call, reader } = await setup();
+    const first = (await (await call("/accounts?limit=2", { key: reader })).json()) as { data: AccountView[]; next_cursor: string };
+    expect(first.data.map((a) => a.id)).toEqual(["a1", "a2"]);
+    const second = (await (await call(`/accounts?limit=2&cursor=${first.next_cursor}`, { key: reader })).json()) as { data: AccountView[]; next_cursor: null };
+    expect(second.data.map((a) => a.id)).toEqual(["a3"]);
+    expect(second.next_cursor).toBeNull();
+    expect(first.data[0]!.wallets.map((w) => w.network)).toEqual(["near:testnet", "eip155:84532"]);
+  });
+});
+
+describe("networks", () => {
+  it("reads a name as this server's chain, and refuses what it does not serve", () => {
+    expect(resolveNetwork("base", "testnet")).toBe("eip155:84532");
+    expect(resolveNetwork("base", "mainnet")).toBe("eip155:8453");
+    expect(resolveNetwork("eip155:84532", "testnet")).toBe("eip155:84532");
+    for (const input of ["eip155:8453", "eip155:999999", "dogecoin", "", "x".repeat(200)]) {
+      expect(() => resolveNetwork(input, "testnet")).toThrow(ApiError);
+    }
+  });
+});
+
+describe("idempotency", () => {
+  it("runs once per key, gives the first answer again, and refuses another request on the same key", async () => {
+    const store = new MemoryIdempotency();
+    let runs = 0;
+    const work = async () => ({ status: 202, body: { run: ++runs } });
+    const now = new Date();
+    const hash = requestHash("POST", "/v1/accounts", "{}");
+    expect(await once(store, "acme", "k-12345678", hash, now, work)).toEqual({ status: 202, body: { run: 1 }, replayed: false });
+    expect(await once(store, "acme", "k-12345678", hash, now, work)).toEqual({ status: 202, body: { run: 1 }, replayed: true });
+    await expect(once(store, "acme", "k-12345678", requestHash("POST", "/v1/accounts", '{"a":1}'), now, work)).rejects.toMatchObject({ code: "idempotency_conflict" });
+    // Another organization's key is its own.
+    expect((await once(store, "other", "k-12345678", hash, now, work)).body).toEqual({ run: 2 });
+    // A server error is not kept: the caller may try again.
+    const failing = async () => ({ status: 503, body: { error: "x" } });
+    await once(store, "acme", "k-retry-1234", hash, now, failing);
+    expect(await store.find("acme", "k-retry-1234")).toBeNull();
+  });
+});
+
+describe("code hash", () => {
+  it("is shown as NEAR shows it", () => {
+    // Euthyna 72939fa's vault.wasm, as NEAR's RPC shows the testnet vault Nia made from it.
+    expect(nearCodeHash("0fd30fdd3f00c02d3538956522e349682491ca93485a996a85b0536ccb569449")).toBe("24mnE46Sa56SE6kofktJzpfhigxGHguDP7xjcJoLEYvt");
+    expect(nearCodeHash("not hex")).toBeNull();
+  });
+});

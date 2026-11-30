@@ -1,0 +1,151 @@
+import { Hono, type Context, type Next } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { z } from "zod";
+
+import type { RateLimiter } from "../rate-limit.js";
+import type { AccountDirectory } from "./accounts.js";
+import { ApiError, errorResponse } from "./errors.js";
+import { idempotencyKey, once, requestHash, type IdempotencyStore } from "./idempotency.js";
+import { RIGHTS, type IntegratorKeyStore, type IntegratorKeyView, type Right } from "./keys.js";
+
+export interface PublicApiDependencies {
+  keys: IntegratorKeyStore;
+  idempotency: IdempotencyStore;
+  accounts: AccountDirectory;
+  limiter: RateLimiter;
+  now?: () => Date;
+}
+
+type Variables = { integrator: IntegratorKeyView };
+type PublicContext = Context<{ Variables: Variables }>;
+
+export function keyView(key: IntegratorKeyView) {
+  return {
+    id: key.id,
+    name: key.name,
+    prefix: key.prefix,
+    rights: key.rights,
+    created_at: key.createdAt.toISOString(),
+    expires_at: key.expiresAt.toISOString(),
+    last_used_at: key.lastUsedAt?.toISOString() ?? null,
+  };
+}
+
+export const createKeySchema = z.strictObject({
+  name: z.string().min(1).max(64),
+  rights: z.array(z.enum(RIGHTS)).min(1),
+  expires_in_days: z.number().int().min(1).max(365).default(90),
+});
+
+async function body<T>(context: Context, schema: z.ZodType<T>): Promise<T> {
+  const contentType = (context.req.header("content-type") ?? "").toLowerCase();
+  if (!contentType.startsWith("application/json")) throw new ApiError(415, "invalid_request", "Content-Type: application/json");
+  let raw: unknown;
+  try {
+    raw = await context.req.json();
+  } catch {
+    throw new ApiError(400, "invalid_request", "The body is not JSON");
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError(400, "invalid_request", "The body does not match the contract", {
+      issues: parsed.error.issues.slice(0, 20).map((issue) => ({ path: issue.path.join("."), message: issue.message })),
+    });
+  }
+  return parsed.data;
+}
+
+const limit = (value: string | undefined) => {
+  if (value === undefined) return 30;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > 100) throw new ApiError(400, "invalid_request", "limit: 1 to 100");
+  return n;
+};
+
+/**
+ * The public API (api/openapi.yaml), mounted at `/v1`. Every route here
+ * needs an integrator key (`Authorization: Bearer eut_…`) with the right its
+ * operation names; errors have the contract's one shape.
+ */
+export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variables }> {
+  const now = deps.now ?? (() => new Date());
+  const app = new Hono<{ Variables: Variables }>();
+
+  const authenticate = async (context: PublicContext, next: Next) => {
+    const header = context.req.header("authorization") ?? "";
+    const match = /^Bearer (\S+)$/.exec(header);
+    const key = match ? await deps.keys.verify(match[1]!, now()) : null;
+    if (!key) throw new ApiError(401, "unauthorized", "A valid integrator key is required (Authorization: Bearer eut_…)");
+    if (!deps.limiter.allow(`integrator:${key.id}`)) throw new ApiError(429, "rate_limited", "Too many requests for this key");
+    context.set("integrator", key);
+    await next();
+  };
+  const right = (needed: Right) => async (context: PublicContext, next: Next) => {
+    if (!context.get("integrator").rights.includes(needed)) {
+      throw new ApiError(403, "forbidden", `This key does not have the ${needed} right`);
+    }
+    await next();
+  };
+
+  app.use("/keys", authenticate);
+  app.use("/keys/*", authenticate);
+  app.use("/accounts", authenticate);
+  app.use("/accounts/*", authenticate);
+
+  app.get("/keys", right("admin"), async (context) => {
+    const keys = await deps.keys.list(context.get("integrator").organizationId);
+    return context.json({ data: keys.map(keyView) });
+  });
+  app.post("/keys", right("admin"), async (context) => {
+    const caller = context.get("integrator");
+    const input = await body(context, createKeySchema);
+    const { key, secret } = await deps.keys.create({
+      organizationId: caller.organizationId,
+      name: input.name,
+      rights: input.rights,
+      expiresInDays: input.expires_in_days,
+      createdByKeyId: caller.id,
+    });
+    return context.json({ ...keyView(key), secret }, 201);
+  });
+  app.delete("/keys/:key_id", right("admin"), async (context) => {
+    const revoked = await deps.keys.revoke(context.get("integrator").organizationId, context.req.param("key_id") ?? "", now());
+    if (!revoked) throw new ApiError(404, "not_found", "No such key");
+    return context.body(null, 204);
+  });
+
+  app.get("/accounts", right("read"), async (context) => {
+    const page = await deps.accounts.list(context.get("integrator").organizationId, context.req.query("cursor"), limit(context.req.query("limit")));
+    return context.json(page);
+  });
+  app.get("/accounts/:account_id", right("read"), async (context) => {
+    const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such account");
+    return context.json(account);
+  });
+
+  app.onError((error, context) => {
+    if (error instanceof ApiError) return errorResponse(context, error);
+    if (error instanceof HTTPException) {
+      return errorResponse(context, new ApiError(error.status as 400, error.status === 401 ? "unauthorized" : "invalid_request", error.message));
+    }
+    // Nothing internal leaves: the message stays in the logs.
+    console.error(error);
+    return errorResponse(context, new ApiError(500, "internal", "The request failed; it may be retried"));
+  });
+  return app;
+}
+
+/** Runs a POST once per Idempotency-Key (contract: `IdempotencyKey`). */
+export async function idempotent(
+  context: PublicContext,
+  store: IdempotencyStore,
+  now: Date,
+  work: (raw: string) => Promise<{ status: number; body: unknown }>,
+) {
+  const key = idempotencyKey(context.req.header("idempotency-key"));
+  const raw = await context.req.text();
+  const answer = await once(store, context.get("integrator").organizationId, key, requestHash(context.req.method, context.req.path, raw), now, () => work(raw));
+  if (answer.replayed) context.header("idempotent-replayed", "true");
+  return context.json(answer.body as object, answer.status as 200);
+}

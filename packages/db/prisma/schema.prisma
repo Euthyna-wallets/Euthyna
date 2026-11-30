@@ -817,3 +817,46 @@ model VaultTxRead {
 
   @@id([vaultAccountId, txHash])
 }
+
+// ---------------------------------------------------------------------------
+// Public API v1 (api/openapi.yaml)
+// ---------------------------------------------------------------------------
+
+/// An integrator's API key (`eut_…`), scoped to one organization. Only the
+/// SHA-256 of its secret is kept; the secret is shown once.
+model IntegratorKey {
+  id              String    @id @default(uuid())
+  organizationId  String
+  name            String
+  /// The secret's first characters, to recognise it in a list.
+  prefix          String
+  secretHash      String    @unique
+  /// `read`, `operations`, `admin`.
+  rights          String[]
+  createdByUserId String?
+  createdByKeyId  String?
+  createdAt       DateTime  @default(now())
+  expiresAt       DateTime
+  revokedAt       DateTime?
+  lastUsedAt      DateTime?
+
+  @@index([organizationId])
+  @@map("integrator_key")
+}
+
+/// What a POST answered for an Idempotency-Key, kept 24 hours: the same key
+/// and body get the same answer, another body is refused.
+model IdempotencyRecord {
+  id             String   @id @default(uuid())
+  organizationId String
+  key            String
+  /// sha256 of the method, the path and the body.
+  requestHash    String
+  status         Int
+  body           String
+  createdAt      DateTime @default(now())
+
+  @@unique([organizationId, key])
+  @@index([createdAt])
+  @@map("idempotency_record")
+}
