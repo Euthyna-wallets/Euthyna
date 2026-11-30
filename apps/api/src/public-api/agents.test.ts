@@ -55,7 +55,7 @@ function fixture(options: { provisionFails?: number } = {}) {
       agents.find((row) => row.id === id)!.active = false;
     },
   };
-  return { service: new PublicAgents(db, view, maker, "agents.testnet"), made, revoked };
+  return { service: new PublicAgents(db, view, maker, "agents.testnet", true), made, revoked, agents };
 }
 
 describe("an account's agents", () => {
@@ -78,10 +78,17 @@ describe("an account's agents", () => {
     expect(await service.create("other", "acc-1", { name: "X", public_key: KEY, role: "payments" })).toBeNull();
   });
 
-  it("keeps nothing when the agent's account cannot be made", async () => {
+  it("keeps nothing when the agent's account cannot be made: it is revoked", async () => {
     const { service, revoked } = fixture({ provisionFails: 1 });
-    await expect(service.create("acme", "acc-1", { name: "Unlucky", public_key: KEY, role: "payments" })).rejects.toMatchObject({ status: 502, code: "agent_account_failed" });
+    const created = await service.create("acme", "acc-1", { name: "Unlucky", public_key: KEY, role: "payments" });
+    expect(created).toMatchObject({ status: "revoked" });
     expect(revoked).toEqual(["ag-new-0"]);
+  });
+
+  it("is creating while its account is being made", async () => {
+    const { service, agents } = fixture();
+    (agents[0] as { provisioning?: { status: string } }).provisioning = { status: "reserved" };
+    expect((await service.list("acme", "acc-1"))![0]).toMatchObject({ id: "ag-1", status: "creating" });
   });
 
   it("takes only a public key, never a secret", () => {
