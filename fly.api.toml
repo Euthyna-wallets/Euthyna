@@ -5,7 +5,7 @@ primary_region = "cdg"
 
 [build]
   dockerfile = "Dockerfile"
-  target = "runtime"
+  build-target = "runtime"
 
 [processes]
   api = "node apps/api/dist/server.js"

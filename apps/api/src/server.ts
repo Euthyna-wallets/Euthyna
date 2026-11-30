@@ -1,4 +1,4 @@
-import { PrismaAccounts } from "./public-api/accounts.js";
+import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
 import { PrismaIdempotency } from "./public-api/idempotency.js";
 import { PrismaIntegratorKeys } from "./public-api/keys.js";
 import { MemoryRateLimiter } from "./rate-limit.js";
@@ -210,7 +210,7 @@ const app = createApp({
   publicApi: {
     keys: new PrismaIntegratorKeys(prisma),
     idempotency: new PrismaIdempotency(prisma),
-    accounts: new PrismaAccounts(prisma, publicApiNetwork),
+    accounts: new PrismaAccounts(prisma, publicApiNetwork, nearCodeHashReader((account) => near.getAccount(account))),
     limiter: new MemoryRateLimiter(600, 60_000),
   },
   near,

@@ -9,6 +9,7 @@ export interface AccountView {
   status: "creating" | "active" | "paused" | "failed";
   vault: string;
   owner_contract: string;
+  /** As NEAR shows it now (a global contract's hash when the vault uses one); null when NEAR could not be read. */
   code_hash: string | null;
   wallets: { network: string; chain_id: number | null; address: string | null; label: string | null; status: "requested" | "active" }[];
   created_at: string;
@@ -47,7 +48,7 @@ type TreasuryRow = {
   organization: { name: string };
 };
 
-export function accountView(row: TreasuryRow, network: ServerNetwork): AccountView {
+export function accountView(row: TreasuryRow, network: ServerNetwork, codeHash: string | null = null): AccountView {
   const base = evmNetwork(row.baseChainId, network);
   return {
     id: row.id,
@@ -55,7 +56,8 @@ export function accountView(row: TreasuryRow, network: ServerNetwork): AccountVi
     status: (STATUSES.has(row.status) ? row.status : "failed") as AccountView["status"],
     vault: row.vaultAccountId,
     owner_contract: row.daoAccountId,
-    code_hash: nearCodeHash(row.vaultWasmSha256),
+    // Read from NEAR, not from what was recorded at creation: a vault can be upgraded.
+    code_hash: codeHash,
     // The wallet's address is derived by NEAR MPC and read from the vault; it is not kept here yet.
     wallets: [
       { network: network === "mainnet" ? "near:mainnet" : "near:testnet", chain_id: null, address: row.vaultAccountId, label: null, status: "active" },
@@ -65,11 +67,27 @@ export function accountView(row: TreasuryRow, network: ServerNetwork): AccountVi
   };
 }
 
+/** The code hash NEAR shows for an account, or null when it cannot be read. */
+export type CodeHashReader = (account: string) => Promise<string | null>;
+
+/** A reader over NEAR's `view_account`: the account's own code, or the global contract it uses. */
+export function nearCodeHashReader(getAccount: (account: string) => Promise<{ code_hash: string; global_contract_hash?: string }>): CodeHashReader {
+  return async (account) => {
+    try {
+      const view = await getAccount(account);
+      return view.global_contract_hash ?? (view.code_hash === "11111111111111111111111111111111" ? null : view.code_hash);
+    } catch {
+      return null;
+    }
+  };
+}
+
 /** Accounts are the organization's treasuries (a vault and its DAO). */
 export class PrismaAccounts implements AccountDirectory {
   constructor(
     private readonly db: PrismaClient,
     private readonly network: ServerNetwork,
+    private readonly codeHash: CodeHashReader = async () => null,
   ) {}
 
   async list(organizationId: string, cursor: string | undefined, limit: number) {
@@ -82,7 +100,7 @@ export class PrismaAccounts implements AccountDirectory {
     });
     const page = rows.slice(0, limit);
     return {
-      data: page.map((row) => accountView(row, this.network)),
+      data: await Promise.all(page.map(async (row) => accountView(row, this.network, await this.codeHash(row.vaultAccountId)))),
       next_cursor: rows.length > limit ? (page.at(-1)?.id ?? null) : null,
     };
   }
@@ -92,6 +110,6 @@ export class PrismaAccounts implements AccountDirectory {
       where: { id, organizationId },
       include: { organization: { select: { name: true } } },
     });
-    return row ? accountView(row, this.network) : null;
+    return row ? accountView(row, this.network, await this.codeHash(row.vaultAccountId)) : null;
   }
 }
