@@ -921,6 +921,9 @@ describe("integrator keys from the console", () => {
     // Keys and accounts answer 401 without an integrator key, whatever else is sent.
     expect((await app.request("/v1/accounts", { headers: { "x-api-key": "key-a" } })).status).toBe(401);
     expect((await app.request("/v1/webhooks", { headers: { "x-api-key": "key-a" } })).status).toBe(401);
+    // The kits are the public API's too (here without account creation: 503, never a 404).
+    expect((await app.request("/v1/kits")).status).toBe(401);
+    expect((await app.request("/v1/kits", { headers: { authorization: `Bearer ${secret}` } })).status).toBe(503);
     // The bank partner's inbound webhook stays its own route (off here: 404, not the public API's 401).
     expect((await app.request("/v1/webhooks/noah", { method: "POST", body: "{}" })).status).toBe(404);
   });
