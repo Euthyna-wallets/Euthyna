@@ -230,7 +230,7 @@ export class ChainRoles implements RoleDirectory {
     } catch (error) {
       if (error instanceof ApiError) throw error;
       // NEAR could not be read: say so rather than show part of the roles.
-      throw new ApiError(503, "unavailable", "The account's vault could not be read on NEAR; retry");
+      throw new ApiError(503, "unavailable", "The account's vault could not be read on chain; retry");
     }
   }
 

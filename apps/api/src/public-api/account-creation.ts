@@ -30,8 +30,8 @@ export const createAccountSchema = z.strictObject({
   name: z.string().min(1).max(64).regex(/[a-zA-Z0-9]/),
   challenge: z.string().min(40).max(64),
   owners: z.array(z.strictObject({
-    kind: z.literal("near"),
-    account_id: nearAccount,
+    kind: z.literal("wallet"),
+    address: nearAccount,
     public_key: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,50}$/),
     signature: z.string().min(1).max(200),
   })).min(1).max(20),
@@ -94,8 +94,6 @@ export class AccountCreation {
   }
 
   async create(organizationId: string, keyId: string, input: z.infer<typeof createAccountSchema>): Promise<AccountView & { setup_action_id: string | null }> {
-    const existing = await this.db.treasury.findFirst({ where: { organizationId }, select: { status: true } });
-    if (existing && existing.status !== "failed") throw new ApiError(409, "account_exists", "This organization already has an account");
     const ids = (() => {
       try {
         return this.maker.accountIdsFor(input.name);
@@ -103,7 +101,7 @@ export class AccountCreation {
         throw new ApiError(400, "invalid_request", `name: ${error instanceof Error ? error.message : "not usable"}`);
       }
     })();
-    const owners = input.owners.map((owner) => owner.account_id);
+    const owners = input.owners.map((owner) => owner.address);
     if (new Set(owners).size !== owners.length) throw new ApiError(400, "invalid_request", "An owner is listed twice");
     const threshold = input.threshold ?? Math.ceil((2 * owners.length) / 3);
     if (threshold > owners.length) throw new ApiError(400, "invalid_request", `threshold: at most ${owners.length}, the number of owners`);
@@ -114,17 +112,17 @@ export class AccountCreation {
     for (const owner of input.owners) {
       let valid = false;
       try {
-        valid = verifySignature({ publicKey: owner.public_key, signature: owner.signature, message: creationMessage(input.name, owner.account_id), nonce, recipient: OWNER_PROOF_RECIPIENT });
+        valid = verifySignature({ publicKey: owner.public_key, signature: owner.signature, message: creationMessage(input.name, owner.address), nonce, recipient: OWNER_PROOF_RECIPIENT });
       } catch {
         valid = false;
       }
-      if (!valid) throw new ApiError(400, "invalid_proof", `${owner.account_id}: the signature does not match the message for this account and challenge`);
+      if (!valid) throw new ApiError(400, "invalid_proof", `${owner.address}: the signature does not match the message for this account and challenge`);
     }
-    const keys = await Promise.all(input.owners.map((owner) => this.chain.accessKey(owner.account_id, owner.public_key).catch(() => {
-      throw new ApiError(503, "unavailable", "NEAR could not be read; retry");
+    const keys = await Promise.all(input.owners.map((owner) => this.chain.accessKey(owner.address, owner.public_key).catch(() => {
+      throw new ApiError(503, "unavailable", "The chain could not be read; retry");
     })));
     input.owners.forEach((owner, index) => {
-      if (keys[index]?.permission !== "FullAccess") throw new ApiError(400, "invalid_proof", `${owner.account_id}: the key is not a full-access key of the account`);
+      if (keys[index]?.permission !== "FullAccess") throw new ApiError(400, "invalid_proof", `${owner.address}: the key is not a full-access key of the account`);
     });
 
     // Used once: a second request with the same challenge is refused.

@@ -55,7 +55,16 @@ export const submitSchema = z.strictObject({
 });
 
 export const nearTransactionSchema = z.strictObject({
-  near_transaction: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,64}$/),
+  transaction: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,64}$/).optional(),
+  /** The former name, still read: euthyna-signer and the SDK before this release send it. */
+  near_transaction: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,64}$/).optional(),
+}).transform((input, ctx) => {
+  const transaction = input.transaction ?? input.near_transaction;
+  if (!transaction || (input.transaction && input.near_transaction && input.transaction !== input.near_transaction)) {
+    ctx.addIssue({ code: "custom", message: "transaction: the hash of the transaction that authorized or cancelled it", path: ["transaction"] });
+    return z.NEVER;
+  }
+  return { transaction };
 });
 
 /** An operation id in a path: 64 lowercase hex characters, as the contract writes it. */

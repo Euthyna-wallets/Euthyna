@@ -170,7 +170,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       allowances: [{ key: `0x${"ab".repeat(32)}`, balance: "1000000", refill: "1000000", max_refill: "1000000", period_seconds: 86_400 }],
     });
     const created = (await service.create({ organizationId: "acme", accountId: "acc-1", kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", role), keyId: "k" }))!;
-    expect(created).toMatchObject({ status: "awaiting_signatures", threshold: 2, proposal_id: null, owner_contract: ids.dao });
+    expect(created).toMatchObject({ status: "awaiting_signatures", threshold: 2, proposal_id: null, multisig: ids.dao });
     expect(created.payloads.map((payload) => payload.owner_id).sort()).toEqual([ids.alice, ids.bob].sort());
     const aliceCalls = created.payloads.find((payload) => payload.owner_id === ids.alice)!.actions;
     expect(aliceCalls.map((call) => call.method_name)).toEqual(["add_proposal", "act_proposal"]);
@@ -240,9 +240,9 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     };
     const base = { organizationId: "acme", accountId: "acc-1", keyId: "k" };
     expect(await service.ownersOf("acme", "acc-1")).toEqual({
-      owner_contract: ids.dao,
+      multisig: ids.dao,
       threshold: 2,
-      owners: [ids.alice, ids.bob].sort().map((id) => ({ id, kind: "near", label: id, address: id })),
+      owners: [ids.alice, ids.bob].sort().map((id) => ({ id, kind: "wallet", label: id, address: id })),
     });
 
     // Carol proves she holds her account (NEP-413, full-access key); a proof for another account is refused.
@@ -276,7 +276,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     await settle();
     expect(await chain.view(ids.vault, "get_membership", { role: "payments", member: ids.agent })).toMatchObject({ active: true });
     const suspension = (await service.suspend({ ...base, member: ids.agent }))!;
-    expect(suspension).toMatchObject({ kind: "agent.suspend", threshold: 1, owner_contract: ids.vault, status: "awaiting_signatures" });
+    expect(suspension).toMatchObject({ kind: "agent.suspend", threshold: 1, multisig: ids.dao, status: "awaiting_signatures" });
     // Only the vault's council signs a suspension (Alice); Bob is an owner, not on the council.
     expect(suspension.payloads.map((payload) => payload.owner_id)).toEqual([ids.alice]);
     expect(suspension.payloads[0]!.actions).toEqual([{ method_name: "suspend_member", args: { role: "payments", member: ids.agent }, gas: "20000000000000", deposit: "0" }]);

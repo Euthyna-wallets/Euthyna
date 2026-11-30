@@ -16,7 +16,8 @@ import { candidates, executedChanges, type VaultView } from "./roles.js";
 export interface AgentView {
   id: string;
   name: string;
-  near_account: string;
+  /** The agent's own account, holding the key it made. */
+  address: string;
   status: "active" | "revoked";
   /** The roles the vault shows it holding now (an active membership). */
   roles: string[];
@@ -73,14 +74,14 @@ export class PublicAgents {
       });
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      throw new ApiError(503, "unavailable", "The account's vault could not be read on NEAR; retry");
+      throw new ApiError(503, "unavailable", "The account's vault could not be read on chain; retry");
     }
     for (const list of held.values()) list.sort();
     return held;
   }
 
   private viewOf(row: Row, roles: string[]): AgentView {
-    return { id: row.id, name: row.name, near_account: row.nearAccountId, status: row.active ? "active" : "revoked", roles, created_at: row.createdAt.toISOString() };
+    return { id: row.id, name: row.name, address: row.nearAccountId, status: row.active ? "active" : "revoked", roles, created_at: row.createdAt.toISOString() };
   }
 
   async list(organizationId: string, accountId: string): Promise<AgentView[] | null> {
@@ -126,7 +127,7 @@ export class PublicAgents {
       await this.maker.revoke(organizationId, agentId);
       const status = (error as { status?: number }).status;
       if (status === 429) throw new ApiError(429, "rate_limited", "Euthyna's daily budget for new agent accounts is spent; retry tomorrow");
-      throw new ApiError(502, "agent_account_failed", "The agent's NEAR account could not be created; nothing was kept");
+      throw new ApiError(502, "agent_account_failed", "The agent's account could not be created; nothing was kept");
     }
     const row = await this.db.agent.findUniqueOrThrow({ where: { id: agentId }, select: { id: true, name: true, nearAccountId: true, active: true, createdAt: true } });
     return { ...this.viewOf(row, []), agent_key: apiKey };

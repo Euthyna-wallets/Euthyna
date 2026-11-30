@@ -89,13 +89,13 @@ export function parse<T>(raw: string, schema: z.ZodType<T>): T {
 const ownerProofSchema = z.object({
   kind: z.string(),
 }).passthrough().transform((value, ctx) => {
-  if (value.kind !== "near") {
-    ctx.addIssue({ code: "custom", message: "This account's owners are NEAR accounts: kind must be near" });
+  if (value.kind !== "wallet") {
+    ctx.addIssue({ code: "custom", message: "kind must be wallet: an owner signs with a key of its account" });
     return z.NEVER;
   }
   const parsed = z.strictObject({
-    kind: z.literal("near"),
-    account_id: z.string().regex(/^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/),
+    kind: z.literal("wallet"),
+    address: z.string().regex(/^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/),
     public_key: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,50}$/),
     signature: z.string().min(1).max(200),
     nonce: z.string().min(1).max(64),
@@ -305,7 +305,7 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   app.post("/accounts/:account_id/owners", right("admin"), (context) =>
     decide(context, async (raw, base) => {
       const proof = parse(raw, ownerProofSchema);
-      return actions().addOwner({ ...base, owner: proof.account_id, publicKey: proof.public_key, signature: proof.signature, nonce: proof.nonce });
+      return actions().addOwner({ ...base, owner: proof.address, publicKey: proof.public_key, signature: proof.signature, nonce: proof.nonce });
     }));
   app.delete("/accounts/:account_id/owners/:owner_id", right("admin"), (context) =>
     decide(context, async (_raw, base) => actions().removeOwner({ ...base, owner: context.req.param("owner_id") ?? "" })));
