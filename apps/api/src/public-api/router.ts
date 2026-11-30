@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import type { RateLimiter } from "../rate-limit.js";
 import type { AccountDirectory } from "./accounts.js";
+import type { OperationDirectory } from "./operations.js";
 import { ApiError, errorResponse } from "./errors.js";
 import { idempotencyKey, once, requestHash, type IdempotencyStore } from "./idempotency.js";
 import { RIGHTS, type IntegratorKeyStore, type IntegratorKeyView, type Right } from "./keys.js";
@@ -12,6 +13,7 @@ export interface PublicApiDependencies {
   keys: IntegratorKeyStore;
   idempotency: IdempotencyStore;
   accounts: AccountDirectory;
+  operations: OperationDirectory;
   limiter: RateLimiter;
   now?: () => Date;
 }
@@ -91,6 +93,8 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   app.use("/keys/*", authenticate);
   app.use("/accounts", authenticate);
   app.use("/accounts/*", authenticate);
+  app.use("/operations", authenticate);
+  app.use("/operations/*", authenticate);
 
   app.get("/keys", right("admin"), async (context) => {
     const keys = await deps.keys.list(context.get("integrator").organizationId);
@@ -122,6 +126,21 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
     if (!account) throw new ApiError(404, "not_found", "No such account");
     return context.json(account);
+  });
+
+  app.get("/operations", right("read"), async (context) => {
+    const page = await deps.operations.list(context.get("integrator").organizationId, {
+      accountId: context.req.query("account_id"),
+      agentId: context.req.query("agent_id"),
+      cursor: context.req.query("cursor"),
+      limit: limit(context.req.query("limit")),
+    });
+    return context.json(page);
+  });
+  app.get("/operations/:operation_id", right("read"), async (context) => {
+    const operation = await deps.operations.get(context.get("integrator").organizationId, context.req.param("operation_id") ?? "");
+    if (!operation) throw new ApiError(404, "not_found", "No such operation");
+    return context.json(operation);
   });
 
   app.onError((error, context) => {

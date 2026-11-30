@@ -1854,11 +1854,13 @@ components:
         agent_id:
           type: [string, 'null']
         kind:
-          type: string
-          enum: [transfer, swap, bridge, bank_payout]
+          type: [string, 'null']
+          enum: [transfer, swap, bridge, bank_payout, null]
+          description: Null for an operation not made through this API.
         status:
           type: string
-          enum: [prepared, queued, signed, sent, confirmed, reverted, cancelled, expired, refused]
+          enum: [prepared, queued, signed, sent, confirmed, reverted, cancelling, cancelled, expired, refused, failed]
+          description: A state Euthyna does not name is shown as `failed`, never as a success.
         reference:
           type: string
         network:
