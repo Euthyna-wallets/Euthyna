@@ -2269,6 +2269,15 @@ components:
               pattern: '^\d{1,78}$'
             invoice:
               $ref: '#/components/schemas/Invoice'
+            role:
+              type: string
+              minLength: 1
+              maxLength: 64
+              description: |
+                The role to act under, as Zodiac's `execTransactionWithRole`.
+                None: the agent's first role, then each other role it holds,
+                until one allows the call. The vault checks that the agent
+                holds it; the answer names the role to prepare under.
             advisory_only:
               type: boolean
               description: Only the invoice's own checks.
@@ -2355,6 +2364,9 @@ components:
         refused_by:
           type: [string, 'null']
           enum: [vault, api, null]
+        role:
+          type: string
+          description: The role the answer is for; the agent prepares the operation under it.
         requires_delay:
           type: boolean
         requires_cosign:

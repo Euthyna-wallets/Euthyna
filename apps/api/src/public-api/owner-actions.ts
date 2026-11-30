@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { ChequeError, decodeDelegate, type DecodedDelegate } from "../market/cheque.js";
 import { ApiError } from "./errors.js";
-import { candidates, executedChanges, liveRoleNames } from "./roles.js";
+import { candidates, executedChanges, heldRoles, liveRoleNames } from "./roles.js";
 
 /**
  * Owner actions (`Action` in api/openapi.yaml): what only an account's owners
@@ -743,13 +743,7 @@ export class OwnerActions {
   async suspend(input: { organizationId: string; accountId: string; keyId: string; member: string }) {
     const treasury = await this.treasury(input.organizationId, input.accountId);
     if (!treasury) return null;
-    const roles = await this.read(async () => {
-      const held = [...candidates(await executedChanges((account, method, args) => this.chain.view(account, method, args), treasury.vaultAccountId)).entries()]
-        .filter(([, members]) => members.has(input.member))
-        .map(([role]) => role);
-      const memberships = await Promise.all(held.map((role) => this.chain.view<{ active: boolean } | null>(treasury.vaultAccountId, "get_membership", { role, member: input.member }, "optimistic")));
-      return held.filter((_, index) => memberships[index]?.active === true).sort();
-    });
+    const roles = await this.read(() => heldRoles((account, method, args) => this.chain.view(account, method, args, "optimistic"), treasury.vaultAccountId, input.member));
     if (roles.length === 0) throw new ApiError(409, "nothing_to_suspend", "The agent holds no active role on this account");
     if (roles.length > MAX_SUSPEND_ROLES) throw new ApiError(409, "too_many_roles", `More than ${MAX_SUSPEND_ROLES} roles: suspend them from the console`);
     return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}`, suspend: { member: input.member, roles } });

@@ -128,9 +128,10 @@ export interface InvoiceContext {
 }
 
 export interface VaultGateway {
-  prepare(intent: PaymentIntent): Promise<PreparedOperation>;
+  /** `role`: the role to act under (Zodiac's execTransactionWithRole); default the gateway's. */
+  prepare(intent: PaymentIntent, role?: string): Promise<PreparedOperation>;
   /** Any call the role allows (not only a token transfer). */
-  prepareRequest?(request: OmniRolesOperationRequest, approval?: TokenApproval): Promise<PreparedOperation>;
+  prepareRequest?(request: OmniRolesOperationRequest, approval?: TokenApproval, role?: string): Promise<PreparedOperation>;
   authorize(opId: number[]): Promise<string>;
   cancelNonce(opId: number[]): Promise<string>;
   /** Release a prepared operation `pay` refused, so the wallet is free again. */
@@ -139,14 +140,14 @@ export interface VaultGateway {
 
 export interface AgentApiGateway {
   preflightInvoice?(request: OmniRolesOperationRequest, invoice?: InvoiceContext): Promise<void>;
-  gasQuote(input: Pick<PaymentIntent, "token" | "recipient" | "amount">): Promise<AgentGasQuote>;
+  gasQuote(input: Pick<PaymentIntent, "token" | "recipient" | "amount">, role?: string): Promise<AgentGasQuote>;
   /** The API's checks before a payment (invoice, reused reference, supplier). Advisory: the vault decides. */
   checkPayment(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }>;
   recordAuthorization(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>>;
   recordCancellation(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>>;
   status(opId: number[]): Promise<Record<string, unknown>>;
   /** Dry run: the vault's verdict, then the API's checks. Nothing is reserved. */
-  check?(request: OmniRolesOperationRequest): Promise<OperationCheckResult>;
+  check?(request: OmniRolesOperationRequest, role?: string): Promise<OperationCheckResult>;
   /** Tells the API about an operation signed on chain without it, so the relayer sends it now. */
   announce?(opId: number[]): Promise<void>;
   /** Tells the API this agent just acted on its vault without it, so the vault is read now. */
@@ -185,6 +186,13 @@ export interface OperationCheckResult {
   requires_delay: boolean;
   requires_cosign: boolean;
   wallet_busy?: boolean;
+  /** The role the answer is for: the one to prepare under. */
+  role?: string | null;
+}
+
+/** Which of its roles the agent acts under; none: the first one that allows the operation. */
+export interface RoleChoice {
+  role?: string;
 }
 
 /** Any call from the company wallet; `allowanceAmount` is the budget it consumes. */
@@ -226,12 +234,15 @@ export class MandateAgentClient {
   ) {}
 
 
-  async pay(intent: PaymentRequest, invoice?: InvoiceContext): Promise<PayResult> {
+  async pay(intent: PaymentRequest, invoice?: InvoiceContext, choice: RoleChoice = {}): Promise<PayResult> {
     // The vault's verdict first (a dry run of the same on-chain rules): a payment the role forbids
-    // is refused for that reason, before any network fee is quoted from the company wallet.
+    // is refused for that reason, before any network fee is quoted from the company wallet. The
+    // answer names the role that allows it, among those the agent holds: it is prepared under it.
+    let role = choice.role;
     if (this.api.check) {
-      const verdict = await this.check(intent).catch(() => null);
+      const verdict = await this.check(intent, 84532, choice).catch(() => null);
       if (verdict && !verdict.allowed && verdict.refusedBy === "vault") throw new Error(`Refused by the vault: ${verdict.reason}`);
+      role ??= verdict?.role ?? undefined;
     }
     let completeIntent: PaymentIntent;
     if (intent.gas_limit && intent.max_fee_per_gas && intent.max_priority_fee_per_gas) {
@@ -242,7 +253,7 @@ export class MandateAgentClient {
         max_priority_fee_per_gas: intent.max_priority_fee_per_gas,
       };
     } else {
-      const quote = await this.api.gasQuote(intent);
+      const quote = await this.api.gasQuote(intent, role);
       if (quote.warnings.length > 0 || !quote.gas.sufficientBalance) {
         throw new Error(quote.warnings.join(" ") || "agent has insufficient Base gas balance");
       }
@@ -254,13 +265,15 @@ export class MandateAgentClient {
       };
     }
     await this.api.preflightInvoice?.(omniRolesPaymentRequest(completeIntent, 84532), invoice);
-    return this.submit(await this.vault.prepare(completeIntent), invoice);
+    return this.submit(await this.vault.prepare(completeIntent, role), invoice);
   }
 
   /** Any call the role allows: prepare, the API's checks, authorize. */
-  async call(request: OmniRolesOperationRequest, approval?: TokenApproval): Promise<PayResult> {
+  async call(request: OmniRolesOperationRequest, approval?: TokenApproval, choice: RoleChoice = {}): Promise<PayResult> {
     if (!this.vault.prepareRequest) throw new Error("this vault gateway only prepares token transfers");
-    return this.submit(await this.vault.prepareRequest(request, approval));
+    let role = choice.role;
+    if (role === undefined && this.api.check) role = (await this.api.check(request).catch(() => null))?.role ?? undefined;
+    return this.submit(await this.vault.prepareRequest(request, approval, role));
   }
 
   /**
@@ -311,7 +324,7 @@ export class MandateAgentClient {
    * Would this be allowed? A token transfer (`PaymentRequest`) or any call
    * (`CallRequest`). The dry run does not check network fees.
    */
-  check(request: PaymentRequest | CallRequest, chainId = 84532): Promise<OperationCheckResult> {
+  check(request: PaymentRequest | CallRequest, chainId = 84532, choice: RoleChoice = {}): Promise<OperationCheckResult> {
     if (!this.api.check) throw new Error("this API does not support checks");
     const noFees = { gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" };
     const operation: OmniRolesOperationRequest = "token" in request
@@ -325,7 +338,7 @@ export class MandateAgentClient {
         reference: request.reference,
         ...noFees,
       };
-    return this.api.check(operation);
+    return this.api.check(operation, choice.role);
   }
 
   mandate(): Promise<Record<string, unknown>> {
@@ -421,13 +434,14 @@ export class HttpAgentApi implements AgentApiGateway {
     return { status: response.status, body: { error: error?.code ?? "payment_refused", message: error?.message ?? "payment refused", ...(error?.details?.reasons ? { reasons: error.details.reasons } : {}) } };
   }
 
-  async gasQuote(input: Pick<PaymentIntent, "token" | "recipient" | "amount">): Promise<AgentGasQuote> {
+  async gasQuote(input: Pick<PaymentIntent, "token" | "recipient" | "amount">, role?: string): Promise<AgentGasQuote> {
     const result = await this.request("/v1/operations/gas-quote", {
       method: "POST",
       body: JSON.stringify({
         token: bytesToHex(Uint8Array.from(input.token)),
         recipient: bytesToHex(Uint8Array.from(input.recipient)),
         amount: input.amount,
+        ...(role ? { role } : {}),
       }),
     });
     if (result.status !== 200) throw new Error(String(result.body.message ?? result.body.error ?? "gas quote failed"));
@@ -505,8 +519,8 @@ export class HttpAgentApi implements AgentApiGateway {
     return result.body;
   }
 
-  async check(request: OmniRolesOperationRequest): Promise<OperationCheckResult> {
-    const result = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify(callRequestBody(request)) });
+  async check(request: OmniRolesOperationRequest, role?: string): Promise<OperationCheckResult> {
+    const result = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify({ ...callRequestBody(request), ...(role ? { role } : {}) }) });
     if (result.status !== 200) throw new Error(apiError(result.body, "check failed"));
     const body = result.body;
     return {
@@ -517,6 +531,7 @@ export class HttpAgentApi implements AgentApiGateway {
       requires_delay: body.requires_delay === true,
       requires_cosign: body.requires_cosign === true,
       wallet_busy: body.wallet_busy === true,
+      role: typeof body.role === "string" ? body.role : null,
     };
   }
 
@@ -703,14 +718,14 @@ export class NearVaultGateway implements VaultGateway {
     );
   }
 
-  async prepare(intent: PaymentIntent): Promise<PreparedOperation> {
-    return this.prepareRequest(omniRolesPaymentRequest(intent, this.chainId));
+  async prepare(intent: PaymentIntent, role?: string): Promise<PreparedOperation> {
+    return this.prepareRequest(omniRolesPaymentRequest(intent, this.chainId), undefined, role);
   }
 
-  async prepareRequest(request: OmniRolesOperationRequest, approval?: TokenApproval): Promise<PreparedOperation> {
+  async prepareRequest(request: OmniRolesOperationRequest, approval?: TokenApproval, role = this.role): Promise<PreparedOperation> {
     const outcome = approval
-      ? await this.call("prepare_with_approval", { role: this.role, request, approval }, AGENT_GAS.prepareWithApproval)
-      : await this.call("prepare", { role: this.role, request }, AGENT_GAS.prepare);
+      ? await this.call("prepare_with_approval", { role, request, approval }, AGENT_GAS.prepareWithApproval)
+      : await this.call("prepare", { role, request }, AGENT_GAS.prepare);
     const operation = decodeNearSuccessValue(outcome);
     if (
       !operation ||

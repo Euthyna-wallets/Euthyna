@@ -75,6 +75,7 @@ import type { NearClient } from "./near.js";
 import { inBackground } from "./rpc-limiter.js";
 import type { NoticeReason } from "./vault-notices.js";
 import { NEAR_ACCOUNT_ID, NEAR_PROVIDER_ID, nearUserEmail } from "./near-auth.js";
+import { heldRoles, type VaultView } from "./public-api/roles.js";
 
 export class OmniRolesError extends Error {
   constructor(
@@ -2487,17 +2488,30 @@ export class OmniRolesService {
    */
   async checkOperation(
     organizationId: string,
-    agent: { agentId: string; nearAccountId: string; role: string },
+    agent: { agentId: string; nearAccountId: string; vaultAccountId: string; role: string },
     request: Record<string, unknown>,
     checks?: () => Promise<{ code: string; reasons: string[] } | null>,
+    named?: string,
   ) {
-    const treasury = await this.requireTreasury(organizationId);
-    // Never cached: an agent must see the vault's current budgets and rules.
-    const vault = await this.near.viewFunction<{ allowed: boolean; reason: string | null; requires_delay: boolean; requires_cosign: boolean; wallet_busy?: boolean }>(
-      treasury.vaultAccountId,
-      "check_operation",
-      { role: agent.role, member: agent.nearAccountId, request },
-    );
+    type Verdict = { allowed: boolean; reason: string | null; requires_delay: boolean; requires_cosign: boolean; wallet_busy?: boolean };
+    // The agent's own vault: an organization may hold several accounts.
+    const ask = (role: string) => this.near.viewFunction<Verdict>(agent.vaultAccountId, "check_operation", { role, member: agent.nearAccountId, request });
+    // Never cached: an agent must see the vault's current budgets and rules. A role the agent names
+    // is the only one asked; otherwise its first role, then each other role it holds (as Zodiac's
+    // execTransactionWithRole, the role is the agent's to choose; the vault checks it holds it).
+    let role = named ?? agent.role;
+    let vault = await ask(role);
+    if (!named && !vault.allowed) {
+      const view: VaultView = (account, method, args) => this.near.viewFunction(account, method, args);
+      for (const other of (await heldRoles(view, agent.vaultAccountId, agent.nearAccountId)).filter((held) => held !== agent.role)) {
+        const verdict = await ask(other);
+        if (verdict.allowed) {
+          role = other;
+          vault = verdict;
+          break;
+        }
+      }
+    }
     const refusedByChecks = vault.allowed && checks ? await checks() : null;
     const result = {
       ...vault,
@@ -2517,7 +2531,7 @@ export class OmniRolesService {
           targetId: typeof request.reference === "string" ? request.reference : null,
           metadata: {
             reason: result.reason,
-            role: agent.role,
+            role,
             target: Array.isArray(request.target) ? getAddress(hexOf(request.target as number[])) : null,
             value: String(request.value ?? "0"),
             calldata: Array.isArray(request.calldata) ? hexOf((request.calldata as number[]).slice(0, 2048)) : null,
@@ -2525,7 +2539,7 @@ export class OmniRolesService {
         },
       });
     }
-    return { ...result, explanation: result.allowed ? null : explainRefusal(result.reason ?? "") };
+    return { ...result, role, explanation: result.allowed ? null : explainRefusal(result.reason ?? "") };
   }
 
   /** What an agent may do: its role, what is left of its budgets, and the company wallet. */

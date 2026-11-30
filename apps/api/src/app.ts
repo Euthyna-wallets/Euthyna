@@ -87,6 +87,8 @@ const paymentGasQuoteSchema = z.object({
   token: addressSchema,
   recipient: addressSchema,
   amount: z.string().regex(/^[1-9]\d*$/),
+  /** The role whose gas caps apply (the one the agent will prepare under); default its first. */
+  role: z.string().min(1).max(64).optional(),
 });
 const nearRpcProxySchema = z.object({
   jsonrpc: z.literal("2.0"),
@@ -574,7 +576,7 @@ export function createApp({
   app.post("/v1/operations/gas-quote", requireAgent(auth, agentLimiter), async (context) => {
     const agent = context.get("agent");
     const input = await parseJson(context, paymentGasQuoteSchema);
-    return context.json(await payments.gasQuote(agent.organizationId, agent, input));
+    return context.json(await payments.gasQuote(agent.organizationId, { ...agent, role: input.role ?? agent.role }, input));
   });
 
   app.post("/v1/operations/:opId/announce", requireAgent(auth, agentLimiter), async (context) => {
@@ -610,9 +612,10 @@ export function createApp({
       const verdict = checkInvoice({ calldata: request.calldata }, invoice);
       return context.json({ allowed: verdict.allowed, reason: verdict.reason, refused_by: verdict.allowed ? null : "api", requires_delay: false, requires_cosign: false, wallet_busy: false });
     }
-    const result = await omniroles.checkOperation(agent.organizationId, agent, request, () => payments.preview(agent.organizationId, agent, request));
+    const result = await omniroles.checkOperation(agent.organizationId, agent, request, () => payments.preview(agent.organizationId, agent, request), call.role);
     return context.json({
       allowed: result.allowed,
+      role: result.role,
       reason: result.reason,
       refused_by: result.refusedBy,
       requires_delay: result.requires_delay,

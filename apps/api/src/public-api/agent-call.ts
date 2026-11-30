@@ -24,6 +24,8 @@ export const agentCallSchema = z.strictObject({
   max_fee_per_gas: raw.default("0"),
   max_priority_fee_per_gas: raw.default("0"),
   invoice: z.strictObject({ text: z.string().max(10_000).optional(), claimed_recipient: z.string().regex(/^0x[0-9a-fA-F]{40}$/).optional() }).optional(),
+  /** The role to act under, as Zodiac's execTransactionWithRole; none: the first of the agent's roles that allows it. */
+  role: z.string().min(1).max(64).optional(),
   /** Only the invoice's own checks, before the agent prepares anything. */
   advisory_only: z.boolean().optional(),
 });

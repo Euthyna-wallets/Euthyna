@@ -141,6 +141,13 @@ export async function liveRoleNames(view: VaultView, vault: string): Promise<Set
   return names;
 }
 
+/** The roles `member` holds now on the vault: granted once, and still active. */
+export async function heldRoles(view: VaultView, vault: string, member: string): Promise<string[]> {
+  const granted = [...candidates(await executedChanges(view, vault)).entries()].filter(([, members]) => members.has(member)).map(([role]) => role);
+  const memberships = await Promise.all(granted.map((role) => view<{ active: boolean } | null>(vault, "get_membership", { role, member })));
+  return granted.filter((_, index) => memberships[index]?.active === true).sort();
+}
+
 /** The role names and, for each, the members ever granted it. */
 export function candidates(changes: RuleChange[]): Map<string, Set<string>> {
   const roles = new Map<string, Set<string>>();

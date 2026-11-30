@@ -113,6 +113,29 @@ describe("MandateAgentClient", () => {
       "record_authorization:near-authorize-hash",
     ]);
   });
+  it("prepares under the role the dry run found, as Zodiac's execTransactionWithRole", async () => {
+    const roles: Array<string | undefined> = [];
+    const asked: Array<string | undefined> = [];
+    const vault = {
+      prepare: async (_intent: unknown, role?: string) => { roles.push(role); return { op_id: Array(32).fill(7), state: "Prepared" }; },
+      authorize: async () => "near-tx",
+      cancelNonce: async () => "x",
+    };
+    const api = {
+      gasQuote: async (_input: unknown, role?: string) => { asked.push(role); return { gas: { gasLimit: "1", maxFeePerGas: "1", maxPriorityFeePerGas: "1", sufficientBalance: true }, warnings: [] } as never; },
+      check: async (_request: unknown, role?: string) => ({ allowed: true, refusedBy: null, reason: null, explanation: null, requires_delay: false, requires_cosign: false, role: role ?? "ops-base" }),
+      checkPayment: async () => ({ status: 200, body: {} }),
+      recordAuthorization: async () => ({}),
+      recordCancellation: async () => ({}),
+      status: async () => ({}),
+    };
+    const client = new MandateAgentClient(vault, api);
+    await client.pay({ token: intent.token, recipient: intent.recipient, amount: intent.amount, reference: intent.reference });
+    await client.pay(intent, undefined, { role: "ops-solana" });
+    expect(asked).toEqual(["ops-base"]);
+    expect(roles).toEqual(["ops-base", "ops-solana"]);
+  });
+
   it("does not authorize a refusal and releases the prepared operation", async () => {
     const refused = fixture(422);
     await expect(refused.client.pay(intent)).resolves.toMatchObject({ outcome: "refused" });
