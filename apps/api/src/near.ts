@@ -100,6 +100,19 @@ export class NearClient {
     return this.accountPromise;
   }
 
+  private sending: Promise<unknown> = Promise.resolve();
+
+  /**
+   * The relayer's transactions, one at a time. They share one access key, whose nonce each takes in
+   * turn: sent together (the rule job, a relayed owner signature, a new agent's account), they took the
+   * same nonce, and near-api-js's retries could still lose one (an agent's account, 30 November).
+   */
+  private send<T>(work: (account: Account) => Promise<T>): Promise<T> {
+    const run: Promise<T> = this.sending.then(async () => work(await this.account()));
+    this.sending = run.catch(() => undefined);
+    return run;
+  }
+
   private async requestRpc<T>(method: string, params: unknown): Promise<T> {
     const tried = new Set<string>();
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -200,7 +213,6 @@ export class NearClient {
       gasTgas?: number;
     }>,
   ): Promise<string> {
-    const account = await this.account();
     const mapped = actions.map((action) => {
       if (action.type === "CreateAccount") return transactions.createAccount();
       if (action.type === "Transfer") return transactions.transfer(BigInt(action.depositYocto ?? "0"));
@@ -214,13 +226,12 @@ export class NearClient {
         BigInt(action.depositYocto ?? "0"),
       );
     });
-    const outcome = await account.signAndSendTransaction({ receiverId, actions: mapped });
+    const outcome = await this.send<{ transaction_outcome: { id: string } }>((account) => account.signAndSendTransaction({ receiverId, actions: mapped }));
     return outcome.transaction_outcome.id;
   }
 
   async createSubaccount(accountId: string, publicKey: string, amountYocto: string): Promise<string> {
-    const account = await this.account();
-    await account.createAccount(accountId, publicKey, amountYocto);
+    await this.send((account) => account.createAccount(accountId, publicKey, amountYocto));
     return accountId;
   }
 
@@ -234,9 +245,8 @@ export class NearClient {
     /** More function-call keys, each limited to its own contract (an agent's sealed-orders key). */
     extraKeys?: Array<{ publicKey: string; receiverId: string; methodNames: string[] }>;
   }): Promise<string> {
-    const account = await this.account();
     const keys = [{ publicKey: input.publicKey, receiverId: input.receiverId, methodNames: input.methodNames }, ...(input.extraKeys ?? [])];
-    const outcome = await account.signAndSendTransaction({
+    const outcome = await this.send<{ transaction_outcome: { id: string } }>((account) => account.signAndSendTransaction({
       receiverId: input.accountId,
       actions: [
         transactions.createAccount(),
@@ -246,7 +256,7 @@ export class NearClient {
           transactions.functionCallAccessKey(key.receiverId, key.methodNames),
         )),
       ],
-    });
+    }));
     return outcome.transaction_outcome.id;
   }
 
@@ -256,8 +266,7 @@ export class NearClient {
     receipts_outcome: Array<{ id: string; outcome: { executor_id: string; logs: string[]; receipt_ids: string[]; status: unknown } }>;
     status: unknown;
   }> {
-    const account = await this.account();
-    return await account.signAndSendTransaction({ receiverId: senderId, actions: [action as never] }) as never;
+    return await this.send((account) => account.signAndSendTransaction({ receiverId: senderId, actions: [action as never] })) as never;
   }
 
   /** The account that pays for companies, agents and members. */
@@ -375,14 +384,13 @@ export class NearClient {
     gas: string,
     depositYocto: string,
   ): Promise<string> {
-    const account = await this.account();
-    const outcome = await account.functionCall({
+    const outcome = await this.send<{ transaction: { hash: string } }>((account) => account.functionCall({
       contractId,
       methodName,
       args,
       gas: BigInt(gas),
       attachedDeposit: BigInt(depositYocto),
-    });
+    }));
     return outcome.transaction.hash;
   }
 
@@ -392,14 +400,13 @@ export class NearClient {
     args: Record<string, unknown>,
     gas: string,
   ): Promise<string> {
-    const account = await this.account();
-    const outcome = await account.functionCall({
+    const outcome = await this.send<{ transaction: { hash: string } }>((account) => account.functionCall({
       contractId,
       methodName,
       args,
       gas,
       attachedDeposit: "0",
-    });
+    }));
     return outcome.transaction.hash;
   }
 }
