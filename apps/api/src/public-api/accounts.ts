@@ -8,7 +8,8 @@ export interface AccountView {
   name: string;
   status: "creating" | "active" | "paused" | "failed";
   vault: string;
-  owner_contract: string;
+  /** The owners' multisig. */
+  multisig: string;
   /** As NEAR shows it now (a global contract's hash when the vault uses one); null when NEAR could not be read. */
   code_hash: string | null;
   wallets: { network: string; chain_id: number | null; address: string | null; label: string | null; status: "requested" | "active" }[];
@@ -46,6 +47,7 @@ export type WalletReader = (vault: string) => Promise<VaultWallet[] | null>;
 
 type TreasuryRow = {
   id: string;
+  name?: string | null;
   status: string;
   baseChainId: number;
   daoAccountId: string;
@@ -60,10 +62,10 @@ export function accountView(row: TreasuryRow, network: ServerNetwork, codeHash: 
   const near = { network: network === "mainnet" ? "near:mainnet" : "near:testnet", chain_id: null, address: row.vaultAccountId, label: null, status: "active" as const };
   return {
     id: row.id,
-    name: row.organization.name,
+    name: row.name ?? row.organization.name,
     status: (CREATING.has(row.status) ? "creating" : STATUSES.has(row.status) ? row.status : "failed") as AccountView["status"],
     vault: row.vaultAccountId,
-    owner_contract: row.daoAccountId,
+    multisig: row.daoAccountId,
     // Read from NEAR, not from what was recorded at creation: a vault can be upgraded.
     code_hash: codeHash,
     // Each wallet's address is derived by NEAR MPC and read from the vault, never kept here.

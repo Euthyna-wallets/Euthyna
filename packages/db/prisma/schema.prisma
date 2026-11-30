@@ -396,6 +396,8 @@ model Treasury {
   environment     String       @default("uat")
   nearNetwork     String
   baseChainId     Int
+  /// The account's name, when made through the API (the console's is the organization's).
+  name            String?
   daoAccountId    String
   vaultAccountId  String
   vaultWasmSha256 String

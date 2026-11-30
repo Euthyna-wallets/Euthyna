@@ -165,7 +165,7 @@ class MemoryActions {
     return { id: `act-${method}`, kind: method } as never;
   }
   async ownersOf(organizationId: string, accountId: string) {
-    return organizationId === "acme" && accountId === "a1" ? { owner_contract: "dao.testnet", threshold: 2, owners: [] } : null;
+    return organizationId === "acme" && accountId === "a1" ? { multisig: "dao.testnet", threshold: 2, owners: [] } : null;
   }
   async addOwner(input: Record<string, unknown>) {
     return this.record("addOwner", input);
@@ -273,7 +273,7 @@ describe("public API v1", () => {
     const { call, admin, reader, creation, actions } = await setup();
     expect((await call("/accounts/creation-challenge", { method: "POST", key: reader })).status).toBe(403);
     expect(await (await call("/accounts/creation-challenge", { method: "POST", key: admin })).json()).toMatchObject({ challenge: expect.any(String) });
-    const body = { name: "Acme", challenge: "c".repeat(44), owners: [{ kind: "near", account_id: "a.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln" }], networks: ["base"] };
+    const body = { name: "Acme", challenge: "c".repeat(44), owners: [{ kind: "wallet", address: "a.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln" }], networks: ["base"] };
     const made = await call("/accounts", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": "acct-0001" } });
     expect(made.status).toBe(202);
     expect(creation.made).toHaveLength(1);
@@ -302,15 +302,15 @@ describe("public API v1", () => {
 
   it("reads the owners and asks them to change themselves", async () => {
     const { call, admin, reader, actions } = await setup();
-    expect(await (await call("/accounts/a1/owners", { key: reader })).json()).toEqual({ owner_contract: "dao.testnet", threshold: 2, owners: [] });
+    expect(await (await call("/accounts/a1/owners", { key: reader })).json()).toEqual({ multisig: "dao.testnet", threshold: 2, owners: [] });
     expect((await call("/accounts/a9/owners", { key: reader })).status).toBe(404);
     const post = (body: unknown, idem: string) => call("/accounts/a1/owners", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
-    const proof = { kind: "near", account_id: "carol.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln", nonce: "AAAA" };
+    const proof = { kind: "wallet", address: "carol.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln", nonce: "AAAA" };
     expect((await post(proof, "owner-0001")).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "addOwner", input: { owner: "carol.testnet", keyId: expect.any(String) } });
     const passkey = await post({ kind: "passkey", credential_id: "x" }, "owner-0002");
     expect(passkey.status).toBe(400);
-    expect(JSON.stringify(await passkey.json())).toContain("NEAR accounts");
+    expect(JSON.stringify(await passkey.json())).toContain("kind must be wallet");
     expect((await post({ ...proof, extra: 1 }, "owner-0003")).status).toBe(400);
     expect((await call("/accounts/a1/owners/carol.testnet", { method: "DELETE", key: admin, headers: { "idempotency-key": "owner-0004" } })).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "removeOwner", input: { owner: "carol.testnet" } });

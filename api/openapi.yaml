@@ -14,8 +14,8 @@ info:
     **Owner actions.** What only the owners of an account may decide (its
     owners, roles, kits, members, upgrades, bank beneficiaries) is never done
     by a key. The call answers `202` with an `Action`: the exact payloads each
-    owner signs. An account's owners hold it as a multisig on NEAR: each owner
-    signs, with its own NEAR key, a NEP-366 delegate action that proposes the
+    owner signs. An account's owners hold it as a multisig: each owner signs,
+    with a key of its own wallet, a delegate action (NEP-366) that proposes the
     action (the first owner) or approves it (the others), and
     `POST /v1/actions/{action_id}/signatures` carries it. Euthyna checks it,
     relays it and pays the gas; the multisig counts the approvals and runs the
@@ -104,14 +104,14 @@ paths:
         Creates the owners' multisig and the account's vault, both without any
         access key, then asks the owners to request one wallet per network
         (`setup_action_id`, an owner action). Each owner proves at creation
-        that it holds its NEAR account: it signs, with a full-access key, the
-        NEP-413 message `Create the Euthyna account <name> with <account_id>
+        that it holds its wallet: it signs, with a full-access key, the
+        NEP-413 message `Create the Euthyna account <name> with <address>
         as an owner` for the recipient `api.euthyna.io`, with the challenge
         of `POST /v1/accounts/creation-challenge` as nonce (used once, 10
-        minutes). Euthyna holds no right on the account. One account per
-        organization.
+        minutes). Euthyna holds no right on the account. An organization may
+        hold several accounts, each with its own owners, roles and wallets.
 
-        Refusals: `invalid_proof`, `invalid_challenge` (400), `account_exists`
+        Refusals: `invalid_proof`, `invalid_challenge` (400), `name_taken`
         (409), `network_unsupported` (400).
       x-rights: [admin]
       parameters:
@@ -215,7 +215,7 @@ paths:
       summary: Ask the owners to add a wallet on a network
       description: |
         An owner action: the owners approve, then the vault derives the
-        wallet's address with NEAR MPC. The account's NEAR wallet is its vault
+        wallet's address with threshold signatures (MPC). On `near` networks the wallet is the vault
         itself (409 `wallet_exists`); a network whose wallets are not offered
         yet is refused (`network_unsupported`).
       x-rights: [admin]
@@ -363,7 +363,7 @@ paths:
       description: |
         One owner's signed delegate, exactly as its payload asked. Euthyna
         checks it (the owner, the key, the nonce, every call) before it pays
-        to relay it; NEAR and the multisig check it again. The first owner's
+        to relay it; the chain and the multisig check it again. The first owner's
         proposes and approves, the others' approve; the multisig runs the
         action once its threshold is reached.
 
@@ -398,10 +398,10 @@ paths:
       operationId: listRoles
       summary: The account's roles, as its chain holds them
       description: |
-        Every role the account's vault holds, read from the vault on NEAR when
+        Every role the account's vault holds, read from the vault on chain when
         you ask. The names come from the vault's executed rule changes; what
         each role and membership is comes from the vault itself, so a removed
-        role or a revoked member shows as the chain has it. When NEAR cannot be
+        role or a revoked member shows as the chain has it. When the chain cannot be
         read the answer is `503 unavailable`, never part of the roles.
       x-rights: [read]
       responses:
@@ -593,10 +593,10 @@ paths:
     post:
       tags: [Agents]
       operationId: createAgent
-      summary: An agent with its own NEAR account, from the public key it made
+      summary: An agent with its own account, from the public key it made
       description: |
         The agent's key is made where the agent runs; only its public key is
-        sent. Euthyna creates the agent's NEAR account with that key, limited
+        sent. Euthyna creates the agent's account with that key, limited
         to calling the account's vault, and returns an agent key for the agent
         endpoints, shown once (a replay of the same `Idempotency-Key` gives
         `agent_key: null`). Giving the agent its role is an owner action
@@ -616,7 +616,7 @@ paths:
                 name:
                   type: string
                   maxLength: 64
-                  description: Its NEAR account is derived from it.
+                  description: Its account is derived from it.
                 public_key:
                   type: string
                   pattern: '^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$'
@@ -838,7 +838,7 @@ paths:
     put:
       tags: [Operations]
       operationId: recordAuthorization
-      summary: The agent's `authorize` transaction on NEAR, for the worker to follow
+      summary: The agent's `authorize` transaction, for Euthyna to follow
       security:
         - agentKey: []
       requestBody:
@@ -846,7 +846,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NearTransaction'
+              $ref: '#/components/schemas/AgentTransaction'
       responses:
         '200':
           description: The operation
@@ -865,7 +865,7 @@ paths:
     put:
       tags: [Operations]
       operationId: cancelOperation
-      summary: The agent's cancellation on NEAR, of an operation not signed yet; its allowance comes back
+      summary: The agent's cancellation, of an operation not signed yet; its allowance comes back
       security:
         - agentKey: []
       requestBody:
@@ -873,7 +873,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/NearTransaction'
+              $ref: '#/components/schemas/AgentTransaction'
       responses:
         '202':
           description: The operation, being cancelled
@@ -1405,69 +1405,29 @@ components:
           format: date-time
 
     OwnerProof:
-      oneOf:
-        - type: object
-          title: Passkey
-          required: [kind, credential_id, spki, client_data_json, label]
-          properties:
-            kind:
-              const: passkey
-            credential_id:
-              type: string
-            spki:
-              type: string
-              description: base64url, ES256
-            client_data_json:
-              type: string
-            label:
-              type: string
-              maxLength: 32
-        - type: object
-          title: EVM wallet
-          required: [kind, address, signature]
-          properties:
-            kind:
-              const: evm
-            address:
-              type: string
-              pattern: '^0x[0-9a-fA-F]{40}$'
-            signature:
-              type: string
-              description: EIP-712 over the challenge
-        - type: object
-          title: Solana wallet
-          required: [kind, address, signature]
-          properties:
-            kind:
-              const: solana
-            address:
-              type: string
-            signature:
-              type: string
-        - type: object
-          title: NEAR account
-          description: |
-            The new owner signs, with a full-access key of its account, the
-            NEP-413 message `Add <account_id> as an owner of the Euthyna account
-            <account id>` for the recipient `api.euthyna.io`, with a nonce of its
-            choice. Today an account's owners are NEAR accounts: the other kinds
-            are refused (400).
-          required: [kind, account_id, public_key, signature, nonce]
-          additionalProperties: false
-          properties:
-            kind:
-              const: near
-            account_id:
-              type: string
-            public_key:
-              type: string
-              description: ed25519:…
-            signature:
-              type: string
-              description: NEP-413 signature, base64
-            nonce:
-              type: string
-              description: The NEP-413 nonce, 32 bytes, base64
+      type: object
+      title: Wallet
+      description: |
+        The new owner signs, with a full-access key of its wallet, the NEP-413
+        message `Add <address> as an owner of the Euthyna account <account id>`
+        for the recipient `api.euthyna.io`, with a nonce of its choice.
+      required: [kind, address, public_key, signature, nonce]
+      additionalProperties: false
+      properties:
+        kind:
+          const: wallet
+        address:
+          type: string
+          description: The owner's wallet address.
+        public_key:
+          type: string
+          description: ed25519:…
+        signature:
+          type: string
+          description: NEP-413 signature, base64
+        nonce:
+          type: string
+          description: The NEP-413 nonce, 32 bytes, base64
 
     AccountCreate:
       type: object
@@ -1477,7 +1437,7 @@ components:
         name:
           type: string
           maxLength: 64
-          description: Its NEAR accounts are derived from it.
+          description: Its addresses are derived from it.
         challenge:
           type: string
           description: From `POST /v1/accounts/creation-challenge`; every owner signs with it as NEP-413 nonce.
@@ -1493,12 +1453,13 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [kind, account_id, public_key, signature]
+            required: [kind, address, public_key, signature]
             properties:
               kind:
-                const: near
-              account_id:
+                const: wallet
+              address:
                 type: string
+                description: The owner's wallet address.
               public_key:
                 type: string
                 description: ed25519:…, a full-access key of the account
@@ -1513,7 +1474,7 @@ components:
 
     Account:
       type: object
-      required: [id, name, status, vault, owner_contract, created_at]
+      required: [id, name, status, vault, multisig, created_at]
       properties:
         id:
           type: string
@@ -1524,12 +1485,12 @@ components:
           enum: [creating, active, paused, failed]
         vault:
           type: string
-          description: The vault's NEAR account.
-        owner_contract:
+          description: The vault's address.
+        multisig:
           type: string
         code_hash:
           type: string
-          description: The vault's code hash on NEAR, a build of this repository.
+          description: The vault's code hash on chain, a build of this repository.
         wallets:
           type: array
           items:
@@ -1567,11 +1528,11 @@ components:
 
     Owners:
       type: object
-      required: [owner_contract, threshold, owners]
+      required: [multisig, threshold, owners]
       properties:
-        owner_contract:
+        multisig:
           type: string
-          description: The owners' multisig contract on NEAR.
+          description: The owners' multisig.
         threshold:
           type: integer
           description: How many owners must approve an action.
@@ -1585,7 +1546,7 @@ components:
                 type: string
               kind:
                 type: string
-                enum: [passkey, evm, solana, near]
+                enum: [wallet]
               label:
                 type: string
               address:
@@ -1593,7 +1554,7 @@ components:
 
     Action:
       type: object
-      required: [id, account_id, kind, summary, status, threshold, owner_contract, proposal_id, payloads, signatures, rule_change, transactions, failure, created_at, expires_at]
+      required: [id, account_id, kind, summary, status, threshold, multisig, proposal_id, payloads, signatures, rule_change, transactions, failure, created_at, expires_at]
       properties:
         id:
           type: string
@@ -1602,9 +1563,9 @@ components:
         kind:
           type: string
           description: What the owners decide (`role.put`, `role.delete`, `membership.grant`, `membership.revoke`).
-        owner_contract:
+        multisig:
           type: string
-          description: The owners' multisig contract on NEAR (for a suspension, the vault, whose council acts at once).
+          description: The owners' multisig (a suspension is signed by the vault's council, at once).
         proposal_id:
           type: [integer, 'null']
           description: The multisig's proposal, once the first owner proposed it.
@@ -1652,7 +1613,7 @@ components:
               enum: [queued, executed, vetoed, expired]
         transactions:
           type: array
-          description: The NEAR transactions Euthyna relayed for this action.
+          description: The transactions Euthyna relayed for this action.
           items:
             type: string
         failure:
@@ -1664,7 +1625,7 @@ components:
     Payload:
       oneOf:
         - type: object
-          title: NEAR delegate (NEP-366)
+          title: Delegate action (NEP-366)
           description: |
             Sign a NEP-366 delegate action from `owner_id` to `receiver_id`
             with exactly these function calls (same order, arguments, gas and
@@ -1677,7 +1638,7 @@ components:
             owner_id:
               type: string
             kind:
-              const: near_delegate
+              const: delegate
             receiver_id:
               type: string
             actions:
@@ -1780,7 +1741,7 @@ components:
             properties:
               account:
                 type: string
-                description: The member's NEAR account.
+                description: The member's address.
               kind:
                 type: string
                 enum: [agent, human]
@@ -2120,13 +2081,13 @@ components:
 
     Agent:
       type: object
-      required: [id, name, near_account, status, roles, created_at]
+      required: [id, name, address, status, roles, created_at]
       properties:
         id:
           type: string
         name:
           type: string
-        near_account:
+        address:
           type: string
         status:
           type: string
@@ -2141,13 +2102,19 @@ components:
           type: string
           format: date-time
 
-    NearTransaction:
+    AgentTransaction:
       type: object
       additionalProperties: false
-      required: [near_transaction]
+      required: [transaction]
       properties:
+        transaction:
+          type: string
+          description: The hash of the agent's transaction on the vault.
+          pattern: '^[1-9A-HJ-NP-Za-km-z]{32,64}$'
         near_transaction:
           type: string
+          deprecated: true
+          description: The former name of `transaction`, still read.
           pattern: '^[1-9A-HJ-NP-Za-km-z]{32,64}$'
 
     Invoice:

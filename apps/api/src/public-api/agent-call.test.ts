@@ -47,3 +47,14 @@ describe("an agent's call", () => {
     expect(operationIdBytes("0a".repeat(32))).toHaveLength(32);
   });
 });
+
+describe("an authorization's transaction", () => {
+  it("is read under its name, or the former one, never two different ones", async () => {
+    const { nearTransactionSchema } = await import("./agent-call.js");
+    const hash = "1".repeat(43);
+    expect(nearTransactionSchema.parse({ transaction: hash })).toEqual({ transaction: hash });
+    expect(nearTransactionSchema.parse({ near_transaction: hash })).toEqual({ transaction: hash });
+    expect(nearTransactionSchema.safeParse({ transaction: hash, near_transaction: "2".repeat(43) }).success).toBe(false);
+    expect(nearTransactionSchema.safeParse({}).success).toBe(false);
+  });
+});

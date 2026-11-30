@@ -484,7 +484,7 @@ export class HttpAgentApi implements AgentApiGateway {
   async recordAuthorization(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>> {
     const result = await this.request(`/v1/operations/${operationPathId(opId)}/authorization`, {
       method: "PUT",
-      body: JSON.stringify({ near_transaction: nearTransactionHash }),
+      body: JSON.stringify({ transaction: nearTransactionHash }),
     });
     if (result.status !== 200) throw new Error(apiError(result.body, "authorization registration failed"));
     return result.body;
@@ -493,7 +493,7 @@ export class HttpAgentApi implements AgentApiGateway {
   async recordCancellation(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>> {
     const result = await this.request(`/v1/operations/${operationPathId(opId)}/cancellation`, {
       method: "PUT",
-      body: JSON.stringify({ near_transaction: nearTransactionHash }),
+      body: JSON.stringify({ transaction: nearTransactionHash }),
     });
     if (result.status !== 200 && result.status !== 202) throw new Error(apiError(result.body, "cancellation registration failed"));
     return result.body;

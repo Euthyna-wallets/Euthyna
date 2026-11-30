@@ -710,12 +710,15 @@ export class OmniRolesService {
     if (threshold < 1 || threshold > owners.length) throw new OmniRolesError(400, "invalid_threshold", "the threshold must be between 1 and the number of owners");
     // Kept as "creating" now: the chain takes longer than a request may wait. A failed creation
     // of the same name may be started again; the multisig or vault it left is reused.
-    const existing = await this.prisma.treasury.findUnique({ where: { organizationId_environment: { organizationId, environment: "uat" } } });
-    if (existing && !(existing.status === "failed" && existing.daoAccountId === ids.daoAccountId)) {
-      throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
+    const existing = await this.prisma.treasury.findFirst({ where: { daoAccountId: ids.daoAccountId } });
+    if (existing && !(existing.organizationId === organizationId && existing.status === "failed")) {
+      throw new OmniRolesError(409, "name_taken", "An account of this name exists already; choose another name");
     }
+    // An organization may hold several accounts: its first is also the console's ("uat").
+    const consoleAccount = await this.prisma.treasury.findUnique({ where: { organizationId_environment: { organizationId, environment: "uat" } } });
     const version = await this.latestVaultVersion();
     const data = {
+      name,
       nearNetwork: this.config.nearNetwork,
       baseChainId: PROFILE.chainId,
       daoAccountId: ids.daoAccountId,
@@ -725,7 +728,7 @@ export class OmniRolesService {
     };
     const row = existing
       ? await this.prisma.treasury.update({ where: { id: existing.id }, data })
-      : await this.prisma.treasury.create({ data: { organizationId, environment: "uat", ...data } });
+      : await this.prisma.treasury.create({ data: { organizationId, environment: consoleAccount ? `api:${ids.vaultAccountId}` : "uat", ...data } });
     const done = this.createTreasury(organizationId, name, { ...ids, council: owners, threshold }, row.id).catch(async (error: unknown) => {
       await this.prisma.treasury.update({ where: { id: row.id }, data: { status: "failed" } });
       throw error;
@@ -743,7 +746,7 @@ export class OmniRolesService {
     const existing = await this.prisma.treasury.findUnique({
       where: { organizationId_environment: { organizationId, environment: "uat" } },
     });
-    if (existing && existing.id !== rowId) throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
+    if (!rowId && existing) throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
     const council = plan.council;
     const version = await this.latestVaultVersion();
     const deposit = await this.near.viewFunction<string>(this.config.nomosId, "vault_deposit", { code_hash: version.codeHash });
@@ -1888,8 +1891,9 @@ export class OmniRolesService {
    * One vault's due work, and when it next has something due: the earliest
    * veto window still running, or null when nothing is queued.
    */
-  private async activateDue(organizationId: string): Promise<{ hashes: string[]; nextDueMs: number | null }> {
-    const treasury = await this.requireTreasury(organizationId);
+  private async activateDue(organizationId: string, account?: { vaultAccountId: string }): Promise<{ hashes: string[]; nextDueMs: number | null }> {
+    // The job passes each account it follows: an organization may hold several (made through the API).
+    const treasury = account ?? await this.requireTreasury(organizationId);
     // Fresh from the chain, never the screens' cache: a stale list would miss a rule or run one twice.
     const rules = await this.near.viewFunction<QueuedRule[]>(treasury.vaultAccountId, "list_rule_changes", { before: null, limit: 50 });
     this.noteRules(treasury.vaultAccountId, rules);
@@ -2161,9 +2165,10 @@ export class OmniRolesService {
     try {
       return await inBackground(async () => {
         // An account still being created through the API, or that failed, has nothing on chain to follow yet.
-        const treasuries = await this.prisma.treasury.findMany({ where: { status: { notIn: ["creating", "failed"] } }, select: { organizationId: true, vaultAccountId: true, daoAccountId: true } });
+        const treasuries = await this.prisma.treasury.findMany({ where: { status: { notIn: ["creating", "failed"] } }, select: { organizationId: true, vaultAccountId: true, daoAccountId: true, environment: true } });
         for (const treasury of treasuries) {
-          this.vaultOfOrganization.set(treasury.organizationId, treasury.vaultAccountId);
+          // The console's account; an organization's further accounts are the API's.
+          if (!treasury.environment?.startsWith("api:")) this.vaultOfOrganization.set(treasury.organizationId, treasury.vaultAccountId);
           // A company seen for the first time (just created, or this server just started) counts as active.
           if (!this.watched.has(treasury.vaultAccountId)) this.firstSeenAt.set(treasury.vaultAccountId, Date.now());
           this.watched.set(treasury.vaultAccountId, treasury.vaultAccountId);
@@ -2183,7 +2188,7 @@ export class OmniRolesService {
             const treasury = due[index++]!;
             const readAt = Date.now();
             try {
-              const { nextDueMs } = await this.activateDue(treasury.organizationId);
+              const { nextDueMs } = await this.activateDue(treasury.organizationId, treasury);
               // A little after the window ends: the chain's clock decides, not ours.
               const idleAt = Date.now() + (this.noticesOn() ? NOTIFIED_IDLE_RECHECK_MS : IDLE_RECHECK_MS);
               let next = nextDueMs === null ? idleAt : Math.min(nextDueMs + DUE_MARGIN_MS, idleAt);

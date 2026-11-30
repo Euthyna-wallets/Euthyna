@@ -141,12 +141,12 @@ describe("MandateAgentClient", () => {
       {
         url: `http://localhost:3000/v1/operations/${"01".repeat(32)}/authorization`,
         method: "PUT",
-        body: { near_transaction: "near-authorize" },
+        body: { transaction: "near-authorize" },
       },
       {
         url: `http://localhost:3000/v1/operations/${"01".repeat(32)}/cancellation`,
         method: "PUT",
-        body: { near_transaction: "near-cancel" },
+        body: { transaction: "near-cancel" },
       },
     ]);
   });

@@ -290,9 +290,10 @@ export interface ActionView {
   summary: string;
   status: "awaiting_signatures" | "relayed" | "executed" | "failed" | "expired";
   threshold: number;
-  owner_contract: string;
+  /** The owners' multisig. */
+  multisig: string;
   proposal_id: number | null;
-  payloads: { owner_id: string; kind: "near_delegate"; receiver_id: string; actions: ActionCall[] }[];
+  payloads: { owner_id: string; kind: "delegate"; receiver_id: string; actions: ActionCall[] }[];
   signatures: { owner_id: string; at: string | null }[];
   rule_change: { state: "queued" | "executed" | "vetoed" | "expired"; execute_after: string } | null;
   transactions: string[];
@@ -424,7 +425,7 @@ export class OwnerActions {
       return await work();
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      throw new ApiError(503, "unavailable", "The account's owners could not be read on NEAR; retry");
+      throw new ApiError(503, "unavailable", "The account's owners could not be read on chain; retry");
     }
   }
 
@@ -465,7 +466,7 @@ export class OwnerActions {
         summary: row.summary,
         status,
         threshold,
-        owner_contract: treasury.daoAccountId,
+        multisig: treasury.daoAccountId,
         proposal_id: row.proposalId,
         payloads,
         signatures: Object.entries(votes)
@@ -481,7 +482,7 @@ export class OwnerActions {
   }
 
   private payload(treasury: Treasury, owner: string, actions: ActionCall[], receiver = treasury.daoAccountId) {
-    return { owner_id: owner, kind: "near_delegate" as const, receiver_id: receiver, actions };
+    return { owner_id: owner, kind: "delegate" as const, receiver_id: receiver, actions };
   }
 
   /**
@@ -505,7 +506,7 @@ export class OwnerActions {
         summary: row.summary,
         status,
         threshold: 1,
-        owner_contract: treasury.vaultAccountId,
+        multisig: treasury.daoAccountId,
         proposal_id: null,
         payloads: status === "awaiting_signatures" ? [...council].sort().map((owner) => this.payload(treasury, owner, calls, treasury.vaultAccountId)) : [],
         signatures: [],
@@ -589,7 +590,7 @@ export class OwnerActions {
       outcome = await this.chain.relay(ownerId, signedDelegate);
     } catch (error) {
       if (proposing) await this.db.ownerAction.update({ where: { id: row.id }, data: { proposingSince: null } });
-      throw new ApiError(502, "relay_failed", `NEAR refused the relayed transaction: ${String(error).match(/[A-Za-z]*Error[^,}]{0,120}|ERR_[A-Z_]+/)?.[0] ?? "see the owner's account"}`);
+      throw new ApiError(502, "relay_failed", `The chain refused the relayed transaction: ${String(error).match(/[A-Za-z]*Error[^,}]{0,120}|ERR_[A-Z_]+/)?.[0] ?? "see the owner's account"}`);
     }
     const proposalId = proposing && outcome.failure === null ? (payload.actions[1]!.args as { id: number }).id : row.proposalId;
     await this.db.ownerAction.update({
@@ -623,9 +624,9 @@ export class OwnerActions {
     const found = await this.policyOf(organizationId, accountId);
     if (!found) return null;
     return {
-      owner_contract: found.treasury.daoAccountId,
+      multisig: found.treasury.daoAccountId,
       threshold: found.threshold,
-      owners: found.members.map((member) => ({ id: member, kind: "near" as const, label: member, address: member })),
+      owners: found.members.map((member) => ({ id: member, kind: "wallet" as const, label: member, address: member })),
     };
   }
 

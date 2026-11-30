@@ -53,8 +53,8 @@ function fixture(options: { hasAccount?: boolean | string; keyPermission?: unkno
 }
 
 const owner = (accountId: string, key: KeyPair, name: string, challenge: string) => ({
-  kind: "near" as const,
-  account_id: accountId,
+  kind: "wallet" as const,
+  address: accountId,
   public_key: key.getPublicKey().toString(),
   signature: Buffer.from(key.sign(createHash("sha256").update(serializeNep413({ message: creationMessage(name, accountId), recipient: OWNER_PROOF_RECIPIENT, nonce: Buffer.from(challenge, "base64") })).digest()).signature).toString("base64"),
 });
@@ -98,25 +98,23 @@ describe("an account made through the API", () => {
     expect(await service.create("acme", "k", { name: "Acme", challenge: mine, owners: [owner("a.testnet", key, "Acme", mine)], networks: [] })).toMatchObject({ setup_action_id: null });
   });
 
-  it("refuses a second account, a threshold above the owners, and wallets not offered", async () => {
+  it("refuses a name already taken, a threshold above the owners, and wallets not offered", async () => {
     const key = KeyPair.fromRandom("ed25519");
-    const taken = fixture({ hasAccount: true });
+    const taken = fixture({ makerError: Object.assign(new Error("taken"), { status: 409, code: "name_taken" }) });
     const c1 = (await taken.service.challenge("acme")).challenge;
-    await expect(taken.service.create("acme", "k", { name: "Acme", challenge: c1, owners: [owner("a.testnet", key, "Acme", c1)], networks: [] })).rejects.toMatchObject({ status: 409, code: "account_exists" });
+    await expect(taken.service.create("acme", "k", { name: "Acme", challenge: c1, owners: [owner("a.testnet", key, "Acme", c1)], networks: [] })).rejects.toMatchObject({ status: 409, code: "name_taken" });
     const { service } = fixture();
     const c2 = (await service.challenge("acme")).challenge;
     await expect(service.create("acme", "k", { name: "Acme", challenge: c2, threshold: 2, owners: [owner("a.testnet", key, "Acme", c2)], networks: [] })).rejects.toMatchObject({ code: "invalid_request" });
     await expect(service.create("acme", "k", { name: "Acme", challenge: c2, owners: [owner("a.testnet", key, "Acme", c2)], networks: ["polygon"] })).rejects.toMatchObject({ code: "network_unsupported" });
   });
 
-  it("may be started again after a failed creation, not while one runs", async () => {
+  it("lets an organization hold several accounts", async () => {
     const key = KeyPair.fromRandom("ed25519");
-    const failed = fixture({ hasAccount: "failed" });
-    const c1 = (await failed.service.challenge("acme")).challenge;
-    expect(await failed.service.create("acme", "k", { name: "Acme", challenge: c1, owners: [owner("a.testnet", key, "Acme", c1)], networks: [] })).toMatchObject({ id: "acc-new" });
-    const running = fixture({ hasAccount: "creating" });
-    const c2 = (await running.service.challenge("acme")).challenge;
-    await expect(running.service.create("acme", "k", { name: "Acme", challenge: c2, owners: [owner("a.testnet", key, "Acme", c2)], networks: [] })).rejects.toMatchObject({ code: "account_exists" });
+    const { service, made } = fixture({ hasAccount: true });
+    const c = (await service.challenge("acme")).challenge;
+    expect(await service.create("acme", "k", { name: "Second", challenge: c, owners: [owner("a.testnet", key, "Second", c)], networks: [] })).toMatchObject({ id: "acc-new" });
+    expect(made).toHaveLength(1);
   });
 
   it("asks for each wallet once; NEAR is the vault itself", () => {

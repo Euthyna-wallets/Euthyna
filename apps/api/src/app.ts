@@ -636,7 +636,7 @@ export function createApp({
     const agent = context.get("agent");
     const id = context.req.param("operation_id") ?? "";
     const input = await contractBody(context, nearTransactionSchema);
-    await asApiError(() => payments.recordAuthorization(agent.organizationId, agent, operationIdBytes(id), input.near_transaction));
+    await asApiError(() => payments.recordAuthorization(agent.organizationId, agent, operationIdBytes(id), input.transaction));
     omniroles?.agentActed(agent.vaultAccountId);
     return context.json(await agentOperation(agent.organizationId, agent, id));
   });
@@ -644,7 +644,7 @@ export function createApp({
     const agent = context.get("agent");
     const id = context.req.param("operation_id") ?? "";
     const input = await contractBody(context, nearTransactionSchema);
-    await asApiError(() => payments.recordCancellation(agent.organizationId, agent, operationIdBytes(id), input.near_transaction));
+    await asApiError(() => payments.recordCancellation(agent.organizationId, agent, operationIdBytes(id), input.transaction));
     omniroles?.agentActed(agent.vaultAccountId);
     return context.json(await agentOperation(agent.organizationId, agent, id), 202);
   });

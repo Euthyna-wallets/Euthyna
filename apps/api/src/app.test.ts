@@ -383,7 +383,7 @@ describe("agent and console boundaries", () => {
     expect((await app.request(`/v1/operations/0x${"01".repeat(32)}`, { headers: { "x-api-key": "key-a" } })).status).toBe(400);
   });
 
-  it("records the agent's NEAR authorization, then shows the operation signed", async () => {
+  it("records the agent's authorization (its former field name still read), then shows the operation signed", async () => {
     const { app } = testApp();
     const response = await app.request(`/v1/operations/${"01".repeat(32)}/authorization`, {
       method: "PUT",
@@ -399,7 +399,7 @@ describe("agent and console boundaries", () => {
     const response = await app.request(`/v1/operations/${"01".repeat(32)}/cancellation`, {
       method: "PUT",
       headers: headers({ "x-api-key": "key-a" }),
-      body: JSON.stringify({ near_transaction: "2".repeat(43) }),
+      body: JSON.stringify({ transaction: "2".repeat(43) }),
     });
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ status: "cancelling" });

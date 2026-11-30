@@ -62,8 +62,8 @@ describe("an account's agents", () => {
   it("lists the account's agents, with the roles the vault shows active", async () => {
     const { service } = fixture();
     expect(await service.list("acme", "acc-1")).toEqual([
-      { id: "ag-1", name: "payer", near_account: "payer.acme.testnet", status: "active", roles: ["payments"], created_at: "2026-11-01T00:00:00.000Z" },
-      { id: "ag-2", name: "old", near_account: "old.acme.testnet", status: "revoked", roles: [], created_at: "2026-11-02T00:00:00.000Z" },
+      { id: "ag-1", name: "payer", address: "payer.acme.testnet", status: "active", roles: ["payments"], created_at: "2026-11-01T00:00:00.000Z" },
+      { id: "ag-2", name: "old", address: "old.acme.testnet", status: "revoked", roles: [], created_at: "2026-11-02T00:00:00.000Z" },
     ]);
     expect(await service.list("other", "acc-1")).toBeNull();
   });
@@ -71,7 +71,7 @@ describe("an account's agents", () => {
   it("creates an agent with its account, and gives its key once", async () => {
     const { service, made } = fixture();
     const created = await service.create("acme", "acc-1", createAgentSchema.parse({ name: "Buyer", public_key: KEY, role: "payments" }));
-    expect(created).toMatchObject({ name: "Buyer", near_account: proposedAgentAccountId("Buyer", "agents.testnet", "acme"), status: "active", roles: [], agent_key: "agent-secret" });
+    expect(created).toMatchObject({ name: "Buyer", address: proposedAgentAccountId("Buyer", "agents.testnet", "acme"), status: "active", roles: [], agent_key: "agent-secret" });
     expect(made).toEqual(["agents/payments/base"]);
     await expect(service.create("acme", "acc-1", { name: "Buyer", public_key: KEY, role: "payments" })).rejects.toMatchObject({ status: 409, code: "agent_name_taken" });
     await expect(service.create("acme", "acc-2", { name: "Other", public_key: KEY, role: "payments" })).rejects.toMatchObject({ code: "account_not_active" });
