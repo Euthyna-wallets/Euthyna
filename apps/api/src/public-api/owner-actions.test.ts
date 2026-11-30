@@ -103,7 +103,7 @@ describe("a signed delegate", () => {
 
     expect(delegateMismatch(delegate({ signatureValid: false }), "dao", "alice", calls)).toMatch(/signature/);
     expect(delegateMismatch(delegate({ senderId: "mallory" }), "dao", "alice", calls)).toMatch(/from mallory/);
-    expect(delegateMismatch(delegate({ receiverId: "elsewhere" }), "dao", "alice", calls)).toMatch(/DAO/);
+    expect(delegateMismatch(delegate({ receiverId: "elsewhere" }), "dao", "alice", calls)).toMatch(/must call dao/);
     expect(delegateMismatch(delegate({ actions: delegate().actions.slice(1) }), "dao", "alice", calls)).toMatch(/2 action/);
     const voteReject = delegate();
     (voteReject.actions[1] as { argsText: string }).argsText = JSON.stringify({ id: 7, action: "VoteReject", proposal: proposal.proposal.kind });

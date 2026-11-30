@@ -44,6 +44,8 @@ Decided:
 | `GET /v1/accounts`, `GET /v1/accounts/{account_id}` | `read` |
 | `GET /v1/accounts/{account_id}/roles`, `GET /v1/accounts/{account_id}/roles/{role}` | `read` |
 | `PUT`, `DELETE /v1/accounts/{account_id}/roles/{role}`; `PUT`, `DELETE …/agents/{agent_id}/memberships/{role}` (owner actions) | `admin` |
+| `GET /v1/accounts/{account_id}/owners`; `POST …/owners`, `DELETE …/owners/{owner_id}`, `PUT …/threshold` (owner actions) | `read`; `admin` |
+| `PUT /v1/accounts/{account_id}/agents/{agent_id}/suspension` (signed by one member of the vault's council, at once) | `admin` |
 | `GET /v1/actions/{action_id}` / `POST /v1/actions/{action_id}/signatures` | `read` / `admin` |
 | `GET /v1/operations`, `GET /v1/operations/{operation_id}` (integrators) | `read` |
 | `GET /v1/webhooks` (with the `whpk_` key), `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | `read` / `admin` |
@@ -63,7 +65,9 @@ Decided:
   the DAO's and the vault's, read from NEAR (`owner_action` keeps only who
   asked, the proposal and its id). Tested end to end on a NEAR sandbox with
   the testnet factory's Sputnik build and the vault
-  (`owner-actions.integration.test.ts`).
+  (`owner-actions.integration.test.ts`): a role, an owner added with its
+  NEP-413 proof, the threshold lowered, an owner removed, a role granted,
+  then the agent suspended by the vault's council.
 - Errors, the `Idempotency-Key` store (`idempotency_record`, 24 hours) and
   CAIP-2 network names (`networks.ts`) are in place for the routes that follow.
 - Webhooks (Standard Webhooks, `v1a` Ed25519): each organization's key is

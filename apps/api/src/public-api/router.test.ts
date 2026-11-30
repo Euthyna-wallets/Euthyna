@@ -146,8 +146,8 @@ class MemoryRoles implements RoleDirectory {
 }
 
 class MemoryActions {
-  created: { kind: string; summary: string; changes: unknown[]; accountId: string }[] = [];
-  async create(input: { organizationId: string; accountId: string; kind: string; summary: string; changes: unknown[] }) {
+  created: { kind: string; summary: string; changes?: unknown[] | undefined; accountId: string }[] = [];
+  async create(input: { organizationId: string; accountId: string; kind: string; summary: string; changes?: unknown[] }) {
     if (input.organizationId !== "acme" || input.accountId !== "a1") return null;
     this.created.push(input);
     return { id: `act-${this.created.length}`, kind: input.kind, status: "awaiting_signatures" } as never;
@@ -157,6 +157,27 @@ class MemoryActions {
   }
   async sign(organizationId: string, id: string, ownerId: string) {
     return organizationId === "acme" && id === "act-1" ? ({ id, signed_by: ownerId } as never) : null;
+  }
+  calls: { method: string; input: Record<string, unknown> }[] = [];
+  private record(method: string, input: Record<string, unknown>) {
+    if (input.organizationId !== "acme" || input.accountId !== "a1") return null;
+    this.calls.push({ method, input });
+    return { id: `act-${method}`, kind: method } as never;
+  }
+  async ownersOf(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? { owner_contract: "dao.testnet", threshold: 2, owners: [] } : null;
+  }
+  async addOwner(input: Record<string, unknown>) {
+    return this.record("addOwner", input);
+  }
+  async removeOwner(input: Record<string, unknown>) {
+    return this.record("removeOwner", input);
+  }
+  async setThreshold(input: Record<string, unknown>) {
+    return this.record("setThreshold", input);
+  }
+  async suspend(input: Record<string, unknown>) {
+    return this.record("suspend", input);
   }
   async agentAccount(organizationId: string, accountId: string, agentId: string) {
     return organizationId === "acme" && accountId === "a1" && agentId === "ag-1" ? "agent-1.testnet" : null;
@@ -200,7 +221,7 @@ describe("public API v1", () => {
     const again = await put(admin, "idem-0001");
     expect(again.headers.get("idempotent-replayed")).toBe("true");
     expect(actions.created).toHaveLength(1);
-    expect(actions.created[0]!.changes.map((change) => Object.keys(change as object)[0])).toEqual(["SetRole", "SetSolanaPermissions", "SetNearPermissions"]);
+    expect(actions.created[0]!.changes!.map((change) => Object.keys(change as object)[0])).toEqual(["SetRole", "SetSolanaPermissions", "SetNearPermissions"]);
     expect((await put(admin, "idem-0001", JSON.stringify({ evm: [] }))).status).toBe(409);
     expect((await put(admin, "idem-0002", JSON.stringify({ evm: [], guard_required: true }))).status).toBe(400);
     expect((await put(admin, "idem-0003", ROLE_BODY, "/accounts/a1/roles/Bad%20Name")).status).toBe(400);
@@ -221,6 +242,30 @@ describe("public API v1", () => {
     expect(revoked.status).toBe(202);
     expect(actions.created.at(-1)?.changes).toEqual([{ RevokeMembership: { role: "payments", member: "agent-1.testnet" } }]);
     expect((await call("/accounts/a1/agents/nobody/memberships/payments", { method: "PUT", key: admin, headers: { "idempotency-key": "grant-0002" } })).status).toBe(404);
+  });
+
+  it("reads the owners and asks them to change themselves", async () => {
+    const { call, admin, reader, actions } = await setup();
+    expect(await (await call("/accounts/a1/owners", { key: reader })).json()).toEqual({ owner_contract: "dao.testnet", threshold: 2, owners: [] });
+    expect((await call("/accounts/a9/owners", { key: reader })).status).toBe(404);
+    const post = (body: unknown, idem: string) => call("/accounts/a1/owners", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const proof = { kind: "near", account_id: "carol.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln", nonce: "AAAA" };
+    expect((await post(proof, "owner-0001")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "addOwner", input: { owner: "carol.testnet", keyId: expect.any(String) } });
+    const passkey = await post({ kind: "passkey", credential_id: "x" }, "owner-0002");
+    expect(passkey.status).toBe(400);
+    expect(JSON.stringify(await passkey.json())).toContain("NEAR accounts");
+    expect((await post({ ...proof, extra: 1 }, "owner-0003")).status).toBe(400);
+    expect((await call("/accounts/a1/owners/carol.testnet", { method: "DELETE", key: admin, headers: { "idempotency-key": "owner-0004" } })).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "removeOwner", input: { owner: "carol.testnet" } });
+    const threshold = (body: string, idem: string) => call("/accounts/a1/threshold", { method: "PUT", key: admin, body, headers: { "idempotency-key": idem } });
+    expect((await threshold(JSON.stringify({ threshold: 2 }), "thresh-001")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "setThreshold", input: { threshold: 2 } });
+    expect((await threshold(JSON.stringify({ threshold: 0 }), "thresh-002")).status).toBe(400);
+    expect((await call("/accounts/a1/threshold", { method: "PUT", key: reader, body: "{}", headers: { "idempotency-key": "thresh-003" } })).status).toBe(403);
+    expect((await call("/accounts/a1/agents/ag-1/suspension", { method: "PUT", key: admin, headers: { "idempotency-key": "susp-0001" } })).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "suspend", input: { member: "agent-1.testnet" } });
+    expect((await call("/accounts/a1/agents/nobody/suspension", { method: "PUT", key: admin, headers: { "idempotency-key": "susp-0002" } })).status).toBe(404);
   });
 
   it("shows an action and takes an owner's signed delegate", async () => {

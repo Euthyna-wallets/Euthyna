@@ -1,9 +1,11 @@
 import type { PrismaClient } from "@euthyna/db";
-import { proposalArgs, type RuleChange, type VaultCall } from "@euthyna/sdk/roles";
+import { PROPOSAL_MARKER, proposalArgs, type RuleChange, type VaultCall } from "@euthyna/sdk/roles";
+import { verifySignature } from "@near-wallet-selector/core";
 import { z } from "zod";
 
 import { ChequeError, decodeDelegate, type DecodedDelegate } from "../market/cheque.js";
 import { ApiError } from "./errors.js";
+import { candidates, executedChanges } from "./roles.js";
 
 /**
  * Owner actions (`Action` in api/openapi.yaml): what only an account's owners
@@ -217,6 +219,14 @@ export interface OwnerChain {
 /** Gas each delegate's call takes; the proposer's two fit in one relayed transaction. */
 const PROPOSE_GAS = 20_000_000_000_000n;
 const VOTE_GAS = 250_000_000_000_000n;
+const SUSPEND_GAS = 20_000_000_000_000n;
+export const SUSPEND = "agent.suspend";
+/** At most this many roles in one suspension: one relayed transaction. */
+const MAX_SUSPEND_ROLES = 10;
+const MAX_OWNERS = 20;
+export const OWNER_PROOF_RECIPIENT = "api.euthyna.io";
+/** What a new owner signs (NEP-413) to show it holds its account, for this account only. */
+export const ownerProofMessage = (owner: string, accountId: string) => `Add ${owner} as an owner of the Euthyna account ${accountId}`;
 /** How long an action waits for its proposal before it expires. */
 const ACTION_DAYS = 7;
 /** Relayed transactions Euthyna pays per organization per day. */
@@ -250,7 +260,7 @@ function canonical(value: unknown): string {
 export function delegateMismatch(delegate: DecodedDelegate, dao: string, owner: string, expected: ActionCall[]): string | null {
   if (!delegate.signatureValid) return "the signature does not match the delegate";
   if (delegate.senderId !== owner) return `the delegate is from ${delegate.senderId}, not ${owner}`;
-  if (delegate.receiverId !== dao) return `the delegate must call the DAO ${dao}`;
+  if (delegate.receiverId !== dao) return `the delegate must call ${dao}`;
   if (delegate.actions.length !== expected.length) return `the delegate must have ${expected.length} action(s)`;
   for (const [index, call] of expected.entries()) {
     const signed = delegate.actions[index]!;
@@ -338,11 +348,33 @@ export class OwnerActions {
     return agent?.nearAccountId ?? null;
   }
 
-  async create(input: { organizationId: string; accountId: string; kind: string; summary: string; changes: RuleChange[]; keyId: string }): Promise<ActionView | null> {
+  /**
+   * A decision for the owners: rule changes to the vault, a change to the DAO itself, or (for the
+   * vault's council, at once) a suspension.
+   */
+  async create(input: {
+    organizationId: string;
+    accountId: string;
+    kind: string;
+    summary: string;
+    keyId: string;
+    changes?: RuleChange[];
+    daoKind?: unknown;
+    suspend?: { member: string; roles: string[] };
+  }): Promise<ActionView | null> {
     const treasury = await this.treasury(input.organizationId, input.accountId);
     if (!treasury) return null;
-    const calls: VaultCall[] = input.changes.map((change) => ({ method: "queue_rule_change", change }));
-    const proposal = proposalArgs(treasury.vaultAccountId, input.summary, calls);
+    let proposal: unknown;
+    if (input.changes) {
+      const calls: VaultCall[] = input.changes.map((change) => ({ method: "queue_rule_change", change }));
+      proposal = proposalArgs(treasury.vaultAccountId, input.summary, calls);
+    } else if (input.daoKind) {
+      proposal = { proposal: { description: `${PROPOSAL_MARKER} ${input.summary}`, kind: input.daoKind } };
+    } else if (input.suspend) {
+      proposal = { suspend: input.suspend };
+    } else {
+      throw new Error("an action needs changes, a DAO change or a suspension");
+    }
     const row = await this.db.ownerAction.create({
       data: {
         organizationId: input.organizationId,
@@ -370,11 +402,12 @@ export class OwnerActions {
       return await work();
     } catch (error) {
       if (error instanceof ApiError) throw error;
-      throw new ApiError(503, "unavailable", "The account's DAO could not be read on NEAR; retry");
+      throw new ApiError(503, "unavailable", "The account's owners could not be read on NEAR; retry");
     }
   }
 
   private async view(row: ActionRow, treasury: Treasury): Promise<ActionView> {
+    if (row.kind === SUSPEND) return this.suspensionView(row, treasury);
     return this.read(async () => {
       const policy = await this.chain.view<DaoPolicy>(treasury.daoAccountId, "get_policy", {});
       const { members, threshold } = owners(policy);
@@ -422,14 +455,49 @@ export class OwnerActions {
     });
   }
 
-  private payload(treasury: Treasury, owner: string, actions: ActionCall[]) {
-    return { owner_id: owner, kind: "near_delegate" as const, receiver_id: treasury.daoAccountId, actions };
+  private payload(treasury: Treasury, owner: string, actions: ActionCall[], receiver = treasury.daoAccountId) {
+    return { owner_id: owner, kind: "near_delegate" as const, receiver_id: receiver, actions };
+  }
+
+  /**
+   * A suspension is the vault council's, not the DAO's: any one council member stops the agent at
+   * once (`suspend_member`, no delay). It is done when the vault shows every one of its roles inactive.
+   */
+  private async suspensionView(row: ActionRow, treasury: Treasury): Promise<ActionView> {
+    return this.read(async () => {
+      const { member, roles } = (row.proposal as { suspend: { member: string; roles: string[] } }).suspend;
+      const [council, memberships] = await Promise.all([
+        this.chain.view<string[]>(treasury.vaultAccountId, "council", {}),
+        Promise.all(roles.map((role) => this.chain.view<{ active: boolean } | null>(treasury.vaultAccountId, "get_membership", { role, member }, "optimistic"))),
+      ]);
+      const active = roles.filter((_, index) => memberships[index]?.active === true);
+      let status: ActionView["status"] = active.length === 0 ? "executed" : this.now() > row.expiresAt ? "expired" : "awaiting_signatures";
+      const calls = active.map((role): ActionCall => ({ method_name: "suspend_member", args: { role, member }, gas: SUSPEND_GAS.toString(), deposit: "0" }));
+      return {
+        id: row.id,
+        account_id: row.treasuryId,
+        kind: row.kind,
+        summary: row.summary,
+        status,
+        threshold: 1,
+        owner_contract: treasury.vaultAccountId,
+        proposal_id: null,
+        payloads: status === "awaiting_signatures" ? [...council].sort().map((owner) => this.payload(treasury, owner, calls, treasury.vaultAccountId)) : [],
+        signatures: [],
+        rule_change: null,
+        transactions: row.transactions,
+        failure: row.failure,
+        created_at: row.createdAt.toISOString(),
+        expires_at: row.expiresAt.toISOString(),
+      };
+    });
   }
 
   /** The vault's entry for the first change this action queued, once the DAO ran it. */
   private async ruleChange(treasury: Treasury, row: ActionRow): Promise<ActionView["rule_change"]> {
-    const first = (row.proposal as { proposal: { kind: { FunctionCall: { actions: { args: string }[] } } } }).proposal.kind.FunctionCall.actions[0];
-    if (!first) return null;
+    const call = (row.proposal as { proposal: { kind: { FunctionCall?: { receiver_id: string; actions: { method_name: string; args: string }[] } } } }).proposal.kind.FunctionCall;
+    const first = call?.receiver_id === treasury.vaultAccountId ? call.actions[0] : undefined;
+    if (!first || first.method_name !== "queue_rule_change") return null;
     const change = (JSON.parse(Buffer.from(first.args, "base64").toString("utf8")) as { change: unknown }).change;
     const rules = await this.chain.view<QueuedRule[]>(treasury.vaultAccountId, "list_rule_changes", { before: null, limit: 50 }, "optimistic");
     const created = BigInt(row.createdAt.getTime()) * 1_000_000n;
@@ -464,7 +532,7 @@ export class OwnerActions {
     if (current.status !== "awaiting_signatures") throw new ApiError(409, "action_closed", `This action is ${current.status}`);
     const payload = current.payloads.find((item) => item.owner_id === ownerId);
     if (!payload) throw new ApiError(403, "not_an_owner", `${ownerId} is not an owner who may still sign this action`);
-    const mismatch = delegateMismatch(delegate, treasury.daoAccountId, ownerId, payload.actions);
+    const mismatch = delegateMismatch(delegate, payload.receiver_id, ownerId, payload.actions);
     if (mismatch) throw new ApiError(400, "invalid_signature", mismatch);
 
     // Checked before Euthyna pays for it; NEAR checks all of it again.
@@ -473,15 +541,16 @@ export class OwnerActions {
       if (!key) throw new ApiError(400, "invalid_signature", "The key that signed is not a key of the owner's account");
       const deposits = payload.actions.some((call) => call.deposit !== "0");
       const usable = key.permission === "FullAccess" ||
-        (!deposits && key.permission.FunctionCall.receiver_id === treasury.daoAccountId &&
-          (key.permission.FunctionCall.method_names.length === 0 || key.permission.FunctionCall.method_names.includes("act_proposal")));
+        (!deposits && key.permission.FunctionCall.receiver_id === payload.receiver_id &&
+          payload.actions.every((call) => (key.permission as { FunctionCall: { method_names: string[] } }).FunctionCall.method_names.length === 0 ||
+            (key.permission as { FunctionCall: { method_names: string[] } }).FunctionCall.method_names.includes(call.method_name)));
       if (!usable) throw new ApiError(400, "invalid_signature", "This key cannot sign these calls (a full-access key is needed to propose)");
       if (delegate.nonce <= key.nonce) throw new ApiError(400, "invalid_signature", "The delegate's nonce was already used; sign again");
       if (delegate.maxBlockHeight <= height) throw new ApiError(400, "invalid_signature", "The delegate has expired; sign again");
     });
     if (!this.allowRelay(organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed signatures for this organization today");
 
-    const proposing = row.proposalId === null;
+    const proposing = row.kind !== SUSPEND && row.proposalId === null;
     if (proposing) {
       // One proposer: a second owner signing at the same time waits for the proposal and votes.
       const claimed = await this.db.ownerAction.updateMany({
@@ -508,8 +577,117 @@ export class OwnerActions {
       },
     });
     if (outcome.failure) {
-      throw new ApiError(422, "relay_refused", `The DAO refused the call (${outcome.failure}); nothing was decided. Fetch the action and sign again.`);
+      throw new ApiError(422, "relay_refused", `${row.kind === SUSPEND ? "The vault" : "The owners' multisig"} refused the call (${outcome.failure}); nothing was decided. Fetch the action and sign again.`);
     }
     return this.get(organizationId, id);
+  }
+
+  // -------------------------------------------------------------------------
+  // The owners themselves
+  // -------------------------------------------------------------------------
+
+  private async policyOf(organizationId: string, accountId: string) {
+    const treasury = await this.treasury(organizationId, accountId);
+    if (!treasury) return null;
+    const policy = await this.read(() => this.chain.view<DaoPolicy>(treasury.daoAccountId, "get_policy", {}));
+    return { treasury, policy, ...owners(policy) };
+  }
+
+  /** `Owners`: the DAO's owners and its threshold, as the DAO holds them. */
+  async ownersOf(organizationId: string, accountId: string) {
+    const found = await this.policyOf(organizationId, accountId);
+    if (!found) return null;
+    return {
+      owner_contract: found.treasury.daoAccountId,
+      threshold: found.threshold,
+      owners: found.members.map((member) => ({ id: member, kind: "near" as const, label: member, address: member })),
+    };
+  }
+
+  /** The one group role that holds the owners: changes to owners and threshold go there. */
+  private ownersRole(policy: DaoPolicy) {
+    const roles = policy.roles.filter((role) => (role.kind as { Group?: string[] } | null)?.Group && owners({ ...policy, roles: [role] }).members.length > 0);
+    if (roles.length !== 1) throw new ApiError(409, "owners_unsupported", "This account's owners are set up in more than one group; change them in the console");
+    return roles[0]!;
+  }
+
+  /** A new owner proves it holds a full-access key of its NEAR account, for this account (NEP-413). */
+  async addOwner(input: { organizationId: string; accountId: string; keyId: string; owner: string; publicKey: string; signature: string; nonce: string }) {
+    const found = await this.policyOf(input.organizationId, input.accountId);
+    if (!found) return null;
+    if (found.members.includes(input.owner)) throw new ApiError(409, "already_an_owner", `${input.owner} is already an owner`);
+    if (found.members.length >= MAX_OWNERS) throw new ApiError(409, "too_many_owners", `At most ${MAX_OWNERS} owners`);
+    const nonce = Buffer.from(input.nonce, "base64");
+    if (nonce.length !== 32) throw new ApiError(400, "invalid_request", "nonce: 32 bytes, base64");
+    let valid = false;
+    try {
+      valid = verifySignature({ publicKey: input.publicKey, signature: input.signature, message: ownerProofMessage(input.owner, input.accountId), nonce, recipient: OWNER_PROOF_RECIPIENT });
+    } catch {
+      valid = false;
+    }
+    if (!valid) throw new ApiError(400, "invalid_proof", "The NEP-413 signature does not match the message for this account");
+    const key = await this.read(() => this.chain.accessKey(input.owner, input.publicKey));
+    if (key?.permission !== "FullAccess") throw new ApiError(400, "invalid_proof", `The key is not a full-access key of ${input.owner}`);
+    const role = this.ownersRole(found.policy);
+    return this.create({
+      organizationId: input.organizationId,
+      accountId: input.accountId,
+      keyId: input.keyId,
+      kind: "owner.add",
+      summary: `Add ${input.owner} as an owner`,
+      daoKind: { AddMemberToRole: { member_id: input.owner, role: role.name } },
+    });
+  }
+
+  async removeOwner(input: { organizationId: string; accountId: string; keyId: string; owner: string }) {
+    const found = await this.policyOf(input.organizationId, input.accountId);
+    if (!found) return null;
+    if (!found.members.includes(input.owner)) throw new ApiError(404, "not_found", `${input.owner} is not an owner`);
+    // Never fewer owners than it takes to decide: the account would be locked.
+    if (found.members.length - 1 < Math.max(1, found.threshold)) {
+      throw new ApiError(409, "threshold_too_high", `Lower the threshold (${found.threshold}) before removing an owner`);
+    }
+    const role = this.ownersRole(found.policy);
+    return this.create({
+      organizationId: input.organizationId,
+      accountId: input.accountId,
+      keyId: input.keyId,
+      kind: "owner.remove",
+      summary: `Remove ${input.owner} as an owner`,
+      daoKind: { RemoveMemberFromRole: { member_id: input.owner, role: role.name } },
+    });
+  }
+
+  async setThreshold(input: { organizationId: string; accountId: string; keyId: string; threshold: number }) {
+    const found = await this.policyOf(input.organizationId, input.accountId);
+    if (!found) return null;
+    if (input.threshold > found.members.length) throw new ApiError(409, "threshold_too_high", `There are ${found.members.length} owners`);
+    // The owners' role must follow the DAO's default policy for the change to be theirs.
+    const role = this.ownersRole(found.policy);
+    if (Object.keys(role.vote_policy).length > 0) throw new ApiError(409, "owners_unsupported", "The owners' role has its own vote policy; change it in the console");
+    return this.create({
+      organizationId: input.organizationId,
+      accountId: input.accountId,
+      keyId: input.keyId,
+      kind: "threshold.set",
+      summary: `${input.threshold} owner(s) decide`,
+      daoKind: { ChangePolicyUpdateDefaultVotePolicy: { vote_policy: { weight_kind: "RoleWeight", quorum: "0", threshold: String(input.threshold) } } },
+    });
+  }
+
+  /** Stops the agent in every role it holds now, as soon as one council member signs. */
+  async suspend(input: { organizationId: string; accountId: string; keyId: string; member: string }) {
+    const treasury = await this.treasury(input.organizationId, input.accountId);
+    if (!treasury) return null;
+    const roles = await this.read(async () => {
+      const held = [...candidates(await executedChanges((account, method, args) => this.chain.view(account, method, args), treasury.vaultAccountId)).entries()]
+        .filter(([, members]) => members.has(input.member))
+        .map(([role]) => role);
+      const memberships = await Promise.all(held.map((role) => this.chain.view<{ active: boolean } | null>(treasury.vaultAccountId, "get_membership", { role, member: input.member }, "optimistic")));
+      return held.filter((_, index) => memberships[index]?.active === true).sort();
+    });
+    if (roles.length === 0) throw new ApiError(409, "nothing_to_suspend", "The agent holds no active role on this account");
+    if (roles.length > MAX_SUSPEND_ROLES) throw new ApiError(409, "too_many_roles", `More than ${MAX_SUSPEND_ROLES} roles: suspend them from the console`);
+    return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}`, suspend: { member: input.member, roles } });
   }
 }
