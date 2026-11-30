@@ -451,6 +451,17 @@ impl Vault {
         change: RuleChange,
         proposed_by: AccountId,
     ) -> QueuedRuleChange {
+        self.enqueue_rule_change_after(change, proposed_by, self.rule_delay_ns)
+    }
+
+    /// Queued behind `delay_ns` (the owners' delay for their own changes), with the same time
+    /// left to run it as any rule.
+    pub(crate) fn enqueue_rule_change_after(
+        &mut self,
+        change: RuleChange,
+        proposed_by: AccountId,
+        delay_ns: u64,
+    ) -> QueuedRuleChange {
         self.rule_sequence = self.rule_sequence.saturating_add(1);
         let now = env::block_timestamp();
         let queue_id = self.queue_id(self.rule_sequence, &change);
@@ -459,8 +470,10 @@ impl Vault {
             change,
             proposed_by,
             queued_at_ns: U64(now),
-            execute_after_ns: U64(now.saturating_add(self.rule_delay_ns)),
-            expires_at_ns: U64(now.saturating_add(self.rule_expiration_ns)),
+            execute_after_ns: U64(now.saturating_add(delay_ns)),
+            expires_at_ns: U64(now
+                .saturating_add(delay_ns)
+                .saturating_add(self.rule_expiration_ns.saturating_sub(self.rule_delay_ns))),
             state: RuleChangeState::Queued,
             vetoed_by: None,
         };
@@ -1778,6 +1791,11 @@ impl Vault {
             RuleChange::SetEvmExecutor { chain_id, executor } => {
                 sponsored::set_executor(chain_id, executor);
             }
+            RuleChange::SetOwners { owners } => {
+                owners::store_owners(&owners);
+                env::log_str("OMNIROLES_OWNERS_SET");
+            }
+            RuleChange::SetOwnerDelay { seconds } => owners::store_delay(seconds.0),
             RuleChange::SetRuleDelay { seconds } => {
                 let minimum = if self.settlement_config.mainnet {
                     86_400
@@ -1973,6 +1991,10 @@ impl Vault {
             | RuleChange::RemoveStandingOrder { .. }
             | RuleChange::SetBankSignerSource { .. }) => {
                 Self::validate_bank_rule(change);
+            }
+            // Only `owner_act` queues these, behind the owners' delay: never `queue_rule_change`.
+            RuleChange::SetOwners { .. } | RuleChange::SetOwnerDelay { .. } => {
+                env::panic_str("ERR_OWNER_CHANGE_BY_OWNER_ACT")
             }
             RuleChange::SetRuleDelay { seconds } => {
                 require!(seconds.0 >= 60, "ERR_RULE_DELAY_TOO_SHORT");

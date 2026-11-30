@@ -23,6 +23,9 @@ const DOMAIN: &str = "euthyna:vault-owners:v1";
 const NEP413_TAG: u32 = 2_147_484_061;
 const KEY_OWNERS: &[u8] = b"own:s";
 const KEY_USED: &[u8] = b"own:u:";
+const KEY_DELAY: &[u8] = b"own:d";
+/// The longest an owner change may wait.
+const MAX_DELAY_SECONDS: u64 = 90 * 86_400;
 const MAX_OWNERS: usize = 20;
 const MAX_CALLS: usize = 16;
 const MAX_CALLS_TGAS: u64 = 250;
@@ -63,8 +66,11 @@ pub struct OwnerCall {
 pub enum OwnerAction {
     /// One receipt, in order, all or nothing.
     Calls { calls: Vec<OwnerCall> },
-    /// Replaces the owners and the threshold at once.
+    /// Replaces the owners and the threshold; behind the owners' delay when there is one.
     SetOwners { owners: Owners },
+    /// How long owner changes wait from now on (0: at once), during which the council may veto;
+    /// itself behind the current delay.
+    SetOwnerDelay { seconds: U64 },
 }
 
 /// One owner's NEP-413 signature over the action's challenge.
@@ -130,6 +136,24 @@ pub(crate) fn validate_owners(owners: &Owners) {
 pub(crate) fn store_owners(owners: &Owners) {
     validate_owners(owners);
     env::storage_write(KEY_OWNERS, &borsh::to_vec(owners).unwrap());
+}
+
+pub(crate) fn store_delay(seconds: u64) {
+    require!(seconds <= MAX_DELAY_SECONDS, "ERR_OWNER_DELAY");
+    env::storage_write(KEY_DELAY, &seconds.to_le_bytes());
+    env::log_str(&format!("OMNIROLES_OWNER_DELAY:{seconds}"));
+}
+
+fn owner_delay_seconds() -> u64 {
+    env::storage_read(KEY_DELAY)
+        .map(|bytes| {
+            u64::from_le_bytes(
+                bytes
+                    .try_into()
+                    .unwrap_or_else(|_| env::panic_str("ERR_OWNERS_STATE")),
+            )
+        })
+        .unwrap_or(0)
 }
 
 /// The hash of a NEP-413 message, as a wallet signs it.
@@ -256,11 +280,21 @@ impl Vault {
                 )
             }
             OwnerAction::SetOwners { owners } => {
-                store_owners(&owners);
-                env::log_str("OMNIROLES_OWNERS_SET");
+                validate_owners(&owners);
+                self.owner_change(RuleChange::SetOwners { owners });
+                None
+            }
+            OwnerAction::SetOwnerDelay { seconds } => {
+                require!(seconds.0 <= MAX_DELAY_SECONDS, "ERR_OWNER_DELAY");
+                self.owner_change(RuleChange::SetOwnerDelay { seconds });
                 None
             }
         }
+    }
+
+    /// How long a change to the owners waits, in seconds (0: at once).
+    pub fn get_owner_delay(&self) -> U64 {
+        U64(owner_delay_seconds())
     }
 
     /// After an action's calls: frees its id when they failed (nothing of them was kept).
@@ -289,6 +323,21 @@ impl Vault {
 }
 
 impl Vault {
+    /// At once without a delay; else queued like a rule, behind the owners' delay, under the
+    /// council's veto, and run by `execute_rule_change` once due.
+    fn owner_change(&mut self, change: RuleChange) {
+        let delay = owner_delay_seconds();
+        if delay == 0 {
+            self.apply_rule_change(change, env::block_timestamp());
+        } else {
+            self.enqueue_rule_change_after(
+                change,
+                env::current_account_id(),
+                delay.saturating_mul(1_000_000_000),
+            );
+        }
+    }
+
     fn challenge(
         &self,
         action_id: &[u8; 32],
@@ -596,6 +645,80 @@ mod tests {
                 vault("dao.sputnikv2.testnet", Some(owners(&[&key(1)], 1)));
             },
             "ERR_OWNER_IS_THE_VAULT",
+        );
+    }
+
+    #[test]
+    fn with_a_delay_owner_changes_wait_and_the_council_may_veto() {
+        let (a, b, c) = (key(1), key(2), key(3));
+        let mut v = vault(VAULT, Some(owners(&[&a, &b], 1)));
+        assert_eq!(v.get_owner_delay(), U64(0));
+        // Setting the delay waits for the current one: none, so at once.
+        let delay = OwnerAction::SetOwnerDelay {
+            seconds: U64(3_600),
+        };
+        let approvals = vec![approve(&v, &a, ID, 50, &delay, VAULT)];
+        context("relayer.testnet", 10);
+        v.owner_act(ID.into(), U64(50), delay, approvals);
+        assert_eq!(v.get_owner_delay(), U64(3_600));
+        // Now a change of owners is queued, not applied.
+        let id2 = "0202020202020202020202020202020202020202020202020202020202020202";
+        let set = OwnerAction::SetOwners {
+            owners: owners(&[&c], 1),
+        };
+        let approvals = vec![approve(&v, &a, id2, 50, &set, VAULT)];
+        context("relayer.testnet", 20);
+        v.owner_act(id2.into(), U64(50), set, approvals);
+        assert_eq!(v.get_owners(), Some(owners(&[&a, &b], 1)));
+        let queued = v.list_rule_changes(None, Some(1))[0].clone();
+        assert!(matches!(queued.change, RuleChange::SetOwners { .. }));
+        assert_eq!(queued.execute_after_ns.0, 20 + 3_600 * 1_000_000_000);
+        assert_eq!(queued.proposed_by, VAULT.parse::<AccountId>().unwrap());
+        // On time, anyone runs it.
+        let id = queued.queue_id;
+        context("anyone.testnet", 20 + 3_600 * 1_000_000_000);
+        let _ = v.execute_rule_change(id);
+        assert_eq!(v.get_owners(), Some(owners(&[&c], 1)));
+    }
+
+    #[test]
+    fn the_council_vetoes_a_queued_owner_change_and_no_one_queues_one_directly() {
+        let (a, c) = (key(1), key(3));
+        let mut v = vault(VAULT, Some(owners(&[&a], 1)));
+        let delay = OwnerAction::SetOwnerDelay {
+            seconds: U64(3_600),
+        };
+        let approvals = vec![approve(&v, &a, ID, 50, &delay, VAULT)];
+        context("relayer.testnet", 10);
+        v.owner_act(ID.into(), U64(50), delay, approvals);
+        let id2 = "0202020202020202020202020202020202020202020202020202020202020202";
+        let set = OwnerAction::SetOwners {
+            owners: owners(&[&c], 1),
+        };
+        let approvals = vec![approve(&v, &a, id2, 50, &set, VAULT)];
+        v.owner_act(id2.into(), U64(50), set, approvals);
+        let queued = v.list_rule_changes(None, Some(1))[0].clone();
+        context("council.testnet", 11);
+        v.veto_rule_change(queued.queue_id);
+        context("anyone.testnet", 10 + 3_600 * 1_000_000_000);
+        let id = queued.queue_id;
+        let mut vetoed = v;
+        panics(
+            move || {
+                let _ = vetoed.execute_rule_change(id);
+            },
+            "",
+        );
+        // queue_rule_change never takes an owner change, even from the vault's owner.
+        let mut direct = vault(VAULT, Some(owners(&[&a], 1)));
+        context(VAULT, 1);
+        panics(
+            move || {
+                direct.queue_rule_change(RuleChange::SetOwners {
+                    owners: owners(&[&c], 1),
+                });
+            },
+            "ERR_OWNER_CHANGE_BY_OWNER_ACT",
         );
     }
 }

@@ -303,6 +303,42 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/accounts/{account_id}/owner-delay:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    put:
+      tags: [Owners]
+      operationId: setOwnerDelay
+      summary: How long owner changes wait, under the council's veto
+      description: |
+        For an account whose vault is its own multisig. With a delay, adding
+        or removing an owner and changing the threshold or this delay wait
+        that long, as a rule change the security council may veto; 0 applies
+        them at once. Changing the delay waits for the current one.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [seconds]
+              properties:
+                seconds:
+                  type: integer
+                  minimum: 0
+                  maximum: 7776000
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
   /v1/accounts/{account_id}/threshold:
     parameters:
       - $ref: '#/components/parameters/AccountId'
@@ -1623,6 +1659,9 @@ components:
         threshold:
           type: integer
           description: How many owners must approve an action.
+        owner_change_delay_seconds:
+          type: integer
+          description: When the vault is its own multisig, how long owner changes wait (0 at once).
         owners:
           type: array
           items:
