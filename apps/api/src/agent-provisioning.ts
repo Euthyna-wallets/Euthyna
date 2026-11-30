@@ -154,13 +154,14 @@ export class AgentProvisioningService {
         throw error;
       }
     }
-    // The new key is read with finality "final": wait a few blocks before failing.
-    let attestation = await this.attestation(expectation);
-    for (let attempt = 0; !attestation.valid && attempt < 8; attempt += 1) {
+    // The new key is read with finality "final": wait a few blocks before failing. Until then the
+    // account itself may not be visible yet ("does not exist while viewing"): that is not a failure.
+    let attestation = await this.attestationOrNone(expectation);
+    for (let attempt = 0; !attestation?.valid && attempt < 8; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, this.attestationRetryMs));
-      attestation = await this.attestation(expectation);
+      attestation = await this.attestationOrNone(expectation);
     }
-    if (!attestation.valid) {
+    if (!attestation?.valid) {
       await this.complete(agent.id, false, transactionHash);
       throw new AgentProvisioningError(422, "agent_key_attestation_failed", "provisioned account key does not match the restricted policy");
     }
@@ -254,6 +255,16 @@ export class AgentProvisioningService {
       await this.near.callFunction(sealedAccountId, "add_credit", { vault: vaultAccountId }, "10000000000000", (target - current).toString());
     } catch (error) {
       console.warn(JSON.stringify({ event: "sealed_credit.failed", vault: vaultAccountId, message: String(error).slice(0, 160) }));
+    }
+  }
+
+  /** The attestation, or null while the new account is not visible at a final block yet. */
+  private async attestationOrNone(expectation: AgentAccessKeyExpectation): Promise<AgentAccessKeyAttestation | null> {
+    try {
+      return await this.attestation(expectation);
+    } catch (error) {
+      if (/does not exist|UNKNOWN_ACCOUNT/i.test(String(error))) return null;
+      throw error;
     }
   }
 
