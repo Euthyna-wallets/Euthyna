@@ -5,6 +5,7 @@ import { AGENT_FUNCTION_CALL_METHODS, proposedAgentAccountId } from "@euthyna/sd
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AgentProvisioningService } from "./agent-provisioning.js";
+import { KeyPair } from "near-api-js";
 import type { NearClient } from "./near.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
@@ -21,13 +22,39 @@ describe.skipIf(!databaseUrl)("AgentProvisioningService against PostgreSQL", () 
     await prisma.$disconnect();
   });
 
+  it("waits for a new account to be visible at a final block, as for its key", async () => {
+    const organizationId = randomUUID();
+    const authUserId = randomUUID();
+    const agentId = randomUUID();
+    const agentName = `Late ${agentId.slice(0, 8)}`;
+    const publicKey = KeyPair.fromRandom("ed25519").getPublicKey().toString();
+    let reads = 0;
+    const near = {
+      provisionFunctionCallAccount: async () => "near-provision-hash",
+      // As NEAR answers for an account created a block ago, read at a final block: not there yet.
+      getAccessKeys: async () => {
+        reads += 1;
+        if (reads <= 2) throw new Error(`NEAR RPC Server error: "account ${agentName} does not exist while viewing"`);
+        return { keys: [{ public_key: publicKey, access_key: { permission: { FunctionCall: { allowance: null, receiver_id: "vault.testnet", method_names: [...AGENT_FUNCTION_CALL_METHODS] } } } }] };
+      },
+    } as unknown as NearClient;
+    await prisma.organization.create({ data: { id: organizationId, name: "Late Org", slug: `late-${organizationId}`, createdAt: new Date() } });
+    await prisma.user.create({ data: { id: authUserId, name: "Agent", email: `${authUserId}@agents.mandateos.invalid`, emailVerified: true } });
+    await prisma.agent.create({
+      data: { id: agentId, organizationId, authUserId, name: agentName, role: "payments", nearAccountId: proposedAgentAccountId(agentName, "mandateos.testnet"), nearPublicKey: publicKey, vaultAccountId: "vault.testnet", mpcPath: "agents/payments/base" },
+    });
+    const service = new AgentProvisioningService(prisma, near, "mandateos.testnet", 100, "300000000000000000000000", 1);
+    await expect(service.provision(organizationId, agentId)).resolves.toMatchObject({ status: "provisioned", attestation: { valid: true } });
+    expect(reads).toBe(3);
+  });
+
   it("creates one restricted-key account transaction and persists confirmation", async () => {
     const organizationId = randomUUID();
     const authUserId = randomUUID();
     const agentId = randomUUID();
     const agentName = `Compta ${agentId.slice(0, 8)}`;
     const accountId = proposedAgentAccountId(agentName, "mandateos.testnet");
-    const publicKey = "ed25519:11111111111111111111111111111111";
+    const publicKey = KeyPair.fromRandom("ed25519").getPublicKey().toString();
     const calls: unknown[] = [];
     const accessKey = {
       public_key: publicKey,
@@ -108,7 +135,7 @@ describe.skipIf(!databaseUrl)("AgentProvisioningService against PostgreSQL", () 
         name: secondAgentName,
         role: "researcher",
         nearAccountId: proposedAgentAccountId(secondAgentName, "mandateos.testnet"),
-        nearPublicKey: "ed25519:22222222222222222222222222222222",
+        nearPublicKey: KeyPair.fromRandom("ed25519").getPublicKey().toString(),
         vaultAccountId: "vault.testnet",
         mpcPath: "agents/researcher/base",
       },
