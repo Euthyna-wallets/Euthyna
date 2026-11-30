@@ -617,7 +617,33 @@ export class OwnerActions {
     if (outcome.failure) {
       throw new ApiError(422, "relay_refused", `${row.kind === SUSPEND ? "The vault" : "The owners' multisig"} refused the call (${outcome.failure}); nothing was decided. Fetch the action and sign again.`);
     }
-    return this.get(organizationId, id);
+    // The signature is on chain now: a failed read must not answer as if it were not.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await this.get(organizationId, id);
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 503) throw error;
+        await new Promise((done) => setTimeout(done, 1_000));
+      }
+    }
+    const relayed = (await this.db.ownerAction.findFirst({ where: { id, organizationId } })) as ActionRow;
+    return {
+      id: relayed.id,
+      account_id: relayed.treasuryId,
+      kind: relayed.kind,
+      summary: relayed.summary,
+      status: "relayed",
+      threshold: 0,
+      multisig: treasury.daoAccountId,
+      proposal_id: relayed.proposalId,
+      payloads: [],
+      signatures: [{ owner_id: ownerId, at: null }],
+      rule_change: null,
+      transactions: relayed.transactions,
+      failure: null,
+      created_at: relayed.createdAt.toISOString(),
+      expires_at: relayed.expiresAt.toISOString(),
+    };
   }
 
   // -------------------------------------------------------------------------
