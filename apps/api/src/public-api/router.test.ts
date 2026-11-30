@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { MemoryRateLimiter } from "../rate-limit.js";
-import { accountView, nearCodeHash, type AccountDirectory, type AccountView } from "./accounts.js";
+import { accountView, nearCodeHash, nearCodeHashReader, type AccountDirectory, type AccountView } from "./accounts.js";
 import { ApiError } from "./errors.js";
 import { once, requestHash, type IdempotencyStore, type StoredAnswer } from "./idempotency.js";
 import { hashSecret, newSecret, type IntegratorKeyStore, type IntegratorKeyView, type NewKey } from "./keys.js";
@@ -182,5 +182,19 @@ describe("code hash", () => {
     // Euthyna 72939fa's vault.wasm, as NEAR's RPC shows the testnet vault Nia made from it.
     expect(nearCodeHash("0fd30fdd3f00c02d3538956522e349682491ca93485a996a85b0536ccb569449")).toBe("24mnE46Sa56SE6kofktJzpfhigxGHguDP7xjcJoLEYvt");
     expect(nearCodeHash("not hex")).toBeNull();
+  });
+
+  it("is read from NEAR now, never from what was recorded at creation", async () => {
+    const reader = nearCodeHashReader(async (account) => {
+      if (account === "own.testnet") return { code_hash: "OwnCode1111" };
+      if (account === "global.testnet") return { code_hash: "11111111111111111111111111111111", global_contract_hash: "GlobalCode" };
+      if (account === "empty.testnet") return { code_hash: "11111111111111111111111111111111" };
+      throw new Error("UNKNOWN_ACCOUNT");
+    });
+    expect(await reader("own.testnet")).toBe("OwnCode1111");
+    expect(await reader("global.testnet")).toBe("GlobalCode");
+    expect(await reader("empty.testnet")).toBeNull();
+    expect(await reader("gone.testnet")).toBeNull();
+    expect(account("a1").code_hash).toBeNull();
   });
 });
