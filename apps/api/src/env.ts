@@ -94,7 +94,7 @@ const schema = z.object({
    */
   DAO_FACTORY_ID: z.string().min(1).default("sputnikv2.testnet"),
   /** Nomos factory: creates company vaults from published versions. */
-  NOMOS_ID: z.string().min(1).default("euthyna-nomos.testnet"),
+  NOMOS_ID: z.string().min(1).default("euthyna-vaults.testnet"),
   /** Solana RPC for the company's Solana wallet (devnet on testnet). */
   SOLANA_RPC_URL: z.string().url().default("https://api.devnet.solana.com"),
   /**

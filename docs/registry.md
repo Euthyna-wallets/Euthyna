@@ -122,3 +122,16 @@ gets the unused deposit back; an account outside the factory is refused; a
 company claiming another company's vault or shares is refused; a too small
 deposit is refunded; a company updates its listing and leaves; with a vault
 factory set, a vault outside it is refused and a Nomos vault is listed.
+
+## Euthyna's own Nomos (30 November 2026)
+
+Accounts are now made by a Nomos apart from the hackathon's:
+
+| | |
+| --- | --- |
+| Nomos | `euthyna-vaults.testnet`, code `CpT2v3irFVbHYmFx5MJQqun1LCJjfMBi9jrkH69ZoAm8` (`contracts/res/nomos.wasm`), no access key |
+| Owner (publishes versions, nothing else) | `euthyna-vaults-owner.testnet` |
+| Vault version | `HivkQRHvceoa78m7WE9Zdg5XF7MTP4SWdgsZFWUn5RLg` (`contracts/res/vault.wasm`: no visa) |
+
+The API's `NOMOS_ID` points to it. Vaults made by `euthyna-nomos.testnet` keep
+their code source and their upgrades there.
