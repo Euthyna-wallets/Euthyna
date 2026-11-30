@@ -2,6 +2,7 @@ import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
 import { ChainRoles } from "./public-api/roles.js";
 import { OwnerActions } from "./public-api/owner-actions.js";
 import { PublicAgents } from "./public-api/agents.js";
+import { AccountCreation, apiAccountPromoter, vaultWalletReader } from "./public-api/account-creation.js";
 import { relayAction } from "./market/cheque.js";
 import { PrismaOperations } from "./public-api/operations.js";
 import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
@@ -234,12 +235,28 @@ const ownerActions = new OwnerActions(prisma, {
 });
 
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
+const publicView = <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args);
+const publicAccounts = new PrismaAccounts(
+  prisma,
+  publicApiNetwork,
+  nearCodeHashReader((account) => near.getAccount(account)),
+  vaultWalletReader(publicView, omniroles.walletChains(), publicApiNetwork),
+  apiAccountPromoter(prisma, {
+    view: publicView,
+    accessKeys: async (account) => (await near.getAccessKeys(account)).keys,
+    publishedVault: (vault) => omniroles.runsPublishedVault(vault),
+  }),
+);
 const app = createApp({
   onlyViaCloudflare: env.ONLY_VIA_CLOUDFLARE === "true",
   publicApi: {
     keys: new PrismaIntegratorKeys(prisma),
     idempotency: new PrismaIdempotency(prisma),
-    accounts: new PrismaAccounts(prisma, publicApiNetwork, nearCodeHashReader((account) => near.getAccount(account))),
+    accounts: publicAccounts,
+    creation: Object.assign(
+      new AccountCreation(prisma, omniroles, ownerReads, publicAccounts, ownerActions, publicApiNetwork),
+      { network: publicApiNetwork, evmChains: omniroles.walletChains() },
+    ),
     operations: new PrismaOperations(prisma, publicApiNetwork),
     actions: ownerActions,
     agents: new PublicAgents(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args), {

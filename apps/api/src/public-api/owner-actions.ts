@@ -359,6 +359,8 @@ export class OwnerActions {
     summary: string;
     keyId: string;
     changes?: RuleChange[];
+    /** Owner calls to the vault other than rule changes (a wallet request). */
+    calls?: VaultCall[];
     daoKind?: unknown;
     suspend?: { member: string; roles: string[] };
   }): Promise<ActionView | null> {
@@ -368,6 +370,8 @@ export class OwnerActions {
     if (input.changes) {
       const calls: VaultCall[] = input.changes.map((change) => ({ method: "queue_rule_change", change }));
       proposal = proposalArgs(treasury.vaultAccountId, input.summary, calls);
+    } else if (input.calls) {
+      proposal = proposalArgs(treasury.vaultAccountId, input.summary, input.calls);
     } else if (input.daoKind) {
       proposal = { proposal: { description: `${PROPOSAL_MARKER} ${input.summary}`, kind: input.daoKind } };
     } else if (input.suspend) {
