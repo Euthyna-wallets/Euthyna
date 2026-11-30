@@ -1,0 +1,1993 @@
+openapi: 3.2.0
+info:
+  title: Euthyna API
+  version: 1.0.0-draft.1
+  summary: Company accounts whose rules are enforced on chain, for people and for AI agents.
+  description: |
+    Draft for review (#242). Nothing here is implemented yet; the code follows
+    this contract once it is agreed.
+
+    **Keys.** An integrator calls with its API key (`eut_…`), scoped to one
+    tenant and given rights (`read`, `operations`, `admin`). An agent calls with
+    its agent key (`eua_…`) and reaches only the agent endpoints. Keys are
+    stored hashed. No endpoint takes a private key, a seed or a mnemonic.
+
+    **Owner actions.** What only the owners of an account may decide (its
+    owners, roles, kits, members, upgrades, bank beneficiaries) is never done
+    by a key. The call answers `202` with an `Action`: the exact payloads each
+    owner signs (a WebAuthn challenge, EIP-712 typed data, an Ed25519 or
+    NEP-413 message). The owners sign in their wallet or with their passkey,
+    and `POST /v1/actions/{action_id}/signatures` carries each signature.
+    Euthyna relays the action once its threshold is reached and pays the gas.
+    Euthyna never signs for an owner, and the account's contract checks every
+    signature itself.
+
+    **Rule changes** take effect after the account's rule delay; the account's
+    council may veto them meanwhile.
+
+    **Long operations** answer `202` with their status resource; nothing waits
+    for a chain. Webhooks tell what changed.
+
+    **Errors** have one shape (`Error`) and stable codes.
+
+    **Idempotency.** Every `POST` that moves funds or changes a rule takes an
+    `Idempotency-Key`. The same key with the same body returns the first
+    answer; with another body, `409 idempotency_conflict`. Keys live 24 hours.
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+servers:
+  - url: https://api.euthyna.io
+    description: Production (mainnet, after the audit, #249)
+  - url: https://api.testnet.euthyna.io
+    description: Testnet
+security:
+  - integratorKey: []
+tags:
+  - name: Accounts
+    summary: A company account on its chosen networks
+    description: A company account on its chosen networks.
+  - name: Owners
+    summary: Who decides for an account, and how many of them
+    description: Who decides for an account, and how many of them.
+  - name: Actions
+    summary: What the owners sign
+    description: What the owners sign.
+  - name: Roles
+    summary: What a member may do, enforced on chain
+    description: What a member may do, enforced on chain.
+  - name: Kits
+    summary: Ready-made sets of roles across chains
+    description: Ready-made sets of roles across chains.
+  - name: Agents
+    summary: AI agents and their keys
+    description: AI agents and their keys.
+  - name: Operations
+    summary: Transfers, swaps and bridges
+    description: Transfers, swaps and bridges.
+  - name: Bank
+    summary: Bank beneficiaries, payouts and standing orders
+    description: Bank beneficiaries, payouts and standing orders.
+  - name: Gas
+    summary: What Euthyna pays, and what it quotes
+    description: What Euthyna pays, and what it quotes.
+  - name: Webhooks
+    summary: Signed events
+    description: Signed events.
+  - name: Keys
+    summary: The integrator's own API keys
+    description: The integrator's own API keys.
+
+paths:
+  /v1/accounts:
+    get:
+      tags: [Accounts]
+      operationId: listAccounts
+      summary: The tenant's accounts
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of accounts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountPage'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Accounts]
+      operationId: createAccount
+      summary: Open an account on the chosen networks, owned by the owners given
+      description: |
+        Creates the account's vault and its owner contract without any access
+        key, then requests one wallet per network (#236). The owners are proved
+        at creation: a passkey by its registration, a wallet by its signature
+        over `creation_challenge`. Euthyna holds no right on the account.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountCreate'
+      responses:
+        '202':
+          description: The account is being created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/creation-challenge:
+    post:
+      tags: [Accounts]
+      operationId: creationChallenge
+      summary: The challenge an owner proves itself with when an account is created
+      x-rights: [admin]
+      responses:
+        '200':
+          description: A challenge, used once, valid 10 minutes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreationChallenge'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Accounts]
+      operationId: getAccount
+      summary: An account as its chain holds it
+      x-rights: [read]
+      responses:
+        '200':
+          description: The account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/wallets:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Accounts]
+      operationId: listWallets
+      summary: The account's wallets, one per network
+      x-rights: [read]
+      responses:
+        '200':
+          description: The wallets
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Wallet'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Accounts]
+      operationId: addWallet
+      summary: Add a wallet on a network (#238)
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [network]
+              properties:
+                network:
+                  $ref: '#/components/schemas/Network'
+                label:
+                  type: string
+                  maxLength: 32
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/owners:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: listOwners
+      summary: The account's owners and its threshold
+      x-rights: [read]
+      responses:
+        '200':
+          description: The owners
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Owners'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Owners]
+      operationId: addOwner
+      summary: Add an owner (#243)
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OwnerProof'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/owners/{owner_id}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: owner_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Owners]
+      operationId: removeOwner
+      summary: Remove an owner
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/threshold:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    put:
+      tags: [Owners]
+      operationId: setThreshold
+      summary: How many owners must sign an action
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [threshold]
+              properties:
+                threshold:
+                  type: integer
+                  minimum: 1
+                  maximum: 20
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/actions/{action_id}:
+    parameters:
+      - $ref: '#/components/parameters/ActionId'
+    get:
+      tags: [Actions]
+      operationId: getAction
+      summary: An action, its payloads to sign and its signatures so far
+      x-rights: [read]
+      responses:
+        '200':
+          description: The action
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Action'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/actions/{action_id}/signatures:
+    parameters:
+      - $ref: '#/components/parameters/ActionId'
+    post:
+      tags: [Actions]
+      operationId: signAction
+      summary: One owner's signature
+      description: |
+        Checked by Euthyna before it pays to relay it, and again by the
+        account's contract. Once the threshold is reached the action is relayed;
+        the other actions proposed at the same nonce expire.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Signature'
+      responses:
+        '200':
+          description: The action, with this signature counted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Action'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/roles:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Roles]
+      operationId: listRoles
+      summary: The account's roles, as its chain holds them
+      x-rights: [read]
+      responses:
+        '200':
+          description: The roles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Role'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/roles/{role}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/RoleName'
+    get:
+      tags: [Roles]
+      operationId: getRole
+      summary: One role
+      x-rights: [read]
+      responses:
+        '200':
+          description: The role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [Roles]
+      operationId: putRole
+      summary: Create or replace a role, after the rule delay
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleRules'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Roles]
+      operationId: deleteRole
+      summary: Remove a role, after the rule delay
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/rule-changes:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Roles]
+      operationId: listRuleChanges
+      summary: Rule changes queued, executed, vetoed or expired
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of rule changes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RuleChangePage'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/kits:
+    get:
+      tags: [Kits]
+      operationId: listKits
+      summary: Ready-made roles (an allowance, a swap desk, a payroll…) across chains (#245)
+      x-rights: [read]
+      responses:
+        '200':
+          description: The kits
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Kit'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/kits/{kit_id}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: kit_id
+        in: path
+        required: true
+        schema:
+          type: string
+    put:
+      tags: [Kits]
+      operationId: applyKit
+      summary: Apply a kit with its parameters; it becomes the roles it lists
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role, parameters]
+              properties:
+                role:
+                  $ref: '#/components/schemas/RoleName'
+                parameters:
+                  type: object
+                  additionalProperties: true
+                  description: As the kit's `parameters` schema says.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/agents:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Agents]
+      operationId: listAgents
+      summary: The account's agents and the roles they hold
+      x-rights: [read]
+      responses:
+        '200':
+          description: The agents
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Agent'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Agents]
+      operationId: createAgent
+      summary: An agent with its own NEAR account, from the public key it made
+      description: |
+        The agent's key is made where the agent runs; only its public key is
+        sent. Euthyna creates the agent's account with that key and returns an
+        agent key for the agent endpoints. Giving the agent a role is an owner
+        action (`memberships`).
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, public_key]
+              properties:
+                name:
+                  type: string
+                  maxLength: 64
+                public_key:
+                  type: string
+                  pattern: '^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$'
+      responses:
+        '201':
+          description: The agent, and its agent key, shown once
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Agent'
+                  - type: object
+                    required: [agent_key]
+                    properties:
+                      agent_key:
+                        type: string
+                        description: Shown once; stored hashed.
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/agents/{agent_id}/memberships/{role}:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/AgentId'
+      - $ref: '#/components/parameters/RoleName'
+    put:
+      tags: [Agents]
+      operationId: grantMembership
+      summary: Give the agent a role, after the rule delay
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                starts_at:
+                  type: string
+                  format: date-time
+                ends_at:
+                  type: string
+                  format: date-time
+                max_uses:
+                  type: integer
+                  minimum: 1
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Agents]
+      operationId: revokeMembership
+      summary: Take the role back, after the rule delay
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/agents/{agent_id}/suspension:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/AgentId'
+    put:
+      tags: [Agents]
+      operationId: suspendAgent
+      summary: Stop the agent at once, in every role (`suspend_member`, no delay)
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/operations/check:
+    post:
+      tags: [Operations]
+      operationId: checkOperation
+      summary: Would the account's rules allow this operation now? Nothing is reserved
+      security:
+        - agentKey: []
+        - integratorKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationRequest'
+      responses:
+        '200':
+          description: The vault's answer, as `check_operation` gives it
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Check'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/operations:
+    post:
+      tags: [Operations]
+      operationId: createOperation
+      summary: A transfer, a swap or a bridge, by the agent, within its role
+      description: |
+        Euthyna plans the operation (route, token, fees), the vault checks it
+        against the agent's role and reserves its allowance, then NEAR MPC
+        signs it and Euthyna sends it. The agent's key authorizes its own
+        operation; Euthyna holds no key that moves money.
+      security:
+        - agentKey: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationRequest'
+      responses:
+        '202':
+          description: The operation, with its status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    get:
+      tags: [Operations]
+      operationId: listOperations
+      summary: Operations of the tenant's accounts
+      x-rights: [read]
+      parameters:
+        - name: account_id
+          in: query
+          schema:
+            type: string
+        - name: agent_id
+          in: query
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of operations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationPage'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/operations/{operation_id}:
+    parameters:
+      - $ref: '#/components/parameters/OperationId'
+    get:
+      tags: [Operations]
+      operationId: getOperation
+      summary: An operation and where it stands
+      security:
+        - agentKey: []
+        - integratorKey: []
+      responses:
+        '200':
+          description: The operation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/operations/{operation_id}/cancellation:
+    parameters:
+      - $ref: '#/components/parameters/OperationId'
+    put:
+      tags: [Operations]
+      operationId: cancelOperation
+      summary: Cancel an operation not signed yet; its allowance comes back
+      security:
+        - agentKey: []
+        - integratorKey: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: The operation, being cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Operation'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/beneficiaries:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Bank]
+      operationId: listBeneficiaries
+      summary: Bank beneficiaries, sealed (no IBAN in clear on chain)
+      x-rights: [read]
+      responses:
+        '200':
+          description: The beneficiaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Beneficiary'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Bank]
+      operationId: addBeneficiary
+      summary: Add a beneficiary, after the rule delay
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, iban]
+              properties:
+                label:
+                  type: string
+                  maxLength: 32
+                iban:
+                  type: string
+                  description: Sealed by Euthyna for the bank signer and the members before anything is stored; never written in clear.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/payouts:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Bank]
+      operationId: listPayouts
+      summary: Bank payouts and their status
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: One page of payouts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Operation'
+                  next_cursor:
+                    type: [string, 'null']
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/standing-orders:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Bank]
+      operationId: listStandingOrders
+      summary: Standing orders
+      x-rights: [read]
+      responses:
+        '200':
+          description: The standing orders
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/StandingOrder'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Bank]
+      operationId: addStandingOrder
+      summary: A payment that repeats, after the rule delay
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StandingOrder'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/gas/quotes:
+    post:
+      tags: [Gas]
+      operationId: quoteGas
+      summary: What an operation would cost, and who pays it
+      security:
+        - agentKey: []
+        - integratorKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationRequest'
+      responses:
+        '200':
+          description: The quote
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GasQuote'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/gas/usage:
+    get:
+      tags: [Gas]
+      operationId: gasUsage
+      summary: Gas Euthyna paid for the tenant, by network and period, against its caps (#248)
+      x-rights: [read]
+      parameters:
+        - name: period
+          in: query
+          schema:
+            type: string
+            enum: [day, month]
+            default: month
+      responses:
+        '200':
+          description: The usage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GasUsage'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/webhooks:
+    get:
+      tags: [Webhooks]
+      operationId: listWebhooks
+      summary: The tenant's endpoints, and the key that verifies their signatures
+      x-rights: [read]
+      responses:
+        '200':
+          description: The endpoints
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, verification_key]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Webhook'
+                  verification_key:
+                    type: string
+                    description: Ed25519 public key (Standard Webhooks `whpk_…`).
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Webhooks]
+      operationId: createWebhook
+      summary: An endpoint (https, public address, no redirect)
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url, events]
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  pattern: '^https://'
+                events:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/EventType'
+      responses:
+        '201':
+          description: The endpoint
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Webhook'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/webhooks/{webhook_id}:
+    parameters:
+      - name: webhook_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Webhooks]
+      operationId: deleteWebhook
+      summary: Stop sending to an endpoint
+      x-rights: [admin]
+      responses:
+        '204':
+          description: Deleted
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/keys:
+    get:
+      tags: [Keys]
+      operationId: listKeys
+      summary: The tenant's API keys (prefixes only)
+      x-rights: [admin]
+      responses:
+        '200':
+          description: The keys
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ApiKey'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Keys]
+      operationId: createKey
+      summary: A new API key, shown once
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, rights]
+              properties:
+                name:
+                  type: string
+                  maxLength: 64
+                rights:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: '#/components/schemas/Right'
+                expires_in_days:
+                  type: integer
+                  minimum: 1
+                  maximum: 365
+                  default: 90
+      responses:
+        '201':
+          description: The key; `secret` is shown once and stored hashed
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiKey'
+                  - type: object
+                    required: [secret]
+                    properties:
+                      secret:
+                        type: string
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/keys/{key_id}:
+    parameters:
+      - name: key_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [Keys]
+      operationId: revokeKey
+      summary: Revoke a key, at once
+      x-rights: [admin]
+      responses:
+        '204':
+          description: Revoked
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+webhooks:
+  event:
+    post:
+      operationId: receiveEvent
+      summary: One event, signed (Standard Webhooks, Ed25519)
+      description: |
+        Headers `webhook-id` (the same on every retry: deduplicate on it),
+        `webhook-timestamp`, `webhook-signature: v1a,<ed25519>` over
+        `id.timestamp.body`. The body names what happened (ids, statuses,
+        hashes), never an IBAN, a prompt or a secret.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Event'
+      responses:
+        '200':
+          description: Received; any other answer is retried with backoff for an hour
+        4XX:
+          description: Not received; retried
+
+components:
+  securitySchemes:
+    integratorKey:
+      type: http
+      scheme: bearer
+      bearerFormat: eut_…
+      description: An integrator's API key, scoped to one tenant; its rights are listed per operation (`x-rights`).
+    agentKey:
+      type: http
+      scheme: bearer
+      bearerFormat: eua_…
+      description: An agent's key. It reaches only the operations that name it.
+
+  parameters:
+    AccountId:
+      name: account_id
+      in: path
+      required: true
+      schema:
+        type: string
+    ActionId:
+      name: action_id
+      in: path
+      required: true
+      schema:
+        type: string
+    AgentId:
+      name: agent_id
+      in: path
+      required: true
+      schema:
+        type: string
+    OperationId:
+      name: operation_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{64}$'
+    RoleName:
+      name: role
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/RoleName'
+    Cursor:
+      name: cursor
+      in: query
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 30
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Same key and body, same answer; another body, `409 idempotency_conflict`. 24 hours.
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+
+  responses:
+    ActionCreated:
+      description: An owner action, waiting for the owners' signatures
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Action'
+    Error:
+      description: An error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable. Examples - `invalid_request`, `unauthorized`, `forbidden`, `not_found`, `idempotency_conflict`, `rule_refused` (the vault's own reason in `details.vault_error`), `threshold_not_reached`, `signature_invalid`, `gas_cap_reached`, `chain_unreachable`.
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+
+    Right:
+      type: string
+      enum: [read, operations, admin]
+
+    Network:
+      type: string
+      description: Testnet or mainnet names, as the server they are sent to serves.
+      enum: [near, base, ethereum, arbitrum, polygon, bnb, avalanche, solana, bitcoin, tron]
+
+    RoleName:
+      type: string
+      minLength: 1
+      maxLength: 64
+      pattern: '^[a-z0-9_-]+$'
+
+    Amount:
+      type: object
+      required: [token, value]
+      properties:
+        token:
+          type: string
+          description: A symbol Euthyna lists for the network (`USDC`), or the token's address or account.
+        value:
+          type: string
+          pattern: '^\d+(\.\d+)?$'
+          description: In the token's display units (`12.50`), never a float.
+
+    CreationChallenge:
+      type: object
+      required: [challenge, expires_at]
+      properties:
+        challenge:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    OwnerProof:
+      oneOf:
+        - type: object
+          title: Passkey
+          required: [kind, credential_id, spki, client_data_json, label]
+          properties:
+            kind:
+              const: passkey
+            credential_id:
+              type: string
+            spki:
+              type: string
+              description: base64url, ES256
+            client_data_json:
+              type: string
+            label:
+              type: string
+              maxLength: 32
+        - type: object
+          title: EVM wallet
+          required: [kind, address, signature]
+          properties:
+            kind:
+              const: evm
+            address:
+              type: string
+              pattern: '^0x[0-9a-fA-F]{40}$'
+            signature:
+              type: string
+              description: EIP-712 over the challenge
+        - type: object
+          title: Solana wallet
+          required: [kind, address, signature]
+          properties:
+            kind:
+              const: solana
+            address:
+              type: string
+            signature:
+              type: string
+        - type: object
+          title: NEAR account
+          required: [kind, account_id, public_key, signature]
+          properties:
+            kind:
+              const: near
+            account_id:
+              type: string
+            public_key:
+              type: string
+            signature:
+              type: string
+              description: NEP-413 over the challenge
+
+    AccountCreate:
+      type: object
+      required: [name, networks, owners]
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        networks:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/Network'
+        owners:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/OwnerProof'
+        threshold:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 1
+        rule_delay_seconds:
+          type: integer
+          minimum: 60
+          default: 86400
+
+    Account:
+      type: object
+      required: [id, name, status, vault, owner_contract, created_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+          enum: [creating, active, paused, failed]
+        vault:
+          type: string
+          description: The vault's NEAR account.
+        owner_contract:
+          type: string
+        code_hash:
+          type: string
+          description: The vault's code hash on NEAR, a build of this repository.
+        wallets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Wallet'
+        created_at:
+          type: string
+          format: date-time
+
+    AccountPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Account'
+        next_cursor:
+          type: [string, 'null']
+
+    Wallet:
+      type: object
+      required: [network, address, status]
+      properties:
+        network:
+          $ref: '#/components/schemas/Network'
+        chain_id:
+          type: [integer, 'null']
+        address:
+          type: [string, 'null']
+        label:
+          type: [string, 'null']
+        status:
+          type: string
+          enum: [requested, active]
+
+    Owners:
+      type: object
+      required: [threshold, owners]
+      properties:
+        threshold:
+          type: integer
+        owners:
+          type: array
+          items:
+            type: object
+            required: [id, kind, label]
+            properties:
+              id:
+                type: string
+              kind:
+                type: string
+                enum: [passkey, evm, solana, near]
+              label:
+                type: string
+              address:
+                type: [string, 'null']
+
+    Action:
+      type: object
+      required: [id, account_id, kind, status, threshold, payloads, signatures, expires_at]
+      properties:
+        id:
+          type: string
+        account_id:
+          type: string
+        kind:
+          type: string
+          description: What the owners decide (`role.put`, `owner.add`, `membership.grant`, `agent.suspend`, …).
+        summary:
+          type: string
+          description: In plain words, for the owner who signs.
+        status:
+          type: string
+          enum: [awaiting_signatures, relayed, executed, failed, expired]
+        threshold:
+          type: integer
+        payloads:
+          type: array
+          description: One per owner that may sign, in the form its signer takes.
+          items:
+            $ref: '#/components/schemas/Payload'
+        signatures:
+          type: array
+          items:
+            type: object
+            required: [owner_id, at]
+            properties:
+              owner_id:
+                type: string
+              at:
+                type: string
+                format: date-time
+        rule_change:
+          type: [object, 'null']
+          description: For a rule, when it takes effect and until when the council may veto it.
+          properties:
+            execute_after:
+              type: string
+              format: date-time
+            state:
+              type: string
+              enum: [queued, executed, vetoed, expired]
+        transaction:
+          type: [string, 'null']
+        failure:
+          type: [string, 'null']
+        expires_at:
+          type: string
+          format: date-time
+
+    Payload:
+      oneOf:
+        - type: object
+          title: WebAuthn
+          required: [owner_id, kind, challenge, rp_id, credential_ids]
+          properties:
+            owner_id:
+              type: string
+            kind:
+              const: webauthn
+            challenge:
+              type: string
+            rp_id:
+              type: string
+            credential_ids:
+              type: array
+              items:
+                type: string
+        - type: object
+          title: EIP-712
+          required: [owner_id, kind, typed_data]
+          properties:
+            owner_id:
+              type: string
+            kind:
+              const: eip712
+            typed_data:
+              type: object
+              additionalProperties: true
+        - type: object
+          title: Ed25519 (Solana)
+          required: [owner_id, kind, message]
+          properties:
+            owner_id:
+              type: string
+            kind:
+              const: ed25519
+            message:
+              type: string
+              description: base64
+        - type: object
+          title: NEP-413
+          required: [owner_id, kind, message, nonce, recipient]
+          properties:
+            owner_id:
+              type: string
+            kind:
+              const: nep413
+            message:
+              type: string
+            nonce:
+              type: string
+            recipient:
+              type: string
+
+    Signature:
+      type: object
+      required: [owner_id, signature]
+      properties:
+        owner_id:
+          type: string
+        signature:
+          type: string
+          description: In the form the payload asked for (WebAuthn - base64url of the DER signature).
+        authenticator_data:
+          type: string
+          description: WebAuthn only.
+        client_data_json:
+          type: string
+          description: WebAuthn only.
+
+    RoleRules:
+      type: object
+      description: |
+        What a member may do. Each permission is one network's target and
+        function with its conditions; an allowance bounds what it spends per
+        period. The vault refuses everything a role does not allow.
+      required: [permissions]
+      properties:
+        enabled:
+          type: boolean
+          default: true
+        permissions:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            required: [network, kind]
+            properties:
+              network:
+                $ref: '#/components/schemas/Network'
+              kind:
+                type: string
+                enum: [transfer, swap, bridge, call]
+              tokens:
+                type: array
+                items:
+                  type: string
+              recipients:
+                type: array
+                maxItems: 32
+                items:
+                  type: string
+              target:
+                type: string
+                description: For `call` only.
+              function:
+                type: string
+                description: For `call` only, a 4-byte selector or a signature.
+              conditions:
+                type: array
+                maxItems: 64
+                description: OmniRoles conditions, flattened, as the vault takes them.
+                items:
+                  type: object
+                  additionalProperties: true
+        allowances:
+          type: array
+          items:
+            type: object
+            required: [amount, period]
+            properties:
+              amount:
+                $ref: '#/components/schemas/Amount'
+              period:
+                type: string
+                enum: [day, week, month]
+        delay_above:
+          $ref: '#/components/schemas/Amount'
+        co_sign_above:
+          type: object
+          properties:
+            amount:
+              $ref: '#/components/schemas/Amount'
+            role:
+              $ref: '#/components/schemas/RoleName'
+
+    Role:
+      allOf:
+        - $ref: '#/components/schemas/RoleRules'
+        - type: object
+          required: [name, members]
+          properties:
+            name:
+              $ref: '#/components/schemas/RoleName'
+            members:
+              type: array
+              items:
+                type: string
+
+    RuleChangePage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, kind, state, execute_after]
+            properties:
+              id:
+                type: string
+              kind:
+                type: string
+              state:
+                type: string
+                enum: [queued, executed, vetoed, expired]
+              execute_after:
+                type: string
+                format: date-time
+              action_id:
+                type: [string, 'null']
+        next_cursor:
+          type: [string, 'null']
+
+    Kit:
+      type: object
+      required: [id, name, networks, parameters]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        networks:
+          type: array
+          items:
+            $ref: '#/components/schemas/Network'
+        parameters:
+          type: object
+          description: A JSON Schema of the kit's parameters.
+          additionalProperties: true
+
+    Agent:
+      type: object
+      required: [id, name, near_account, status, roles]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        near_account:
+          type: string
+        status:
+          type: string
+          enum: [active, suspended, revoked]
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleName'
+
+    OperationRequest:
+      oneOf:
+        - type: object
+          title: Transfer
+          required: [kind, account_id, role, network, to, amount, reference]
+          properties:
+            kind:
+              const: transfer
+            account_id:
+              type: string
+            role:
+              $ref: '#/components/schemas/RoleName'
+            network:
+              $ref: '#/components/schemas/Network'
+            to:
+              type: string
+            amount:
+              $ref: '#/components/schemas/Amount'
+            reference:
+              type: string
+              maxLength: 140
+              description: One payment per reference and account, ever.
+        - type: object
+          title: Swap
+          required: [kind, account_id, role, network, sell, buy_token, max_slippage_bps, reference]
+          properties:
+            kind:
+              const: swap
+            account_id:
+              type: string
+            role:
+              $ref: '#/components/schemas/RoleName'
+            network:
+              $ref: '#/components/schemas/Network'
+            sell:
+              $ref: '#/components/schemas/Amount'
+            buy_token:
+              type: string
+            max_slippage_bps:
+              type: integer
+              minimum: 0
+              maximum: 1000
+            reference:
+              type: string
+              maxLength: 140
+        - type: object
+          title: Bridge
+          required: [kind, account_id, role, from_network, to_network, amount, reference]
+          properties:
+            kind:
+              const: bridge
+            account_id:
+              type: string
+            role:
+              $ref: '#/components/schemas/RoleName'
+            from_network:
+              $ref: '#/components/schemas/Network'
+            to_network:
+              $ref: '#/components/schemas/Network'
+            amount:
+              $ref: '#/components/schemas/Amount'
+            reference:
+              type: string
+              maxLength: 140
+
+    Check:
+      type: object
+      required: [allowed]
+      properties:
+        allowed:
+          type: boolean
+        reason:
+          type: [string, 'null']
+          description: The vault's own reason when it refuses.
+        plan:
+          type: object
+          additionalProperties: true
+          description: The vault operation Euthyna would prepare.
+
+    Operation:
+      type: object
+      required: [id, account_id, kind, status, reference, created_at]
+      properties:
+        id:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+          description: The vault's operation id.
+        account_id:
+          type: string
+        agent_id:
+          type: [string, 'null']
+        kind:
+          type: string
+          enum: [transfer, swap, bridge, bank_payout]
+        status:
+          type: string
+          enum: [prepared, queued, signed, sent, confirmed, reverted, cancelled, expired, refused]
+        reference:
+          type: string
+        network:
+          $ref: '#/components/schemas/Network'
+        transaction:
+          type: [string, 'null']
+        refusal:
+          type: [string, 'null']
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    OperationPage:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Operation'
+        next_cursor:
+          type: [string, 'null']
+
+    Beneficiary:
+      type: object
+      required: [id, label, iban_last4]
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        iban_last4:
+          type: string
+
+    StandingOrder:
+      type: object
+      required: [beneficiary_id, amount, every]
+      properties:
+        id:
+          type: string
+          readOnly: true
+        beneficiary_id:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        every:
+          type: string
+          enum: [week, month]
+        next_run:
+          type: string
+          format: date
+        reference:
+          type: string
+          maxLength: 140
+
+    GasQuote:
+      type: object
+      required: [network, estimate, paid_by]
+      properties:
+        network:
+          $ref: '#/components/schemas/Network'
+        estimate:
+          $ref: '#/components/schemas/Amount'
+        paid_by:
+          type: string
+          enum: [euthyna, account]
+          description: Euthyna pays except on Ethereum L1, where it pays for subscribers only, and within the tenant's caps (#248).
+
+    GasUsage:
+      type: object
+      required: [period, data]
+      properties:
+        period:
+          type: string
+        data:
+          type: array
+          items:
+            type: object
+            required: [network, spent, cap]
+            properties:
+              network:
+                $ref: '#/components/schemas/Network'
+              spent:
+                $ref: '#/components/schemas/Amount'
+              cap:
+                description: Null when the tenant has no cap on this network.
+                oneOf:
+                  - $ref: '#/components/schemas/Amount'
+                  - type: 'null'
+
+    EventType:
+      type: string
+      enum:
+        - account.created
+        - action.created
+        - action.executed
+        - action.failed
+        - rule_change.queued
+        - rule_change.executed
+        - rule_change.vetoed
+        - operation.prepared
+        - operation.signed
+        - operation.sent
+        - operation.confirmed
+        - operation.reverted
+        - operation.refused
+        - operation.cancelled
+        - agent.suspended
+        - gas.cap_reached
+
+    Event:
+      type: object
+      required: [type, timestamp, data]
+      properties:
+        type:
+          $ref: '#/components/schemas/EventType'
+        timestamp:
+          type: string
+          format: date-time
+        data:
+          type: object
+          additionalProperties: true
+
+    Webhook:
+      type: object
+      required: [id, url, events, status]
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/EventType'
+        status:
+          type: string
+          enum: [active, disabled]
+        last_error:
+          type: [string, 'null']
+
+    ApiKey:
+      type: object
+      required: [id, name, prefix, rights, created_at, expires_at]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        prefix:
+          type: string
+        rights:
+          type: array
+          items:
+            $ref: '#/components/schemas/Right'
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: [string, 'null']
+          format: date-time
