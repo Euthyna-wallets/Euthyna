@@ -905,3 +905,31 @@ model WebhookOperationState {
   @@id([organizationId, opId])
   @@map("webhook_operation_state")
 }
+
+/// What an integrator asked the owners of an account to decide: one DAO
+/// proposal to the vault. Its state is the DAO's and the vault's, read from
+/// NEAR; this keeps only what the chain does not (who asked, the proposal
+/// prepared, its id once proposed).
+model OwnerAction {
+  id             String    @id @default(uuid())
+  organizationId String
+  treasuryId     String
+  /// `role.put`, `role.delete`, `membership.grant`, `membership.revoke`.
+  kind           String
+  summary        String
+  /// The DAO's `add_proposal` arguments, exactly as the owners sign them.
+  proposal       Json
+  /// Set once an owner's proposal is relayed.
+  proposalId     Int?
+  /// While one owner's proposal is being relayed: a second waits.
+  proposingSince DateTime?
+  /// Hashes of the transactions Euthyna relayed for this action.
+  transactions   String[]  @default([])
+  failure        String?
+  createdByKeyId String?
+  createdAt      DateTime  @default(now())
+  expiresAt      DateTime
+
+  @@index([organizationId, createdAt])
+  @@map("owner_action")
+}

@@ -209,3 +209,53 @@ export function relayAction(signedDelegateB64: string): InstanceType<typeof tran
   const decoded = utils.serialize.deserialize(nearTransactions.SCHEMA.SignedDelegate as never, Buffer.from(signedDelegateB64, "base64"));
   return new transactions.Action({ signedDelegate: new nearTransactions.SignedDelegate(decoded) } as never);
 }
+
+/** One action of a signed delegate: a function call as signed, or another kind by name. */
+export type DelegateCall = { methodName: string; argsText: string | null; gas: bigint; deposit: bigint } | { other: string };
+
+export type DecodedDelegate = {
+  senderId: string;
+  receiverId: string;
+  publicKey: string;
+  nonce: bigint;
+  maxBlockHeight: bigint;
+  actions: DelegateCall[];
+  signatureValid: boolean;
+  /** sha256 of the NEP-461-prefixed delegate action: what the sender's key signed. */
+  delegateHash: string;
+};
+
+/** Every action of a NEP-366 signed delegate (base64 borsh). Malformed input is a ChequeError. */
+export function decodeDelegate(signedDelegateB64: string): DecodedDelegate {
+  let decoded: BorshDelegate;
+  try {
+    decoded = utils.serialize.deserialize(nearTransactions.SCHEMA.SignedDelegate as never, Buffer.from(signedDelegateB64, "base64")) as BorshDelegate;
+  } catch {
+    throw new ChequeError("delegate_malformed", "not a borsh SignedDelegate (base64)");
+  }
+  const action = decoded.delegateAction;
+  const keyBytes = action.publicKey.ed25519Key?.data;
+  const signatureBytes = decoded.signature.ed25519Signature?.data;
+  if (!keyBytes || !signatureBytes) throw new ChequeError("delegate_key_type", "only ed25519 keys are accepted");
+  const publicKey = new utils.PublicKey({ keyType: 0, data: Uint8Array.from(keyBytes) });
+  const message = createHash("sha256").update(nearTransactions.encodeDelegateAction(action)).digest();
+  return {
+    senderId: action.senderId,
+    receiverId: action.receiverId,
+    publicKey: publicKey.toString(),
+    nonce: BigInt(action.nonce),
+    maxBlockHeight: BigInt(action.maxBlockHeight),
+    actions: action.actions.map((item) => {
+      const call = item.functionCall;
+      if (!call) return { other: Object.keys(item)[0] ?? "unknown" };
+      return {
+        methodName: call.methodName ?? "",
+        argsText: call.args ? Buffer.from(Uint8Array.from(call.args)).toString("utf8") : null,
+        gas: BigInt(call.gas ?? 0n),
+        deposit: BigInt(call.deposit ?? 0n),
+      };
+    }),
+    signatureValid: publicKey.verify(message, Uint8Array.from(signatureBytes)),
+    delegateHash: message.toString("hex"),
+  };
+}

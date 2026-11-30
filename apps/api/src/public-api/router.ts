@@ -6,6 +6,7 @@ import type { RateLimiter } from "../rate-limit.js";
 import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
 import type { RoleDirectory } from "./roles.js";
+import { grantChanges, membershipGrantSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
 import { idempotencyKey, once, requestHash, type IdempotencyStore } from "./idempotency.js";
@@ -17,6 +18,7 @@ export interface PublicApiDependencies {
   accounts: AccountDirectory;
   operations: OperationDirectory;
   roles?: RoleDirectory;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -53,6 +55,23 @@ export async function body<T>(context: Context, schema: z.ZodType<T>): Promise<T
     throw new ApiError(400, "invalid_request", "The body is not JSON");
   }
   const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new ApiError(400, "invalid_request", "The body does not match the contract", {
+      issues: parsed.error.issues.slice(0, 20).map((issue) => ({ path: issue.path.join("."), message: issue.message })),
+    });
+  }
+  return parsed.data;
+}
+
+/** A body already read (an idempotent POST/PUT), checked against the contract. */
+export function parse<T>(raw: string, schema: z.ZodType<T>): T {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new ApiError(400, "invalid_request", "The body is not JSON");
+  }
+  const parsed = schema.safeParse(value);
   if (!parsed.success) {
     throw new ApiError(400, "invalid_request", "The body does not match the contract", {
       issues: parsed.error.issues.slice(0, 20).map((issue) => ({ path: issue.path.join("."), message: issue.message })),
@@ -99,6 +118,7 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   app.use("/accounts/*", authenticate);
   app.use("/operations", authenticate);
   app.use("/operations/*", authenticate);
+  app.use("/actions/*", authenticate);
   app.use("/webhooks", authenticate);
   app.use("/webhooks/*", authenticate);
 
@@ -151,6 +171,69 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     if (role === "no_account") throw new ApiError(404, "not_found", "No such account");
     if (!role) throw new ApiError(404, "not_found", "No such role");
     return context.json(role);
+  });
+
+  const actions = () => {
+    if (!deps.actions) throw new ApiError(503, "unavailable", "Owner actions are not available on this server");
+    return deps.actions;
+  };
+  /** A new role's name: what Euthyna lets an action create (the vault takes more). */
+  const newRoleName = (context: PublicContext) => {
+    const name = context.req.param("role") ?? "";
+    if (!roleNameSchema.safeParse(name).success) throw new ApiError(400, "invalid_request", "role: 1 to 64 of a-z, 0-9, _ and -");
+    return name;
+  };
+  /** Creates an action once per Idempotency-Key; 202 with the action, 404 when the account is not the caller's. */
+  const propose = (
+    context: PublicContext,
+    build: (raw: string) => Promise<{ kind: string; summary: string; changes: Parameters<OwnerActions["create"]>[0]["changes"] }>,
+  ) =>
+    idempotent(context, deps.idempotency, now(), async (raw) => {
+      const caller = context.get("integrator");
+      const accountId = context.req.param("account_id") ?? "";
+      const { kind, summary, changes } = await build(raw);
+      const action = await actions().create({ organizationId: caller.organizationId, accountId, kind, summary, changes, keyId: caller.id });
+      if (!action) throw new ApiError(404, "not_found", "No such account");
+      return { status: 202, body: action };
+    });
+  const agentAccount = async (context: PublicContext) => {
+    const account = await actions().agentAccount(context.get("integrator").organizationId, context.req.param("account_id") ?? "", context.req.param("agent_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such agent on this account");
+    return account;
+  };
+
+  app.put("/accounts/:account_id/roles/:role", right("admin"), (context) => {
+    const name = newRoleName(context);
+    return propose(context, async (raw) => ({ kind: "role.put", summary: `Set the role ${name}`, changes: roleChanges(name, parse(raw, roleWriteSchema)) }));
+  });
+  app.delete("/accounts/:account_id/roles/:role", right("admin"), (context) => {
+    const name = newRoleName(context);
+    return propose(context, async () => ({ kind: "role.delete", summary: `Remove the role ${name}`, changes: [{ RemoveRole: { role: name } }] }));
+  });
+  app.put("/accounts/:account_id/agents/:agent_id/memberships/:role", right("admin"), (context) => {
+    const name = newRoleName(context);
+    return propose(context, async (raw) => {
+      const member = await agentAccount(context);
+      return { kind: "membership.grant", summary: `Give ${member} the role ${name}`, changes: grantChanges(name, member, parse(raw || "{}", membershipGrantSchema)) };
+    });
+  });
+  app.delete("/accounts/:account_id/agents/:agent_id/memberships/:role", right("admin"), (context) => {
+    const name = newRoleName(context);
+    return propose(context, async () => {
+      const member = await agentAccount(context);
+      return { kind: "membership.revoke", summary: `Take the role ${name} from ${member}`, changes: [{ RevokeMembership: { role: name, member } }] };
+    });
+  });
+  app.get("/actions/:action_id", right("read"), async (context) => {
+    const action = await actions().get(context.get("integrator").organizationId, context.req.param("action_id") ?? "");
+    if (!action) throw new ApiError(404, "not_found", "No such action");
+    return context.json(action);
+  });
+  app.post("/actions/:action_id/signatures", right("admin"), async (context) => {
+    const input = await body(context, z.strictObject({ owner_id: z.string().min(2).max(64), signed_delegate: z.string().min(1).max(65_536) }));
+    const action = await actions().sign(context.get("integrator").organizationId, context.req.param("action_id") ?? "", input.owner_id, input.signed_delegate);
+    if (!action) throw new ApiError(404, "not_found", "No such action");
+    return context.json(action);
   });
 
   app.get("/operations", right("read"), async (context) => {

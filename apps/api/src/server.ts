@@ -1,5 +1,7 @@
 import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
 import { ChainRoles } from "./public-api/roles.js";
+import { OwnerActions } from "./public-api/owner-actions.js";
+import { relayAction } from "./market/cheque.js";
 import { PrismaOperations } from "./public-api/operations.js";
 import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
 import { PrismaIdempotency } from "./public-api/idempotency.js";
@@ -208,6 +210,28 @@ const bank = noah
 // Invoices paid to that IBAN, matched by the partner's signed FiatDeposit webhook.
 const invoices = noah ? new InvoiceService({ prisma, noah }) : undefined;
 
+// Owner actions: the owners' signed delegates, relayed by Euthyna's relayer, which pays the gas.
+const ownerReads = chequeChain((method, params) => near.proxyRpc(method, params));
+const ownerActions = new OwnerActions(prisma, {
+  async view<T>(account: string, method: string, args: Record<string, unknown>, finality: "final" | "optimistic" = "final") {
+    const result = await near.proxyRpc<{ result?: number[]; error?: string }>("query", {
+      request_type: "call_function", finality, account_id: account, method_name: method,
+      args_base64: Buffer.from(JSON.stringify(args)).toString("base64"),
+    });
+    if (result.error || !result.result) throw new Error(`${account}.${method}: ${result.error ?? "no result"}`);
+    return JSON.parse(Buffer.from(result.result).toString("utf8")) as T;
+  },
+  accessKey: (account, publicKey) => ownerReads.accessKey(account, publicKey),
+  blockHeight: () => ownerReads.blockHeight(),
+  async relay(senderId, signedDelegate) {
+    const outcome = await near.relayDelegate(senderId, relayAction(signedDelegate));
+    const failed = [outcome.status, ...outcome.receipts_outcome.map((receipt) => receipt.outcome.status)]
+      .find((status) => status && typeof status === "object" && "Failure" in (status as object));
+    const failure = failed ? JSON.stringify((failed as { Failure: unknown }).Failure).match(/ERR_[A-Z_]+|"[A-Za-z]+Error"|[A-Za-z]+Error/)?.[0] ?? "failed" : null;
+    return { hash: outcome.transaction_outcome.id, failure };
+  },
+});
+
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
 const app = createApp({
   onlyViaCloudflare: env.ONLY_VIA_CLOUDFLARE === "true",
@@ -216,6 +240,7 @@ const app = createApp({
     idempotency: new PrismaIdempotency(prisma),
     accounts: new PrismaAccounts(prisma, publicApiNetwork, nearCodeHashReader((account) => near.getAccount(account))),
     operations: new PrismaOperations(prisma, publicApiNetwork),
+    actions: ownerActions,
     roles: new ChainRoles(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args)),
     webhooks: new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork),
     limiter: new MemoryRateLimiter(600, 60_000),

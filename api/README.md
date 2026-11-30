@@ -43,6 +43,8 @@ Decided:
 | `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{key_id}` | `admin` |
 | `GET /v1/accounts`, `GET /v1/accounts/{account_id}` | `read` |
 | `GET /v1/accounts/{account_id}/roles`, `GET /v1/accounts/{account_id}/roles/{role}` | `read` |
+| `PUT`, `DELETE /v1/accounts/{account_id}/roles/{role}`; `PUT`, `DELETE …/agents/{agent_id}/memberships/{role}` (owner actions) | `admin` |
+| `GET /v1/actions/{action_id}` / `POST /v1/actions/{action_id}/signatures` | `read` / `admin` |
 | `GET /v1/operations`, `GET /v1/operations/{operation_id}` (integrators) | `read` |
 | `GET /v1/webhooks` (with the `whpk_` key), `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | `read` / `admin` |
 | `POST /v1/operations/check`, `POST /v1/operations`, `PUT /v1/operations/{id}/authorization`, `PUT …/cancellation`, `GET /v1/operations/{id}` (agents) | agent key |
@@ -54,6 +56,14 @@ Decided:
   the names from its executed rule changes, each role, membership and budget
   from the vault's own views. NEAR out of reach is `503 unavailable`, never
   part of the roles.
+- Owner actions (`owner-actions.ts`): the account's owner is its Sputnik DAO.
+  Each owner signs a NEP-366 delegate to the DAO (the first proposes with the
+  bond and votes, the others vote); Euthyna checks every call, the key and the
+  nonce, relays it and pays the gas, and never votes. The action's state is
+  the DAO's and the vault's, read from NEAR (`owner_action` keeps only who
+  asked, the proposal and its id). Tested end to end on a NEAR sandbox with
+  the testnet factory's Sputnik build and the vault
+  (`owner-actions.integration.test.ts`).
 - Errors, the `Idempotency-Key` store (`idempotency_record`, 24 hours) and
   CAIP-2 network names (`networks.ts`) are in place for the routes that follow.
 - Webhooks (Standard Webhooks, `v1a` Ed25519): each organization's key is
