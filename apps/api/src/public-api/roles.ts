@@ -112,8 +112,8 @@ const seconds = (ns: number | string) => Number(BigInt(String(ns)) / 1_000_000_0
 /** A time in nanoseconds since the epoch; 0 (from the start) and none are null. */
 const time = (ns: string | null) => (ns === null || BigInt(ns) === 0n ? null : new Date(Number(BigInt(ns) / 1_000_000n)).toISOString());
 
-/** Every rule change the vault ever executed, oldest first. */
-export async function executedChanges(view: VaultView, vault: string): Promise<RuleChange[]> {
+/** Every rule change the vault still holds, newest first. */
+async function ruleChanges(view: VaultView, vault: string): Promise<QueuedRule[]> {
   const sequence = Number(await view<number>(vault, "rule_sequence", {}));
   const out: QueuedRule[] = [];
   let pages = 0;
@@ -122,7 +122,23 @@ export async function executedChanges(view: VaultView, vault: string): Promise<R
     if (++pages > MAX_PAGES) throw new ApiError(503, "unavailable", "This account has too many rule changes to list its roles");
     out.push(...(await view<QueuedRule[]>(vault, "list_rule_changes", { before, limit: PAGE })));
   }
-  return out.filter((rule) => rule.state === "Executed").map((rule) => rule.change).reverse();
+  return out;
+}
+
+/** Every rule change the vault ever executed, oldest first. */
+export async function executedChanges(view: VaultView, vault: string): Promise<RuleChange[]> {
+  return (await ruleChanges(view, vault)).filter((rule) => rule.state === "Executed").map((rule) => rule.change).reverse();
+}
+
+/** The roles the vault has or has queued, less those removed or queued for removal. */
+export async function liveRoleNames(view: VaultView, vault: string): Promise<Set<string>> {
+  const names = new Set<string>();
+  for (const rule of (await ruleChanges(view, vault)).reverse()) {
+    if (rule.state !== "Executed" && rule.state !== "Queued") continue;
+    if (rule.change.SetRole?.role) names.add(rule.change.SetRole.role);
+    if (rule.change.RemoveRole?.role) names.delete(rule.change.RemoveRole.role);
+  }
+  return names;
 }
 
 /** The role names and, for each, the members ever granted it. */

@@ -20,6 +20,7 @@ import { describe, expect, it } from "vitest";
 import { chequeChain } from "../market/near-market.js";
 import { relayAction } from "../market/cheque.js";
 import { ApiError } from "./errors.js";
+import { kitChanges, profileRoles } from "./kits.js";
 import { grantChanges, OwnerActions, ownerProofMessage, OWNER_PROOF_RECIPIENT, roleChanges, roleWriteSchema, type ActionCall, type ActionView, type OwnerChain } from "./owner-actions.js";
 import { candidates, executedChanges, readRole } from "./roles.js";
 
@@ -288,5 +289,34 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     expect(suspended.status).toBe("executed");
     expect(await chain.view(ids.vault, "get_membership", { role: "payments", member: ids.agent }, "optimistic")).toMatchObject({ active: false });
     await expect(service.suspend({ ...base, member: ids.agent })).rejects.toMatchObject({ code: "nothing_to_suspend" });
+
+    // Kits: the largest of each fits in one action, and the vault takes every change.
+    const payments = kitChanges("payments", "ops", {
+      budget: { amount: "5000000", period_seconds: 86_400 },
+      payees: [{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }],
+      solana_recipients: [{ address: "3pDuzjXdq67CFqYLFTKtef8EFSRiGnkPQPb4TtVLyDMU", label: "Payroll" }],
+    }, "testnet");
+    const defi = kitChanges("defi", "desk", { swap: { budget: { amount: "5000000", period_seconds: 86_400 } }, wrap: { budget: { amount: "10000000000000000", period_seconds: 86_400 } }, yield: { budget: { amount: "10000000000000000", period_seconds: 86_400 } } }, "testnet");
+    for (const kit of [payments, defi]) {
+      const applied = (await service.create({ ...base, kind: "kit.apply", summary: `Apply ${kit.name}`, changes: kit.changes }))!;
+      expect((await decide(applied, [[ids.alice, keys.alice]])).status).toBe("executed");
+    }
+    // Queued, the kit's roles are already the account's: a profile can be granted before the delay.
+    const live = (await service.roleNames("acme", "acc-1"))!;
+    expect(profileRoles("ops", live)).toEqual(["ops-base", "ops-solana"]);
+    expect(profileRoles("desk", live)).toEqual(["desk-swap", "desk-wrap", "desk-yield"]);
+    const profile = (await service.create({ ...base, kind: "membership.grant", summary: "Give the agent ops", changes: profileRoles("ops", live).flatMap((role) => grantChanges(role, ids.agent, { starts_at: null, ends_at: null, max_uses: null })) }))!;
+    expect((await decide(profile, [[ids.alice, keys.alice]])).status).toBe("executed");
+    await new Promise((done) => setTimeout(done, 3_000));
+    for (const rule of (await chain.view<{ queue_id: number[]; state: string }[]>(ids.vault, "list_rule_changes", { before: null, limit: 50 })).filter((entry) => entry.state === "Queued").reverse()) {
+      await relayer.functionCall({ contractId: ids.vault, methodName: "execute_rule_change", args: { queue_id: rule.queue_id }, gas: 100_000_000_000_000n });
+    }
+    await settle();
+    const after = candidates(await executedChanges(view, ids.vault));
+    for (const role of [...payments.roles, ...defi.roles]) expect(await readRole(view, ids.vault, role, after.get(role) ?? [])).toMatchObject({ name: role, enabled: true });
+    expect((await readRole(view, ids.vault, "ops-solana", after.get("ops-solana") ?? []))?.solana).toHaveLength(1);
+    expect(await chain.view(ids.vault, "get_membership", { role: "ops-base", member: ids.agent })).toMatchObject({ active: true });
+    expect(await chain.view(ids.vault, "get_membership", { role: "ops-solana", member: ids.agent })).toMatchObject({ active: true });
+    expect(await service.payees("acme", "acc-1")).toEqual([{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }]);
   }, 600_000);
 });

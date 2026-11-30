@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { ChequeError, decodeDelegate, type DecodedDelegate } from "../market/cheque.js";
 import { ApiError } from "./errors.js";
-import { candidates, executedChanges } from "./roles.js";
+import { candidates, executedChanges, liveRoleNames } from "./roles.js";
 
 /**
  * Owner actions (`Action` in api/openapi.yaml): what only an account's owners
@@ -756,6 +756,13 @@ export class OwnerActions {
   }
 
   /** The payees the owners put on the account's vault: agents may pay them (the vault's "suppliers" list). */
+  /** The account's roles, those queued included (null: no such account). */
+  async roleNames(organizationId: string, accountId: string): Promise<Set<string> | null> {
+    const treasury = await this.treasury(organizationId, accountId);
+    if (!treasury) return null;
+    return this.read(() => liveRoleNames((account, method, args) => this.chain.view(account, method, args, "optimistic"), treasury.vaultAccountId));
+  }
+
   async payees(organizationId: string, accountId: string): Promise<{ address: string; label: string }[] | null> {
     const treasury = await this.treasury(organizationId, accountId);
     if (!treasury) return null;
