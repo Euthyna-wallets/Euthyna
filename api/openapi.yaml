@@ -4,8 +4,7 @@ info:
   version: 1.0.0-draft.1
   summary: Company accounts whose rules are enforced on chain, for people and for AI agents.
   description: |
-    Draft for review (#242). Nothing here is implemented yet; the code follows
-    this contract once it is agreed.
+    Implemented route by route: the API reference marks what is live.
 
     **Keys.** An integrator calls with its API key (`eut_…`), scoped to one
     tenant and given rights (`read`, `operations`, `admin`). An agent calls with
@@ -15,12 +14,12 @@ info:
     **Owner actions.** What only the owners of an account may decide (its
     owners, roles, kits, members, upgrades, bank beneficiaries) is never done
     by a key. The call answers `202` with an `Action`: the exact payloads each
-    owner signs (a WebAuthn challenge, EIP-712 typed data, an Ed25519 or
-    NEP-413 message). The owners sign in their wallet or with their passkey,
-    and `POST /v1/actions/{action_id}/signatures` carries each signature.
-    Euthyna relays the action once its threshold is reached and pays the gas.
-    Euthyna never signs for an owner, and the account's contract checks every
-    signature itself.
+    owner signs. Today an account's owner is its DAO on NEAR: each owner signs,
+    with its own NEAR key, a NEP-366 delegate action that proposes the action
+    (the first owner) or votes for it (the others), and
+    `POST /v1/actions/{action_id}/signatures` carries it. Euthyna checks it,
+    relays it and pays the gas; the DAO counts the votes and runs the action
+    once its threshold is reached. Euthyna never signs or votes for an owner.
 
     **Rule changes** take effect after the account's rule delay; the account's
     council may veto them meanwhile.
@@ -339,9 +338,16 @@ paths:
       operationId: signAction
       summary: One owner's signature
       description: |
-        Checked by Euthyna before it pays to relay it, and again by the
-        account's contract. Once the threshold is reached the action is relayed;
-        the other actions proposed at the same nonce expire.
+        One owner's signed delegate, exactly as its payload asked. Euthyna
+        checks it (the owner, the key, the nonce, every call) before it pays
+        to relay it; NEAR and the DAO check it again. The first owner's
+        proposes and votes, the others' vote; the DAO runs the action once its
+        threshold is reached.
+
+        Refusals: `invalid_signature` (400, says why), `not_an_owner` (403),
+        `action_closed` or `action_busy` (409: read the action again),
+        `relay_refused` (422: the DAO refused the call, nothing was decided),
+        `relay_failed` (502).
       x-rights: [admin]
       requestBody:
         required: true
@@ -425,7 +431,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RoleRules'
+              $ref: '#/components/schemas/RoleWrite'
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
@@ -1523,7 +1529,7 @@ components:
 
     Action:
       type: object
-      required: [id, account_id, kind, status, threshold, payloads, signatures, expires_at]
+      required: [id, account_id, kind, summary, status, threshold, owner_contract, proposal_id, payloads, signatures, rule_change, transactions, failure, created_at, expires_at]
       properties:
         id:
           type: string
@@ -1531,7 +1537,16 @@ components:
           type: string
         kind:
           type: string
-          description: What the owners decide (`role.put`, `owner.add`, `membership.grant`, `agent.suspend`, …).
+          description: What the owners decide (`role.put`, `role.delete`, `membership.grant`, `membership.revoke`).
+        owner_contract:
+          type: string
+          description: The account's owner on NEAR (its DAO).
+        proposal_id:
+          type: [integer, 'null']
+          description: The DAO's proposal, once the first owner proposed it.
+        created_at:
+          type: string
+          format: date-time
         summary:
           type: string
           description: In plain words, for the owner who signs.
@@ -1542,7 +1557,10 @@ components:
           type: integer
         payloads:
           type: array
-          description: One per owner that may sign, in the form its signer takes.
+          description: |
+            What each owner who has not signed yet signs now. Read it just
+            before signing: the first owner proposes (with the DAO's bond as
+            deposit), the others vote for the proposal it made.
           items:
             $ref: '#/components/schemas/Payload'
         signatures:
@@ -1550,12 +1568,14 @@ components:
           items:
             type: object
             required: [owner_id, at]
+            description: The owners who approved, as the DAO counts them.
             properties:
               owner_id:
                 type: string
               at:
-                type: string
+                type: [string, 'null']
                 format: date-time
+                description: Not kept by the DAO; null.
         rule_change:
           type: [object, 'null']
           description: For a rule, when it takes effect and until when the council may veto it.
@@ -1566,8 +1586,11 @@ components:
             state:
               type: string
               enum: [queued, executed, vetoed, expired]
-        transaction:
-          type: [string, 'null']
+        transactions:
+          type: array
+          description: The NEAR transactions Euthyna relayed for this action.
+          items:
+            type: string
         failure:
           type: [string, 'null']
         expires_at:
@@ -1576,6 +1599,37 @@ components:
 
     Payload:
       oneOf:
+        - type: object
+          title: NEAR delegate (NEP-366)
+          description: |
+            Sign a NEP-366 delegate action from `owner_id` to `receiver_id`
+            with exactly these function calls (same order, arguments, gas and
+            deposit), with one of your account's keys (a full-access key to
+            propose, as the bond is a deposit), a nonce above the key's and a
+            `max_block_height` ahead of the chain. Send it as base64 borsh
+            (`SignedDelegate`), as wallets and `@near-js/transactions` produce it.
+          required: [owner_id, kind, receiver_id, actions]
+          properties:
+            owner_id:
+              type: string
+            kind:
+              const: near_delegate
+            receiver_id:
+              type: string
+            actions:
+              type: array
+              items:
+                type: object
+                required: [method_name, args, gas, deposit]
+                properties:
+                  method_name:
+                    type: string
+                  args:
+                    description: JSON arguments; any key order.
+                  gas:
+                    type: string
+                  deposit:
+                    type: string
         - type: object
           title: WebAuthn
           required: [owner_id, kind, challenge, rp_id, credential_ids]
@@ -1631,85 +1685,14 @@ components:
 
     Signature:
       type: object
-      required: [owner_id, signature]
+      additionalProperties: false
+      required: [owner_id, signed_delegate]
       properties:
         owner_id:
           type: string
-        signature:
+        signed_delegate:
           type: string
-          description: In the form the payload asked for (WebAuthn - base64url of the DER signature).
-        authenticator_data:
-          type: string
-          description: WebAuthn only.
-        client_data_json:
-          type: string
-          description: WebAuthn only.
-
-    RoleRules:
-      type: object
-      description: |
-        What a member may do. Each permission is one network's target and
-        function with its conditions; an allowance bounds what it spends per
-        period. The vault refuses everything a role does not allow.
-      required: [permissions]
-      properties:
-        enabled:
-          type: boolean
-          default: true
-        permissions:
-          type: array
-          maxItems: 32
-          items:
-            type: object
-            required: [network, kind]
-            properties:
-              network:
-                $ref: '#/components/schemas/Network'
-              kind:
-                type: string
-                enum: [transfer, swap, bridge, call]
-              tokens:
-                type: array
-                items:
-                  type: string
-              recipients:
-                type: array
-                maxItems: 32
-                items:
-                  type: string
-              target:
-                type: string
-                description: For `call` only.
-              function:
-                type: string
-                description: For `call` only, a 4-byte selector or a signature.
-              conditions:
-                type: array
-                maxItems: 64
-                description: OmniRoles conditions, flattened, as the vault takes them.
-                items:
-                  type: object
-                  additionalProperties: true
-        allowances:
-          type: array
-          items:
-            type: object
-            required: [amount, period]
-            properties:
-              amount:
-                $ref: '#/components/schemas/Amount'
-              period:
-                type: string
-                enum: [day, week, month]
-        delay_above:
-          $ref: '#/components/schemas/Amount'
-        co_sign_above:
-          type: object
-          properties:
-            amount:
-              $ref: '#/components/schemas/Amount'
-            role:
-              $ref: '#/components/schemas/RoleName'
+          description: The owner's NEP-366 `SignedDelegate`, base64 borsh, exactly as its payload asked.
 
     RoleView:
       type: object
@@ -1874,6 +1857,142 @@ components:
                 type: integer
               reserved:
                 type: string
+
+    RoleWrite:
+      type: object
+      additionalProperties: false
+      description: |
+        A role written whole, as `RoleView` reads it: the role, its Solana and
+        NEAR rights (emptied when none are given) and the budgets given here.
+        Amounts are strings of base units; durations at most 90 days.
+      required: [evm, evm_fees]
+      properties:
+        enabled:
+          type: boolean
+          default: true
+        evm:
+          type: array
+          maxItems: 32
+          items:
+            type: object
+            additionalProperties: false
+            required: [network, target, conditions]
+            properties:
+              network:
+                type: string
+                pattern: '^eip155:[1-9][0-9]{0,15}$'
+              target:
+                type: string
+                pattern: '^0x[0-9a-fA-F]{40}$'
+              function:
+                type: [string, 'null']
+                pattern: '^0x[0-9a-fA-F]{8}$'
+              allow_value:
+                type: boolean
+                default: false
+              conditions:
+                type: array
+                maxItems: 64
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [parent, paramType, operator, compValue]
+                  properties:
+                    parent:
+                      type: integer
+                    paramType:
+                      type: integer
+                    operator:
+                      type: integer
+                    compValue:
+                      type: string
+        solana:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            required: [asset, recipients, allowance]
+            properties:
+              asset:
+                type: string
+              recipients:
+                type: array
+                items:
+                  type: string
+              allowance:
+                $ref: '#/components/schemas/AllowanceKey'
+        near:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            required: [token, receivers, allowance, min_per_transfer, max_per_transfer]
+            properties:
+              token:
+                type: string
+              receivers:
+                type: array
+                items:
+                  type: string
+              allowance:
+                $ref: '#/components/schemas/AllowanceKey'
+              min_per_transfer:
+                type: string
+              max_per_transfer:
+                type: string
+        delay:
+          type: [object, 'null']
+          required: [above, seconds]
+          properties:
+            above:
+              type: string
+            seconds:
+              type: integer
+        co_sign:
+          type: [object, 'null']
+          required: [above, role]
+          properties:
+            above:
+              type: string
+            role:
+              $ref: '#/components/schemas/RoleName'
+        velocity:
+          type: [object, 'null']
+          required: [limit, window_seconds]
+          properties:
+            limit:
+              type: string
+            window_seconds:
+              type: integer
+        evm_fees:
+          type: object
+          required: [gas_limit, max_fee_per_gas, max_priority_fee_per_gas, max_total_fee]
+          properties:
+            gas_limit:
+              type: string
+            max_fee_per_gas:
+              type: string
+            max_priority_fee_per_gas:
+              type: string
+            max_total_fee:
+              type: string
+        allowances:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [key, balance, refill, max_refill, period_seconds]
+            properties:
+              key:
+                $ref: '#/components/schemas/AllowanceKey'
+              balance:
+                type: string
+              refill:
+                type: string
+              max_refill:
+                type: string
+              period_seconds:
+                type: integer
 
     AllowanceKey:
       type: string

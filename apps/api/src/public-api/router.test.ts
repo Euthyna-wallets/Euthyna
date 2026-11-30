@@ -145,14 +145,34 @@ class MemoryRoles implements RoleDirectory {
   }
 }
 
+class MemoryActions {
+  created: { kind: string; summary: string; changes: unknown[]; accountId: string }[] = [];
+  async create(input: { organizationId: string; accountId: string; kind: string; summary: string; changes: unknown[] }) {
+    if (input.organizationId !== "acme" || input.accountId !== "a1") return null;
+    this.created.push(input);
+    return { id: `act-${this.created.length}`, kind: input.kind, status: "awaiting_signatures" } as never;
+  }
+  async get(organizationId: string, id: string) {
+    return organizationId === "acme" && id === "act-1" ? ({ id, status: "awaiting_signatures" } as never) : null;
+  }
+  async sign(organizationId: string, id: string, ownerId: string) {
+    return organizationId === "acme" && id === "act-1" ? ({ id, signed_by: ownerId } as never) : null;
+  }
+  async agentAccount(organizationId: string, accountId: string, agentId: string) {
+    return organizationId === "acme" && accountId === "a1" && agentId === "ag-1" ? "agent-1.testnet" : null;
+  }
+}
+
 async function setup() {
   const keys = new MemoryKeys();
+  const actions = new MemoryActions();
   const app = publicApi({
     keys,
     idempotency: new MemoryIdempotency(),
     accounts: new MemoryAccounts({ acme: [account("a1"), account("a2"), account("a3")], other: [account("o1")] }),
     operations: new MemoryOperations(),
     roles: new MemoryRoles(),
+    actions,
     webhooks: new MemoryWebhooks(),
     limiter: new MemoryRateLimiter(1000, 60_000),
   });
@@ -160,10 +180,60 @@ async function setup() {
   const reader = (await keys.create({ organizationId: "acme", name: "dash", rights: ["read"], expiresInDays: 30 })).secret;
   const call = (path: string, init: RequestInit & { key?: string } = {}) =>
     app.request(path, { ...init, headers: { ...(init.key ? { authorization: `Bearer ${init.key}` } : {}), ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
-  return { keys, call, admin, reader };
+  return { keys, call, admin, reader, actions };
 }
 
+const ROLE_BODY = JSON.stringify({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } });
+
 describe("public API v1", () => {
+  it("asks the owners to decide a role, once per Idempotency-Key", async () => {
+    const { call, admin, reader, actions } = await setup();
+    const put = (key: string, idem?: string, body = ROLE_BODY, path = "/accounts/a1/roles/payments") =>
+      call(path, { method: "PUT", key, body, headers: idem ? { "idempotency-key": idem } : {} });
+    expect((await put(reader, "idem-0001")).status).toBe(403);
+    const missing = await put(admin);
+    expect(missing.status).toBe(400);
+    expect((await missing.json()).error.code).toBe("idempotency_key_required");
+    const first = await put(admin, "idem-0001");
+    expect(first.status).toBe(202);
+    expect(await first.json()).toMatchObject({ id: "act-1", kind: "role.put" });
+    const again = await put(admin, "idem-0001");
+    expect(again.headers.get("idempotent-replayed")).toBe("true");
+    expect(actions.created).toHaveLength(1);
+    expect(actions.created[0]!.changes.map((change) => Object.keys(change as object)[0])).toEqual(["SetRole", "SetSolanaPermissions", "SetNearPermissions"]);
+    expect((await put(admin, "idem-0001", JSON.stringify({ evm: [] }))).status).toBe(409);
+    expect((await put(admin, "idem-0002", JSON.stringify({ evm: [], guard_required: true }))).status).toBe(400);
+    expect((await put(admin, "idem-0003", ROLE_BODY, "/accounts/a1/roles/Bad%20Name")).status).toBe(400);
+    expect((await put(admin, "idem-0004", ROLE_BODY, "/accounts/a1/roles/__dao__")).status).toBe(400);
+    expect((await put(admin, "idem-0005", ROLE_BODY, "/accounts/a9/roles/payments")).status).toBe(404);
+
+    const removed = await call("/accounts/a1/roles/payments", { method: "DELETE", key: admin, headers: { "idempotency-key": "idem-0006" } });
+    expect(removed.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({ kind: "role.delete", changes: [{ RemoveRole: { role: "payments" } }] });
+  });
+
+  it("grants and revokes an agent's role through the owners", async () => {
+    const { call, admin, actions } = await setup();
+    const granted = await call("/accounts/a1/agents/ag-1/memberships/payments", { method: "PUT", key: admin, headers: { "idempotency-key": "grant-0001" } });
+    expect(granted.status).toBe(202);
+    expect(actions.created.at(-1)?.changes).toEqual([{ GrantMembership: { role: "payments", member: "agent-1.testnet", kind: "Agent", starts_at_ns: "0", ends_at_ns: null, max_uses: null } }]);
+    const revoked = await call("/accounts/a1/agents/ag-1/memberships/payments", { method: "DELETE", key: admin, headers: { "idempotency-key": "revoke-001" } });
+    expect(revoked.status).toBe(202);
+    expect(actions.created.at(-1)?.changes).toEqual([{ RevokeMembership: { role: "payments", member: "agent-1.testnet" } }]);
+    expect((await call("/accounts/a1/agents/nobody/memberships/payments", { method: "PUT", key: admin, headers: { "idempotency-key": "grant-0002" } })).status).toBe(404);
+  });
+
+  it("shows an action and takes an owner's signed delegate", async () => {
+    const { call, admin, reader } = await setup();
+    expect((await call("/actions/act-1", { key: reader })).status).toBe(200);
+    expect((await call("/actions/act-9", { key: reader })).status).toBe(404);
+    const body = JSON.stringify({ owner_id: "alice.testnet", signed_delegate: "AAAA" });
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: reader, body })).status).toBe(403);
+    const signed = await call("/actions/act-1/signatures", { method: "POST", key: admin, body });
+    expect(await signed.json()).toEqual({ id: "act-1", signed_by: "alice.testnet" });
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: "alice.testnet" }) })).status).toBe(400);
+  });
+
   it("reads an account's roles with the read right, in its own organization only", async () => {
     const { call, reader, keys } = await setup();
     expect(await (await call("/accounts/a1/roles", { key: reader })).json()).toEqual({ data: [ROLE] });

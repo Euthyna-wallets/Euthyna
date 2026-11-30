@@ -1,0 +1,515 @@
+import type { PrismaClient } from "@euthyna/db";
+import { proposalArgs, type RuleChange, type VaultCall } from "@euthyna/sdk/roles";
+import { z } from "zod";
+
+import { ChequeError, decodeDelegate, type DecodedDelegate } from "../market/cheque.js";
+import { ApiError } from "./errors.js";
+
+/**
+ * Owner actions (`Action` in api/openapi.yaml): what only an account's owners
+ * decide, such as its roles and who holds them.
+ *
+ * An account's owner is its DAO (Sputnik v2) on NEAR. Euthyna prepares one
+ * proposal to the vault; each owner signs, with its own NEAR key, a NEP-366
+ * delegate action that proposes it (the first) or votes for it (the others),
+ * and Euthyna relays it, paying the gas. Euthyna holds no owner key and never
+ * votes: the DAO counts the owners' votes and runs the proposal, the vault
+ * queues the change behind its rule delay, under the council's veto.
+ *
+ * What a delegate must say is fixed here (sender, receiver, every action,
+ * its arguments, gas and deposit) and checked before Euthyna pays to relay it;
+ * NEAR then checks the key, the nonce and the signature again.
+ */
+
+// ---------------------------------------------------------------------------
+// What the owners decide: the vault's rule changes
+// ---------------------------------------------------------------------------
+
+/** The vault's own reserved role, held by the DAO. */
+const DAO_ROLE = "__dao__";
+const MAX_DAYS = 90;
+const NS_PER_SECOND = 1_000_000_000n;
+const seconds = z.number().int().min(0).max(MAX_DAYS * 86_400);
+const amount = z.string().regex(/^\d{1,39}$/);
+const hexBytes = (bytes: number) => z.string().regex(new RegExp(`^0x[0-9a-fA-F]{${bytes * 2}}$`));
+const network = z.string().regex(/^eip155:[1-9]\d{0,15}$/);
+const solanaAddress = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+const nearAccount = z.string().regex(/^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/);
+
+export const roleNameSchema = z.string().regex(/^[a-z0-9_-]{1,64}$/).refine((name) => name !== DAO_ROLE);
+
+/** A role to write: `RoleWrite`, the vault's role field for field, as `RoleView` reads it. */
+export const roleWriteSchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  evm: z.array(z.strictObject({
+    network,
+    target: hexBytes(20),
+    function: hexBytes(4).nullable().default(null),
+    allow_value: z.boolean().default(false),
+    conditions: z.array(z.strictObject({
+      parent: z.number().int().min(0).max(65_535),
+      paramType: z.number().int().min(0).max(255),
+      operator: z.number().int().min(0).max(255),
+      compValue: z.string().regex(/^0x([0-9a-fA-F]{2}){0,4096}$/),
+    })).max(64),
+  })).max(32),
+  solana: z.array(z.strictObject({
+    asset: z.union([z.literal("SOL"), solanaAddress]),
+    recipients: z.array(solanaAddress).max(32),
+    allowance: hexBytes(32),
+  })).max(16).default([]),
+  near: z.array(z.strictObject({
+    token: nearAccount,
+    receivers: z.array(nearAccount).max(32),
+    allowance: hexBytes(32),
+    min_per_transfer: amount,
+    max_per_transfer: amount,
+  })).max(16).default([]),
+  delay: z.strictObject({ above: amount, seconds }).nullable().default(null),
+  co_sign: z.strictObject({ above: amount, role: roleNameSchema }).nullable().default(null),
+  velocity: z.strictObject({ limit: amount, window_seconds: seconds }).nullable().default(null),
+  evm_fees: z.strictObject({ gas_limit: amount, max_fee_per_gas: amount, max_priority_fee_per_gas: amount, max_total_fee: amount }),
+  allowances: z.array(z.strictObject({
+    key: hexBytes(32),
+    balance: amount,
+    refill: amount,
+    max_refill: amount,
+    period_seconds: seconds,
+  })).max(5).default([]),
+});
+export type RoleWrite = z.infer<typeof roleWriteSchema>;
+
+export const membershipGrantSchema = z.strictObject({
+  starts_at: z.iso.datetime().nullable().default(null),
+  ends_at: z.iso.datetime().nullable().default(null),
+  max_uses: z.number().int().min(1).max(1_000_000).nullable().default(null),
+});
+
+const bytes = (hex: string) => Array.from(Buffer.from(hex.slice(2), "hex"));
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function fromBase58(text: string): number[] {
+  let value = 0n;
+  for (const char of text) value = value * 58n + BigInt(BASE58.indexOf(char));
+  const out: number[] = [];
+  while (value > 0n) {
+    out.unshift(Number(value & 0xffn));
+    value >>= 8n;
+  }
+  for (const char of text) {
+    if (char !== "1") break;
+    out.unshift(0);
+  }
+  if (out.length !== 32) throw new ApiError(400, "invalid_request", `Not a Solana address: ${text}`);
+  return out;
+}
+const ns = (secondsValue: number) => Number(BigInt(secondsValue) * NS_PER_SECOND);
+
+/** The vault's rule changes that make `name` exactly `role`. */
+export function roleChanges(name: string, role: RoleWrite): RuleChange[] {
+  return [
+    {
+      SetRole: {
+        role: name,
+        config: {
+          guard_required: false,
+          enabled: role.enabled,
+          permissions: role.evm.map((permission) => ({
+            chain_id: Number(permission.network.slice("eip155:".length)),
+            target: bytes(permission.target),
+            selector: permission.function === null ? null : bytes(permission.function),
+            conditions: permission.conditions.map((condition) => ({ ...condition, compValue: condition.compValue.toLowerCase() })),
+            allow_value: permission.allow_value,
+          })) as never,
+          operation_delay_threshold: role.delay?.above ?? null,
+          operation_delay_ns: role.delay ? ns(role.delay.seconds) : 0,
+          co_sign_threshold: role.co_sign?.above ?? null,
+          co_signer_role: role.co_sign?.role ?? null,
+          velocity: role.velocity ? { limit: role.velocity.limit, window_ns: ns(role.velocity.window_seconds) } : null,
+          ...role.evm_fees,
+        },
+      },
+    },
+    // A role written whole: its Solana and NEAR rights are replaced too, emptied when none are given.
+    {
+      SetSolanaPermissions: {
+        role: name,
+        permissions: role.solana.map((permission) => ({
+          asset: permission.asset === "SOL" ? "Sol" : { Spl: { mint: fromBase58(permission.asset) } },
+          recipients: permission.recipients.map(fromBase58),
+          allowance: bytes(permission.allowance),
+        })) as never,
+      },
+    },
+    {
+      SetNearPermissions: {
+        role: name,
+        permissions: role.near.map((permission) => ({ ...permission, allowance: bytes(permission.allowance) })) as never,
+      },
+    },
+    ...role.allowances.map((allowance): RuleChange => ({
+      SetAllowance: {
+        key: bytes(allowance.key),
+        balance: allowance.balance,
+        refill: allowance.refill,
+        max_refill: allowance.max_refill,
+        period_ns: ns(allowance.period_seconds),
+      },
+    })),
+  ];
+}
+
+export function grantChanges(role: string, member: string, grant: z.infer<typeof membershipGrantSchema>): RuleChange[] {
+  const at = (iso: string | null) => (iso === null ? null : (BigInt(Date.parse(iso)) * 1_000_000n).toString());
+  const startsAt = at(grant.starts_at) ?? "0";
+  const endsAt = at(grant.ends_at);
+  if (endsAt !== null && BigInt(endsAt) <= BigInt(startsAt)) throw new ApiError(400, "invalid_request", "ends_at must be after starts_at");
+  return [{ GrantMembership: { role, member, kind: "Agent", starts_at_ns: startsAt, ends_at_ns: endsAt, max_uses: grant.max_uses } }];
+}
+
+// ---------------------------------------------------------------------------
+// The DAO
+// ---------------------------------------------------------------------------
+
+type VotePolicy = { weight_kind: string; quorum: string; threshold: string | [number, number] };
+export type DaoPolicy = {
+  roles: { name: string; kind: unknown; permissions: string[]; vote_policy: Record<string, VotePolicy> }[];
+  default_vote_policy: VotePolicy;
+  proposal_bond: string;
+  proposal_period: string;
+};
+export type DaoProposal = {
+  id: number;
+  proposer: string;
+  kind: unknown;
+  status: string;
+  votes: Record<string, string>;
+  submission_time: string;
+};
+
+/** The owners: the group members of the DAO who may propose and approve a call to the vault. */
+export function owners(policy: DaoPolicy): { members: string[]; threshold: number } {
+  const may = (permissions: string[], what: string) => permissions.some((permission) => ["*:*", `*:${what}`, `call:*`, `call:${what}`].includes(permission));
+  let threshold = 0;
+  const members = new Set<string>();
+  for (const role of policy.roles) {
+    const group = (role.kind as { Group?: string[] } | null)?.Group;
+    if (!group || !may(role.permissions, "VoteApprove") || !may(role.permissions, "AddProposal")) continue;
+    for (const member of group) members.add(member);
+    const vote = role.vote_policy.call ?? policy.default_vote_policy;
+    if (vote.weight_kind !== "RoleWeight") continue;
+    // As Sputnik counts a role's threshold: a weight, or a ratio of the group plus one, at most the group.
+    const needed = Array.isArray(vote.threshold)
+      ? Math.min(Math.floor((vote.threshold[0] * group.length) / vote.threshold[1]) + 1, group.length)
+      : Math.min(Number(vote.threshold), group.length);
+    threshold = threshold === 0 ? needed : Math.min(threshold, needed);
+  }
+  return { members: [...members].sort(), threshold };
+}
+
+export interface OwnerChain {
+  view<T>(account: string, method: string, args: Record<string, unknown>, finality?: "final" | "optimistic"): Promise<T>;
+  accessKey(accountId: string, publicKey: string): Promise<{ nonce: bigint; permission: "FullAccess" | { FunctionCall: { receiver_id: string; method_names: string[] } } } | null>;
+  blockHeight(): Promise<bigint>;
+  /** Relays a signed delegate in a transaction Euthyna signs and pays; the transaction's hash and whether every receipt succeeded. */
+  relay(senderId: string, signedDelegate: string): Promise<{ hash: string; failure: string | null }>;
+}
+
+/** Gas each delegate's call takes; the proposer's two fit in one relayed transaction. */
+const PROPOSE_GAS = 20_000_000_000_000n;
+const VOTE_GAS = 250_000_000_000_000n;
+/** How long an action waits for its proposal before it expires. */
+const ACTION_DAYS = 7;
+/** Relayed transactions Euthyna pays per organization per day. */
+const RELAYS_PER_DAY = 200;
+
+export type ActionCall = { method_name: string; args: unknown; gas: string; deposit: string };
+
+/** What an owner signs: the proposer's [add_proposal, act_proposal], or a voter's [act_proposal]. */
+export function expectedCalls(proposal: { proposal: { kind: unknown } }, bond: string, propose: boolean, proposalId: number): ActionCall[] {
+  const vote: ActionCall = {
+    method_name: "act_proposal",
+    args: { id: proposalId, action: "VoteApprove", proposal: proposal.proposal.kind },
+    gas: VOTE_GAS.toString(),
+    deposit: "0",
+  };
+  return propose
+    ? [{ method_name: "add_proposal", args: proposal, gas: PROPOSE_GAS.toString(), deposit: bond }, vote]
+    : [vote];
+}
+
+/** JSON with sorted keys, to compare what was signed with what was asked. */
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Why a delegate is not what `expected` asks for, or null when it is. */
+export function delegateMismatch(delegate: DecodedDelegate, dao: string, owner: string, expected: ActionCall[]): string | null {
+  if (!delegate.signatureValid) return "the signature does not match the delegate";
+  if (delegate.senderId !== owner) return `the delegate is from ${delegate.senderId}, not ${owner}`;
+  if (delegate.receiverId !== dao) return `the delegate must call the DAO ${dao}`;
+  if (delegate.actions.length !== expected.length) return `the delegate must have ${expected.length} action(s)`;
+  for (const [index, call] of expected.entries()) {
+    const signed = delegate.actions[index]!;
+    if ("other" in signed) return `action ${index + 1} must be a function call`;
+    if (signed.methodName !== call.method_name) return `action ${index + 1} must call ${call.method_name}`;
+    let args: unknown;
+    try {
+      args = JSON.parse(signed.argsText ?? "");
+    } catch {
+      return `action ${index + 1}: arguments are not JSON`;
+    }
+    if (canonical(args) !== canonical(call.args)) return `action ${index + 1}: arguments differ from the action's`;
+    if (signed.gas !== BigInt(call.gas)) return `action ${index + 1}: gas must be ${call.gas}`;
+    if (signed.deposit !== BigInt(call.deposit)) return `action ${index + 1}: deposit must be ${call.deposit}`;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The service
+// ---------------------------------------------------------------------------
+
+export interface ActionView {
+  id: string;
+  account_id: string;
+  kind: string;
+  summary: string;
+  status: "awaiting_signatures" | "relayed" | "executed" | "failed" | "expired";
+  threshold: number;
+  owner_contract: string;
+  proposal_id: number | null;
+  payloads: { owner_id: string; kind: "near_delegate"; receiver_id: string; actions: ActionCall[] }[];
+  signatures: { owner_id: string; at: string | null }[];
+  rule_change: { state: "queued" | "executed" | "vetoed" | "expired"; execute_after: string } | null;
+  transactions: string[];
+  failure: string | null;
+  created_at: string;
+  expires_at: string;
+}
+
+type ActionRow = {
+  id: string;
+  organizationId: string;
+  treasuryId: string;
+  kind: string;
+  summary: string;
+  proposal: unknown;
+  proposalId: number | null;
+  transactions: string[];
+  failure: string | null;
+  createdAt: Date;
+  expiresAt: Date;
+};
+type Treasury = { id: string; daoAccountId: string; vaultAccountId: string };
+type QueuedRule = { change: unknown; state: string; proposed_by: string; queued_at_ns: string; execute_after_ns: string };
+
+const PROPOSAL_STATES: Record<string, ActionView["status"]> = {
+  InProgress: "awaiting_signatures",
+  Approved: "executed",
+  Rejected: "failed",
+  Removed: "failed",
+  Failed: "failed",
+  Moved: "failed",
+  Expired: "expired",
+};
+
+export class OwnerActions {
+  private readonly relays = new Map<string, number[]>();
+
+  constructor(
+    private readonly db: PrismaClient,
+    private readonly chain: OwnerChain,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  private async treasury(organizationId: string, accountId: string): Promise<Treasury | null> {
+    return this.db.treasury.findFirst({ where: { id: accountId, organizationId }, select: { id: true, daoAccountId: true, vaultAccountId: true } });
+  }
+
+  /** The NEAR account of one of the organization's agents on this account's vault. */
+  async agentAccount(organizationId: string, accountId: string, agentId: string): Promise<string | null> {
+    const treasury = await this.treasury(organizationId, accountId);
+    if (!treasury) return null;
+    const agent = await this.db.agent.findFirst({ where: { id: agentId, organizationId, vaultAccountId: treasury.vaultAccountId }, select: { nearAccountId: true } });
+    return agent?.nearAccountId ?? null;
+  }
+
+  async create(input: { organizationId: string; accountId: string; kind: string; summary: string; changes: RuleChange[]; keyId: string }): Promise<ActionView | null> {
+    const treasury = await this.treasury(input.organizationId, input.accountId);
+    if (!treasury) return null;
+    const calls: VaultCall[] = input.changes.map((change) => ({ method: "queue_rule_change", change }));
+    const proposal = proposalArgs(treasury.vaultAccountId, input.summary, calls);
+    const row = await this.db.ownerAction.create({
+      data: {
+        organizationId: input.organizationId,
+        treasuryId: treasury.id,
+        kind: input.kind,
+        summary: input.summary,
+        proposal: proposal as object,
+        createdByKeyId: input.keyId,
+        expiresAt: new Date(this.now().getTime() + ACTION_DAYS * 86_400_000),
+      },
+    });
+    return this.view(row as ActionRow, treasury);
+  }
+
+  async get(organizationId: string, id: string): Promise<ActionView | null> {
+    const row = await this.db.ownerAction.findFirst({ where: { id, organizationId } });
+    if (!row) return null;
+    const treasury = await this.db.treasury.findFirst({ where: { id: row.treasuryId }, select: { id: true, daoAccountId: true, vaultAccountId: true } });
+    if (!treasury) return null;
+    return this.view(row as ActionRow, treasury);
+  }
+
+  private async read<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(503, "unavailable", "The account's DAO could not be read on NEAR; retry");
+    }
+  }
+
+  private async view(row: ActionRow, treasury: Treasury): Promise<ActionView> {
+    return this.read(async () => {
+      const policy = await this.chain.view<DaoPolicy>(treasury.daoAccountId, "get_policy", {});
+      const { members, threshold } = owners(policy);
+      const proposal = row.proposal as { proposal: { kind: unknown } };
+      const now = this.now();
+      let status: ActionView["status"] = now > row.expiresAt ? "expired" : "awaiting_signatures";
+      let votes: Record<string, string> = {};
+      let payloads: ActionView["payloads"] = [];
+      let ruleChange: ActionView["rule_change"] = null;
+      if (row.proposalId !== null) {
+        // At the head: a proposal or vote just relayed is not final yet.
+        const onChain = await this.chain.view<DaoProposal>(treasury.daoAccountId, "get_proposal", { id: row.proposalId }, "optimistic");
+        votes = onChain.votes;
+        status = PROPOSAL_STATES[onChain.status] ?? "failed";
+        const deadline = BigInt(onChain.submission_time) + BigInt(policy.proposal_period);
+        if (status === "awaiting_signatures" && BigInt(now.getTime()) * 1_000_000n > deadline) status = "expired";
+        if (status === "executed") ruleChange = await this.ruleChange(treasury, row);
+        if (status === "awaiting_signatures") {
+          payloads = members.filter((member) => !votes[member]).map((member) => this.payload(treasury, member, expectedCalls(proposal, policy.proposal_bond, false, row.proposalId!)));
+        }
+      } else if (status === "awaiting_signatures") {
+        // The proposal will take the DAO's next id: read at the head, as the relay will meet it.
+        const next = await this.chain.view<number>(treasury.daoAccountId, "get_last_proposal_id", {}, "optimistic");
+        payloads = members.map((member) => this.payload(treasury, member, expectedCalls(proposal, policy.proposal_bond, true, next)));
+      }
+      return {
+        id: row.id,
+        account_id: row.treasuryId,
+        kind: row.kind,
+        summary: row.summary,
+        status,
+        threshold,
+        owner_contract: treasury.daoAccountId,
+        proposal_id: row.proposalId,
+        payloads,
+        signatures: Object.entries(votes)
+          .filter(([member, vote]) => vote === "Approve" && members.includes(member))
+          .map(([owner_id]) => ({ owner_id, at: null })),
+        rule_change: ruleChange,
+        transactions: row.transactions,
+        failure: row.failure,
+        created_at: row.createdAt.toISOString(),
+        expires_at: row.expiresAt.toISOString(),
+      };
+    });
+  }
+
+  private payload(treasury: Treasury, owner: string, actions: ActionCall[]) {
+    return { owner_id: owner, kind: "near_delegate" as const, receiver_id: treasury.daoAccountId, actions };
+  }
+
+  /** The vault's entry for the first change this action queued, once the DAO ran it. */
+  private async ruleChange(treasury: Treasury, row: ActionRow): Promise<ActionView["rule_change"]> {
+    const first = (row.proposal as { proposal: { kind: { FunctionCall: { actions: { args: string }[] } } } }).proposal.kind.FunctionCall.actions[0];
+    if (!first) return null;
+    const change = (JSON.parse(Buffer.from(first.args, "base64").toString("utf8")) as { change: unknown }).change;
+    const rules = await this.chain.view<QueuedRule[]>(treasury.vaultAccountId, "list_rule_changes", { before: null, limit: 50 }, "optimistic");
+    const created = BigInt(row.createdAt.getTime()) * 1_000_000n;
+    const entry = rules.find((rule) => rule.proposed_by === treasury.daoAccountId && BigInt(rule.queued_at_ns) >= created && canonical(rule.change) === canonical(change));
+    if (!entry) return null;
+    const state = ({ Queued: "queued", Executed: "executed", Vetoed: "vetoed", Expired: "expired" } as const)[entry.state as "Queued"] ?? "expired";
+    return { state, execute_after: new Date(Number(BigInt(entry.execute_after_ns) / 1_000_000n)).toISOString() };
+  }
+
+  private allowRelay(organizationId: string): boolean {
+    const now = this.now().getTime();
+    const recent = (this.relays.get(organizationId) ?? []).filter((at) => now - at < 86_400_000);
+    if (recent.length >= RELAYS_PER_DAY) return false;
+    this.relays.set(organizationId, [...recent, now]);
+    return true;
+  }
+
+  /** One owner's signed delegate: checked, then relayed. */
+  async sign(organizationId: string, id: string, ownerId: string, signedDelegate: string): Promise<ActionView | null> {
+    const row = (await this.db.ownerAction.findFirst({ where: { id, organizationId } })) as ActionRow | null;
+    if (!row) return null;
+    const treasury = await this.db.treasury.findFirst({ where: { id: row.treasuryId }, select: { id: true, daoAccountId: true, vaultAccountId: true } });
+    if (!treasury) return null;
+
+    let delegate: DecodedDelegate;
+    try {
+      delegate = decodeDelegate(signedDelegate);
+    } catch (error) {
+      throw new ApiError(400, "invalid_signature", error instanceof ChequeError ? error.message : "Not a signed delegate");
+    }
+    const current = await this.view(row, treasury);
+    if (current.status !== "awaiting_signatures") throw new ApiError(409, "action_closed", `This action is ${current.status}`);
+    const payload = current.payloads.find((item) => item.owner_id === ownerId);
+    if (!payload) throw new ApiError(403, "not_an_owner", `${ownerId} is not an owner who may still sign this action`);
+    const mismatch = delegateMismatch(delegate, treasury.daoAccountId, ownerId, payload.actions);
+    if (mismatch) throw new ApiError(400, "invalid_signature", mismatch);
+
+    // Checked before Euthyna pays for it; NEAR checks all of it again.
+    await this.read(async () => {
+      const [key, height] = await Promise.all([this.chain.accessKey(ownerId, delegate.publicKey), this.chain.blockHeight()]);
+      if (!key) throw new ApiError(400, "invalid_signature", "The key that signed is not a key of the owner's account");
+      const deposits = payload.actions.some((call) => call.deposit !== "0");
+      const usable = key.permission === "FullAccess" ||
+        (!deposits && key.permission.FunctionCall.receiver_id === treasury.daoAccountId &&
+          (key.permission.FunctionCall.method_names.length === 0 || key.permission.FunctionCall.method_names.includes("act_proposal")));
+      if (!usable) throw new ApiError(400, "invalid_signature", "This key cannot sign these calls (a full-access key is needed to propose)");
+      if (delegate.nonce <= key.nonce) throw new ApiError(400, "invalid_signature", "The delegate's nonce was already used; sign again");
+      if (delegate.maxBlockHeight <= height) throw new ApiError(400, "invalid_signature", "The delegate has expired; sign again");
+    });
+    if (!this.allowRelay(organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed signatures for this organization today");
+
+    const proposing = row.proposalId === null;
+    if (proposing) {
+      // One proposer: a second owner signing at the same time waits for the proposal and votes.
+      const claimed = await this.db.ownerAction.updateMany({
+        where: { id: row.id, proposalId: null, OR: [{ proposingSince: null }, { proposingSince: { lt: new Date(this.now().getTime() - 120_000) } }] },
+        data: { proposingSince: this.now() },
+      });
+      if (claimed.count === 0) throw new ApiError(409, "action_busy", "Another owner's proposal is being relayed; fetch the action again and vote");
+    }
+    let outcome: { hash: string; failure: string | null };
+    try {
+      outcome = await this.chain.relay(ownerId, signedDelegate);
+    } catch (error) {
+      if (proposing) await this.db.ownerAction.update({ where: { id: row.id }, data: { proposingSince: null } });
+      throw new ApiError(502, "relay_failed", `NEAR refused the relayed transaction: ${String(error).match(/[A-Za-z]*Error[^,}]{0,120}|ERR_[A-Z_]+/)?.[0] ?? "see the owner's account"}`);
+    }
+    const proposalId = proposing && outcome.failure === null ? (payload.actions[1]!.args as { id: number }).id : row.proposalId;
+    await this.db.ownerAction.update({
+      where: { id: row.id },
+      data: {
+        transactions: { push: outcome.hash },
+        proposalId,
+        proposingSince: null,
+        failure: outcome.failure,
+      },
+    });
+    if (outcome.failure) {
+      throw new ApiError(422, "relay_refused", `The DAO refused the call (${outcome.failure}); nothing was decided. Fetch the action and sign again.`);
+    }
+    return this.get(organizationId, id);
+  }
+}

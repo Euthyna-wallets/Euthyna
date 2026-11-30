@@ -1,0 +1,225 @@
+/**
+ * Owner actions on a local NEAR sandbox: a real Sputnik DAO (the testnet
+ * factory's 2.3.1 build) owning a real vault. Two owners sign NEP-366
+ * delegates, Euthyna checks and relays them, the DAO runs the proposal, the
+ * vault queues the role, and once its delay passes the role reads back as it
+ * was written.
+ *
+ *   NEAR_SANDBOX_RPC=http://127.0.0.1:3030 NEAR_SANDBOX_KEY_FILE=<home>/validator_key.json pnpm vitest run src/public-api/owner-actions.integration
+ */
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { resolve } from "node:path";
+
+import type { PrismaClient } from "@euthyna/db";
+import { KeyPair, keyStores, Near, transactions } from "near-api-js";
+import { describe, expect, it } from "vitest";
+
+import { chequeChain } from "../market/near-market.js";
+import { relayAction } from "../market/cheque.js";
+import { ApiError } from "./errors.js";
+import { OwnerActions, roleChanges, roleWriteSchema, type ActionCall, type OwnerChain } from "./owner-actions.js";
+import { candidates, executedChanges, readRole } from "./roles.js";
+
+const rpcUrl = process.env.NEAR_SANDBOX_RPC;
+const keyFile = process.env.NEAR_SANDBOX_KEY_FILE;
+const nearRequire = createRequire(createRequire(import.meta.url).resolve("near-api-js"));
+const t = nearRequire("@near-js/transactions") as {
+  buildDelegateAction(input: unknown): unknown;
+  signDelegateAction(input: unknown): Promise<{ signedDelegateAction: unknown }>;
+  encodeSignedDelegate(value: unknown): Uint8Array;
+};
+const res = (name: string) => readFileSync(resolve(import.meta.dirname, "../../../../contracts/res", name));
+const NEAR = 10n ** 24n;
+const BOND = NEAR / 10n;
+
+/** Just the tables the service touches, in memory. */
+function memoryDb(treasury: { id: string; organizationId: string; daoAccountId: string; vaultAccountId: string }) {
+  const actions = new Map<string, Record<string, unknown>>();
+  const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
+    Object.entries(where).every(([key, value]) => {
+      if (key === "OR") return (value as Record<string, unknown>[]).some((option) => matches(row, option));
+      if (value && typeof value === "object" && "lt" in (value as object)) return row[key] instanceof Date && (row[key] as Date) < (value as { lt: Date }).lt;
+      return row[key] === value;
+    });
+  return {
+    treasury: {
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => (matches(treasury, where) ? treasury : null),
+    },
+    agent: { findFirst: async () => null },
+    ownerAction: {
+      create: async ({ data }: { data: Record<string, unknown> }) => {
+        const row = { id: randomUUID(), proposalId: null, proposingSince: null, transactions: [], failure: null, createdAt: new Date(), ...data };
+        actions.set(row.id, row);
+        return row;
+      },
+      findFirst: async ({ where }: { where: Record<string, unknown> }) => [...actions.values()].find((row) => matches(row, where)) ?? null,
+      updateMany: async ({ where, data }: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
+        const rows = [...actions.values()].filter((row) => matches(row, where));
+        for (const row of rows) Object.assign(row, data);
+        return { count: rows.length };
+      },
+      update: async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const row = actions.get(where.id)!;
+        const { transactions: pushed, ...rest } = data as { transactions?: { push: string } };
+        Object.assign(row, rest);
+        if (pushed) row.transactions = [...(row.transactions as string[]), pushed.push];
+        return row;
+      },
+    },
+  } as unknown as PrismaClient;
+}
+
+describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
+  it("relays the owners' signed delegates and the vault takes the role", async () => {
+    const validator = JSON.parse(readFileSync(keyFile!, "utf8")) as { account_id: string; secret_key?: string; private_key?: string };
+    const root = validator.account_id;
+    const rootKey = KeyPair.fromString((validator.secret_key ?? validator.private_key) as `ed25519:${string}`);
+    const tag = Date.now().toString(36);
+    const ids = { dao: `dao-${tag}.${root}`, vault: `vault-${tag}.${root}`, mpc: `mpc-${tag}.${root}`, alice: `alice-${tag}.${root}`, bob: `bob-${tag}.${root}`, relayer: `relayer-${tag}.${root}` };
+    const keys = { alice: KeyPair.fromRandom("ed25519"), bob: KeyPair.fromRandom("ed25519"), relayer: KeyPair.fromRandom("ed25519") };
+    const keyStore = new keyStores.InMemoryKeyStore();
+    for (const id of [root, ids.dao, ids.vault, ids.mpc]) await keyStore.setKey("sandbox", id, rootKey);
+    await keyStore.setKey("sandbox", ids.relayer, keys.relayer);
+    const near = new Near({ networkId: "sandbox", nodeUrl: rpcUrl!, keyStore });
+    const admin = await near.account(root);
+
+    await admin.createAccount(ids.alice, keys.alice.getPublicKey(), NEAR);
+    await admin.createAccount(ids.bob, keys.bob.getPublicKey(), NEAR);
+    await admin.createAccount(ids.relayer, keys.relayer.getPublicKey(), 10n * NEAR);
+    for (const [id, wasm] of [[ids.dao, "sputnikdao2-testnet-3.31-AA4nA45v.wasm"], [ids.vault, "vault.wasm"], [ids.mpc, "mock_mpc.wasm"]] as const) {
+      await admin.createAccount(id, rootKey.getPublicKey(), 20n * NEAR);
+      await (await near.account(id)).deployContract(res(wasm));
+    }
+    await (await near.account(ids.dao)).functionCall({
+      contractId: ids.dao, methodName: "new", gas: 300_000_000_000_000n,
+      args: {
+        config: { name: "acme", purpose: "owners", metadata: "" },
+        policy: {
+          roles: [{ name: "council", kind: { Group: [ids.alice, ids.bob] }, permissions: ["*:AddProposal", "*:VoteApprove", "*:VoteReject", "*:VoteRemove", "*:Finalize"], vote_policy: {} }],
+          default_vote_policy: { weight_kind: "RoleWeight", quorum: "0", threshold: "2" },
+          proposal_bond: BOND.toString(), proposal_period: (7n * 86_400n * 10n ** 9n).toString(),
+          bounty_bond: BOND.toString(), bounty_forgiveness_period: (86_400n * 10n ** 9n).toString(),
+        },
+      },
+    });
+    await (await near.account(ids.mpc)).functionCall({
+      contractId: ids.mpc, methodName: "new",
+      args: { public_key: "secp256k1:4No43FuGUrLugkr3DYjSa7ieGvmBvLC674qyaPtpEhW96kxmr2DRgHKJbUZv7dstGJEeHAvc5sTcsiQbuFs7APHN" },
+    });
+    await (await near.account(ids.vault)).functionCall({
+      contractId: ids.vault, methodName: "new", gas: 100_000_000_000_000n,
+      args: {
+        client_id: "acme", owner_id: ids.dao, mpc_contract_id: ids.mpc, policy_version: 1, registry_version: 1,
+        operation_ttl_ns: 120_000_000_000, rule_delay_ns: 2_000_000_000, rule_expiration_ns: 600_000_000_000, council: [ids.alice],
+      },
+    });
+    await new Promise((done) => setTimeout(done, 3_000));
+
+    const rpc = async <T>(method: string, params: unknown): Promise<T> => {
+      const response = await fetch(rpcUrl!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      const body = await response.json() as { result?: T; error?: unknown };
+      if (body.error) throw new Error(JSON.stringify(body.error));
+      return body.result as T;
+    };
+    const reads = chequeChain(rpc);
+    const relayer = await near.account(ids.relayer);
+    const chain: OwnerChain = {
+      async view<T>(account: string, method: string, args: Record<string, unknown>, finality: "final" | "optimistic" = "final") {
+        const result = await rpc<{ result?: number[]; error?: string }>("query", { request_type: "call_function", finality, account_id: account, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") });
+        if (!result.result) throw new Error(`${account}.${method}: ${result.error}`);
+        return JSON.parse(Buffer.from(result.result).toString("utf8")) as T;
+      },
+      accessKey: (account, key) => reads.accessKey(account, key),
+      blockHeight: () => reads.blockHeight(),
+      async relay(senderId, signedDelegate) {
+        const outcome = await relayer.signAndSendTransaction({ receiverId: senderId, actions: [relayAction(signedDelegate)] });
+        const failed = [outcome.status, ...outcome.receipts_outcome.map((receipt: { outcome: { status: unknown } }) => receipt.outcome.status)]
+          .find((status) => status && typeof status === "object" && "Failure" in (status as object));
+        return { hash: outcome.transaction.hash, failure: failed ? JSON.stringify(failed).slice(0, 200) : null };
+      },
+    };
+    const treasury = { id: "acc-1", organizationId: "acme", daoAccountId: ids.dao, vaultAccountId: ids.vault };
+    const service = new OwnerActions(memoryDb(treasury), chain);
+    const sign = async (owner: string, key: KeyPair, calls: ActionCall[]) => {
+      const access = await reads.accessKey(owner, key.getPublicKey().toString());
+      const delegateAction = t.buildDelegateAction({
+        actions: calls.map((call) => transactions.functionCall(call.method_name, call.args as object, BigInt(call.gas), BigInt(call.deposit))),
+        maxBlockHeight: (await reads.blockHeight()) + 600n, nonce: access!.nonce + 1n, publicKey: key.getPublicKey(), receiverId: ids.dao, senderId: owner,
+      });
+      const { signedDelegateAction } = await t.signDelegateAction({ delegateAction, signer: { sign: async (message: Uint8Array) => key.sign(createHash("sha256").update(message).digest()).signature } });
+      return Buffer.from(t.encodeSignedDelegate(signedDelegateAction)).toString("base64");
+    };
+
+    const role = roleWriteSchema.parse({
+      evm: [{
+        network: "eip155:84532",
+        target: "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        function: "0xa9059cbb",
+        conditions: [
+          { parent: 0, paramType: 5, operator: 5, compValue: "0x" },
+          { parent: 0, paramType: 1, operator: 0, compValue: "0x" },
+          { parent: 0, paramType: 1, operator: 28, compValue: `0x${"ab".repeat(32)}` },
+        ],
+      }],
+      evm_fees: { gas_limit: "200000", max_fee_per_gas: "20000000000", max_priority_fee_per_gas: "5000000000", max_total_fee: "4000000000000000" },
+      allowances: [{ key: `0x${"ab".repeat(32)}`, balance: "1000000", refill: "1000000", max_refill: "1000000", period_seconds: 86_400 }],
+    });
+    const created = (await service.create({ organizationId: "acme", accountId: "acc-1", kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", role), keyId: "k" }))!;
+    expect(created).toMatchObject({ status: "awaiting_signatures", threshold: 2, proposal_id: null, owner_contract: ids.dao });
+    expect(created.payloads.map((payload) => payload.owner_id).sort()).toEqual([ids.alice, ids.bob].sort());
+    const aliceCalls = created.payloads.find((payload) => payload.owner_id === ids.alice)!.actions;
+    expect(aliceCalls.map((call) => call.method_name)).toEqual(["add_proposal", "act_proposal"]);
+    expect(aliceCalls[0]!.deposit).toBe(BOND.toString());
+
+    // A delegate that says anything else is refused before anything is paid.
+    const tampered = aliceCalls.map((call, index) => (index === 0 ? { ...call, deposit: "0" } : call));
+    await expect(service.sign("acme", created.id, ids.alice, await sign(ids.alice, keys.alice, tampered))).rejects.toMatchObject({ status: 400, code: "invalid_signature" });
+    // Bob's key cannot sign for Alice.
+    await expect(service.sign("acme", created.id, ids.alice, await sign(ids.bob, keys.bob, aliceCalls))).rejects.toBeInstanceOf(ApiError);
+
+    // Alice proposes and votes.
+    const proposed = (await service.sign("acme", created.id, ids.alice, await sign(ids.alice, keys.alice, aliceCalls)))!;
+    expect(proposed.proposal_id).toBe(0);
+    expect(proposed.status).toBe("awaiting_signatures");
+    expect(proposed.signatures).toEqual([{ owner_id: ids.alice, at: null }]);
+    expect(proposed.payloads).toHaveLength(1);
+    const bobCalls = proposed.payloads[0]!.actions;
+    expect(bobCalls.map((call) => call.method_name)).toEqual(["act_proposal"]);
+    // Alice cannot sign twice; Bob's stale "propose" payload is refused.
+    await expect(service.sign("acme", created.id, ids.alice, await sign(ids.alice, keys.alice, bobCalls))).rejects.toMatchObject({ code: "not_an_owner" });
+    await expect(service.sign("acme", created.id, ids.bob, await sign(ids.bob, keys.bob, aliceCalls))).rejects.toMatchObject({ code: "invalid_signature" });
+
+    // Bob's vote decides: the DAO runs the proposal, the vault queues the role.
+    await new Promise((done) => setTimeout(done, 1_500));
+    const decided = (await service.sign("acme", created.id, ids.bob, await sign(ids.bob, keys.bob, bobCalls)))!;
+    await new Promise((done) => setTimeout(done, 2_500));
+    const executed = (await service.get("acme", created.id))!;
+    expect(executed.status).toBe("executed");
+    expect(executed.signatures.map((signature) => signature.owner_id).sort()).toEqual([ids.alice, ids.bob].sort());
+    expect(executed.rule_change?.state).toBe("queued");
+    expect(decided.transactions).toHaveLength(2);
+
+    // After the rule delay anyone may apply the changes; then the role reads back as written.
+    await new Promise((done) => setTimeout(done, 3_000));
+    const queued = await chain.view<{ queue_id: number[]; state: string }[]>(ids.vault, "list_rule_changes", { before: null, limit: 50 });
+    for (const rule of queued.filter((entry) => entry.state === "Queued").reverse()) {
+      await relayer.functionCall({ contractId: ids.vault, methodName: "execute_rule_change", args: { queue_id: rule.queue_id }, gas: 100_000_000_000_000n });
+    }
+    await new Promise((done) => setTimeout(done, 2_500));
+    const view = <T,>(account: string, method: string, args: Record<string, unknown>) => chain.view<T>(account, method, args);
+    const names = candidates(await executedChanges(view, ids.vault));
+    const read = await readRole(view, ids.vault, "payments", names.get("payments") ?? []);
+    expect(read).toMatchObject({
+      name: "payments",
+      enabled: true,
+      evm: [{ network: "eip155:84532", target: "0x036cbd53842c5426634e7929541ec2318f3dcf7e", function: "0xa9059cbb", allow_value: false }],
+      evm_fees: role.evm_fees,
+      allowances: [{ key: `0x${"ab".repeat(32)}`, balance: "1000000", refill: "1000000", max_refill: "1000000", period_seconds: 86_400, reserved: "0" }],
+    });
+    expect(read?.evm[0]?.conditions).toEqual(role.evm[0]!.conditions);
+    // A closed action takes no more signatures.
+    await expect(service.sign("acme", created.id, ids.bob, await sign(ids.bob, keys.bob, bobCalls))).rejects.toMatchObject({ code: "action_closed" });
+  }, 240_000);
+});
