@@ -18,7 +18,7 @@ export interface PublicApiDependencies {
   accounts: AccountDirectory;
   operations: OperationDirectory;
   roles?: RoleDirectory;
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -79,6 +79,28 @@ export function parse<T>(raw: string, schema: z.ZodType<T>): T {
   }
   return parsed.data;
 }
+
+/** A new owner's proof: a NEP-413 signature by a full-access key of its NEAR account (`OwnerProof`, near). */
+const ownerProofSchema = z.object({
+  kind: z.string(),
+}).passthrough().transform((value, ctx) => {
+  if (value.kind !== "near") {
+    ctx.addIssue({ code: "custom", message: "This account's owners are NEAR accounts: kind must be near" });
+    return z.NEVER;
+  }
+  const parsed = z.strictObject({
+    kind: z.literal("near"),
+    account_id: z.string().regex(/^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/),
+    public_key: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,50}$/),
+    signature: z.string().min(1).max(200),
+    nonce: z.string().min(1).max(64),
+  }).safeParse(value);
+  if (!parsed.success) {
+    for (const issue of parsed.error.issues) ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+    return z.NEVER;
+  }
+  return parsed.data;
+});
 
 const limit = (value: string | undefined) => {
   if (value === undefined) return 30;
@@ -186,13 +208,17 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   /** Creates an action once per Idempotency-Key; 202 with the action, 404 when the account is not the caller's. */
   const propose = (
     context: PublicContext,
-    build: (raw: string) => Promise<{ kind: string; summary: string; changes: Parameters<OwnerActions["create"]>[0]["changes"] }>,
+    build: (raw: string) => Promise<{ kind: string; summary: string; changes: NonNullable<Parameters<OwnerActions["create"]>[0]["changes"]> }>,
+  ) =>
+    decide(context, async (raw, base) => actions().create({ ...base, ...(await build(raw)) }));
+  /** Runs an owner decision once per Idempotency-Key: 202 with the action, 404 when the account is not the caller's. */
+  const decide = (
+    context: PublicContext,
+    make: (raw: string, base: { organizationId: string; accountId: string; keyId: string }) => Promise<unknown>,
   ) =>
     idempotent(context, deps.idempotency, now(), async (raw) => {
       const caller = context.get("integrator");
-      const accountId = context.req.param("account_id") ?? "";
-      const { kind, summary, changes } = await build(raw);
-      const action = await actions().create({ organizationId: caller.organizationId, accountId, kind, summary, changes, keyId: caller.id });
+      const action = await make(raw, { organizationId: caller.organizationId, accountId: context.req.param("account_id") ?? "", keyId: caller.id });
       if (!action) throw new ApiError(404, "not_found", "No such account");
       return { status: 202, body: action };
     });
@@ -224,6 +250,23 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
       return { kind: "membership.revoke", summary: `Take the role ${name} from ${member}`, changes: [{ RevokeMembership: { role: name, member } }] };
     });
   });
+  app.get("/accounts/:account_id/owners", right("read"), async (context) => {
+    const found = await actions().ownersOf(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!found) throw new ApiError(404, "not_found", "No such account");
+    return context.json(found);
+  });
+  app.post("/accounts/:account_id/owners", right("admin"), (context) =>
+    decide(context, async (raw, base) => {
+      const proof = parse(raw, ownerProofSchema);
+      return actions().addOwner({ ...base, owner: proof.account_id, publicKey: proof.public_key, signature: proof.signature, nonce: proof.nonce });
+    }));
+  app.delete("/accounts/:account_id/owners/:owner_id", right("admin"), (context) =>
+    decide(context, async (_raw, base) => actions().removeOwner({ ...base, owner: context.req.param("owner_id") ?? "" })));
+  app.put("/accounts/:account_id/threshold", right("admin"), (context) =>
+    decide(context, async (raw, base) => actions().setThreshold({ ...base, threshold: parse(raw, z.strictObject({ threshold: z.number().int().min(1).max(20) })).threshold })));
+  app.put("/accounts/:account_id/agents/:agent_id/suspension", right("admin"), (context) =>
+    decide(context, async (_raw, base) => actions().suspend({ ...base, member: await agentAccount(context) })));
+
   app.get("/actions/:action_id", right("read"), async (context) => {
     const action = await actions().get(context.get("integrator").organizationId, context.req.param("action_id") ?? "");
     if (!action) throw new ApiError(404, "not_found", "No such action");

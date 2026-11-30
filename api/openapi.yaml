@@ -14,12 +14,12 @@ info:
     **Owner actions.** What only the owners of an account may decide (its
     owners, roles, kits, members, upgrades, bank beneficiaries) is never done
     by a key. The call answers `202` with an `Action`: the exact payloads each
-    owner signs. Today an account's owner is its DAO on NEAR: each owner signs,
-    with its own NEAR key, a NEP-366 delegate action that proposes the action
-    (the first owner) or votes for it (the others), and
+    owner signs. An account's owners hold it as a multisig on NEAR: each owner
+    signs, with its own NEAR key, a NEP-366 delegate action that proposes the
+    action (the first owner) or approves it (the others), and
     `POST /v1/actions/{action_id}/signatures` carries it. Euthyna checks it,
-    relays it and pays the gas; the DAO counts the votes and runs the action
-    once its threshold is reached. Euthyna never signs or votes for an owner.
+    relays it and pays the gas; the multisig counts the approvals and runs the
+    action once its threshold is reached. Euthyna never signs for an owner.
 
     **Rule changes** take effect after the account's rule delay; the account's
     council may veto them meanwhile.
@@ -239,7 +239,7 @@ paths:
     post:
       tags: [Owners]
       operationId: addOwner
-      summary: Add an owner (#243)
+      summary: Add an owner, who proves it holds its account
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -268,7 +268,7 @@ paths:
     delete:
       tags: [Owners]
       operationId: removeOwner
-      summary: Remove an owner
+      summary: Remove an owner (never below the threshold)
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -340,13 +340,13 @@ paths:
       description: |
         One owner's signed delegate, exactly as its payload asked. Euthyna
         checks it (the owner, the key, the nonce, every call) before it pays
-        to relay it; NEAR and the DAO check it again. The first owner's
-        proposes and votes, the others' vote; the DAO runs the action once its
-        threshold is reached.
+        to relay it; NEAR and the multisig check it again. The first owner's
+        proposes and approves, the others' approve; the multisig runs the
+        action once its threshold is reached.
 
         Refusals: `invalid_signature` (400, says why), `not_an_owner` (403),
         `action_closed` or `action_busy` (409: read the action again),
-        `relay_refused` (422: the DAO refused the call, nothing was decided),
+        `relay_refused` (422: the multisig refused the call, nothing was decided),
         `relay_failed` (502).
       x-rights: [admin]
       requestBody:
@@ -669,6 +669,11 @@ paths:
       tags: [Agents]
       operationId: suspendAgent
       summary: Stop the agent at once, in every role (`suspend_member`, no delay)
+      description: |
+        A suspension is signed by one member of the vault's security council,
+        not by the owners: it takes effect as soon as it is relayed, in every
+        role the agent holds then. Giving a role back is a membership grant,
+        decided by the owners.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1410,7 +1415,14 @@ components:
               type: string
         - type: object
           title: NEAR account
-          required: [kind, account_id, public_key, signature]
+          description: |
+            The new owner signs, with a full-access key of its account, the
+            NEP-413 message `Add <account_id> as an owner of the Euthyna account
+            <account id>` for the recipient `api.euthyna.io`, with a nonce of its
+            choice. Today an account's owners are NEAR accounts: the other kinds
+            are refused (400).
+          required: [kind, account_id, public_key, signature, nonce]
+          additionalProperties: false
           properties:
             kind:
               const: near
@@ -1418,9 +1430,13 @@ components:
               type: string
             public_key:
               type: string
+              description: ed25519:…
             signature:
               type: string
-              description: NEP-413 over the challenge
+              description: NEP-413 signature, base64
+            nonce:
+              type: string
+              description: The NEP-413 nonce, 32 bytes, base64
 
     AccountCreate:
       type: object
@@ -1507,10 +1523,14 @@ components:
 
     Owners:
       type: object
-      required: [threshold, owners]
+      required: [owner_contract, threshold, owners]
       properties:
+        owner_contract:
+          type: string
+          description: The owners' multisig contract on NEAR.
         threshold:
           type: integer
+          description: How many owners must approve an action.
         owners:
           type: array
           items:
@@ -1540,10 +1560,10 @@ components:
           description: What the owners decide (`role.put`, `role.delete`, `membership.grant`, `membership.revoke`).
         owner_contract:
           type: string
-          description: The account's owner on NEAR (its DAO).
+          description: The owners' multisig contract on NEAR (for a suspension, the vault, whose council acts at once).
         proposal_id:
           type: [integer, 'null']
-          description: The DAO's proposal, once the first owner proposed it.
+          description: The multisig's proposal, once the first owner proposed it.
         created_at:
           type: string
           format: date-time
@@ -1559,8 +1579,8 @@ components:
           type: array
           description: |
             What each owner who has not signed yet signs now. Read it just
-            before signing: the first owner proposes (with the DAO's bond as
-            deposit), the others vote for the proposal it made.
+            before signing: the first owner proposes (with the multisig's bond as
+            deposit), the others approve the proposal it made.
           items:
             $ref: '#/components/schemas/Payload'
         signatures:
@@ -1568,14 +1588,14 @@ components:
           items:
             type: object
             required: [owner_id, at]
-            description: The owners who approved, as the DAO counts them.
+            description: The owners who approved, as the multisig counts them.
             properties:
               owner_id:
                 type: string
               at:
                 type: [string, 'null']
                 format: date-time
-                description: Not kept by the DAO; null.
+                description: Not kept on chain; null.
         rule_change:
           type: [object, 'null']
           description: For a rule, when it takes effect and until when the council may veto it.
