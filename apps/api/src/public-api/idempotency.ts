@@ -44,6 +44,8 @@ export async function once(
   hash: string,
   now: Date,
   work: () => Promise<{ status: number; body: unknown }>,
+  /** What is kept for a replay: a secret shown once (a new key) is left out of it. */
+  keep: (body: unknown) => unknown = (body) => body,
 ): Promise<{ status: number; body: unknown; replayed: boolean }> {
   const kept = await store.find(organizationId, key, now);
   if (kept) {
@@ -54,7 +56,7 @@ export async function once(
   }
   const answer = await work();
   if (answer.status < 500) {
-    const stored = await store.keep(organizationId, key, { requestHash: hash, status: answer.status, body: JSON.stringify(answer.body) });
+    const stored = await store.keep(organizationId, key, { requestHash: hash, status: answer.status, body: JSON.stringify(keep(answer.body)) });
     if (!stored) {
       // Two requests raced on one key: the first one kept stands.
       const first = await store.find(organizationId, key, now);

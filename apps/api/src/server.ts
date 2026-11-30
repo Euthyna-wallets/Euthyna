@@ -1,6 +1,7 @@
 import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
 import { ChainRoles } from "./public-api/roles.js";
 import { OwnerActions } from "./public-api/owner-actions.js";
+import { PublicAgents } from "./public-api/agents.js";
 import { relayAction } from "./market/cheque.js";
 import { PrismaOperations } from "./public-api/operations.js";
 import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
@@ -241,6 +242,18 @@ const app = createApp({
     accounts: new PrismaAccounts(prisma, publicApiNetwork, nearCodeHashReader((account) => near.getAccount(account))),
     operations: new PrismaOperations(prisma, publicApiNetwork),
     actions: ownerActions,
+    agents: new PublicAgents(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args), {
+      async create(input) {
+        const created = await auth.createAgent({ ...input, nearSealedPublicKey: null, createdByUserId: null });
+        return { agentId: created.agent.id, apiKey: created.apiKey };
+      },
+      async provision(organizationId, agentId) {
+        await agentProvisioning.provision(organizationId, agentId);
+      },
+      async revoke(organizationId, agentId) {
+        await auth.revokeAgent(organizationId, agentId);
+      },
+    }, env.NEAR_ACCOUNT_PARENT),
     roles: new ChainRoles(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args)),
     webhooks: new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork),
     limiter: new MemoryRateLimiter(600, 60_000),

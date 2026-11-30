@@ -6,6 +6,7 @@ import type { RateLimiter } from "../rate-limit.js";
 import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
 import type { RoleDirectory } from "./roles.js";
+import { createAgentSchema, type PublicAgents } from "./agents.js";
 import { grantChanges, membershipGrantSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
@@ -18,6 +19,7 @@ export interface PublicApiDependencies {
   accounts: AccountDirectory;
   operations: OperationDirectory;
   roles?: RoleDirectory;
+  agents?: Pick<PublicAgents, "list" | "create">;
   actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
@@ -250,6 +252,29 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
       return { kind: "membership.revoke", summary: `Take the role ${name} from ${member}`, changes: [{ RevokeMembership: { role: name, member } }] };
     });
   });
+  const agents = () => {
+    if (!deps.agents) throw new ApiError(503, "unavailable", "Agents are not available on this server");
+    return deps.agents;
+  };
+  app.get("/accounts/:account_id/agents", right("read"), async (context) => {
+    const list = await agents().list(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!list) throw new ApiError(404, "not_found", "No such account");
+    return context.json({ data: list });
+  });
+  app.post("/accounts/:account_id/agents", right("admin"), (context) =>
+    idempotent(
+      context,
+      deps.idempotency,
+      now(),
+      async (raw) => {
+        const created = await agents().create(context.get("integrator").organizationId, context.req.param("account_id") ?? "", parse(raw, createAgentSchema));
+        if (!created) throw new ApiError(404, "not_found", "No such account");
+        return { status: 201, body: created };
+      },
+      // The agent key is shown once: a replay gives the agent without it.
+      (body) => ({ ...(body as object), agent_key: null }),
+    ));
+
   app.get("/accounts/:account_id/owners", right("read"), async (context) => {
     const found = await actions().ownersOf(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
     if (!found) throw new ApiError(404, "not_found", "No such account");
@@ -331,10 +356,11 @@ export async function idempotent(
   store: IdempotencyStore,
   now: Date,
   work: (raw: string) => Promise<{ status: number; body: unknown }>,
+  keep?: (body: unknown) => unknown,
 ) {
   const key = idempotencyKey(context.req.header("idempotency-key"));
   const raw = await context.req.text();
-  const answer = await once(store, context.get("integrator").organizationId, key, requestHash(context.req.method, context.req.path, raw), now, () => work(raw));
+  const answer = await once(store, context.get("integrator").organizationId, key, requestHash(context.req.method, context.req.path, raw), now, () => work(raw), keep);
   if (answer.replayed) context.header("idempotent-replayed", "true");
   return context.json(answer.body as object, answer.status as 200);
 }
