@@ -28,13 +28,13 @@ function fixture(options: { hasAccount?: boolean | string; keyPermission?: unkno
       },
     },
   } as unknown as PrismaClient;
-  const made: { owners: string[]; threshold: number }[] = [];
+  const made: { owners: string[]; keys: string[]; threshold: number }[] = [];
   const maker: AccountMaker = {
     accountIdsFor: (name) => ({ daoAccountId: `${name.toLowerCase()}.dao.testnet`, vaultAccountId: `${name.toLowerCase()}.nomos.testnet` }),
     walletChains: () => [84532, 11155111],
     async createForOwners(organizationId, _name, owners, threshold) {
       if (options.makerError) throw options.makerError;
-      made.push({ owners, threshold });
+      made.push({ owners: owners.map((owner) => owner.address), keys: owners.map((owner) => owner.publicKey), threshold });
       treasuries.push({ id: "acc-new", organizationId, status: "creating" });
       return { treasuryId: "acc-new", done: Promise.resolve() };
     },
@@ -73,7 +73,10 @@ describe("an account made through the API", () => {
     const account = await service.create("acme", "key-1", input);
     expect(account).toMatchObject({ id: "acc-new", setup_action_id: "act-wallets" });
     // Two thirds of three, by default.
-    expect(made).toEqual([{ owners: ["alice.testnet", "bob.testnet", "carol.testnet"], threshold: 2 }]);
+    // The vault's owners are the keys each owner proved with; its council, their accounts.
+    expect(made).toMatchObject([{ owners: ["alice.testnet", "bob.testnet", "carol.testnet"], threshold: 2 }]);
+    expect(made[0]!.keys).toHaveLength(3);
+    expect(made[0]!.keys.every((key) => key.startsWith("ed25519:"))).toBe(true);
     expect(actions[0]).toMatchObject({ kind: "wallets.request", calls: [{ method: "request_wallet", chainId: 84532 }, { method: "request_solana_wallet" }] });
   });
 
@@ -151,5 +154,17 @@ describe("an account becomes active", () => {
     expect(await apiAccountPromoter(store, { ...sound, view: async <T,>(a: string, m: string) => (m === "council" ? ["x.testnet"] : await sound.view<T>(a, m)) as T })(row, wallet)).toBe("wallet_pending");
     expect(await apiAccountPromoter(store, { ...sound, view: async <T,>(a: string, m: string) => (m === "owner_id" ? "else.testnet" : await sound.view<T>(a, m)) as T })(row, wallet)).toBe("wallet_pending");
     expect(updates).toHaveLength(0);
+  });
+
+  it("a vault that is its own multisig: owned by itself, holding owners, with no key", async () => {
+    const vault = "acme.nomos.testnet";
+    const multisigRow = { ...row, daoAccountId: vault, vaultAccountId: vault };
+    const own = { ...sound, view: async <T,>(_account: string, method: string): Promise<T> => (method === "owner_id" ? vault : method === "get_owners" ? { owners: ["ed25519:abc"], threshold: 1 } : null) as T };
+    const { db: store, updates } = db();
+    expect(await apiAccountPromoter(store, own)(multisigRow, wallet)).toBe("active");
+    expect(await apiAccountPromoter(store, { ...own, view: async <T,>(a: string, m: string) => (m === "get_owners" ? null : await own.view<T>(a, m)) as T })(multisigRow, wallet)).toBe("wallet_pending");
+    expect(await apiAccountPromoter(store, { ...own, view: async <T,>(a: string, m: string) => (m === "owner_id" ? "dao.testnet" : await own.view<T>(a, m)) as T })(multisigRow, wallet)).toBe("wallet_pending");
+    expect(await apiAccountPromoter(store, { ...own, accessKeys: async () => [{}] })(multisigRow, wallet)).toBe("wallet_pending");
+    expect(updates).toHaveLength(1);
   });
 });

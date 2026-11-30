@@ -269,6 +269,11 @@ export class NearClient {
     return await this.send((account) => account.signAndSendTransaction({ receiverId: senderId, actions: [action as never] })) as never;
   }
 
+  /** One function call the relayer signs and pays, with every receipt's outcome (a failure is returned, not thrown). */
+  async relayCall(receiverId: string, methodName: string, args: Record<string, unknown>, gas: bigint) {
+    return this.relayDelegate(receiverId, transactions.functionCall(methodName, args, gas, 0n));
+  }
+
   /** The account that pays for companies, agents and members. */
   relayerAccountId(): string {
     return this.env.NEAR_RELAYER_ACCOUNT_ID;

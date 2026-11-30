@@ -25,7 +25,9 @@ const KEY_OWNERS: &[u8] = b"own:s";
 const KEY_USED: &[u8] = b"own:u:";
 const MAX_OWNERS: usize = 20;
 const MAX_CALLS: usize = 16;
-const MAX_CALLS_TGAS: u64 = 280;
+const MAX_CALLS_TGAS: u64 = 250;
+/// The callback that frees the action id when its calls failed.
+const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 const MAX_MESSAGE_BYTES: usize = 1_024;
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
@@ -207,10 +209,7 @@ impl Vault {
                 .unwrap_or_else(|_| env::panic_str("ERR_SIGNATURE"));
             let key: [u8; 32] = approval.public_key.as_bytes()[1..].try_into().unwrap();
             let hash = nep413_hash(&approval.message, challenge, recipient.as_str());
-            require!(
-                env::ed25519_verify(&signature, hash, &key),
-                "ERR_SIGNATURE"
-            );
+            require!(env::ed25519_verify(&signature, hash, &key), "ERR_SIGNATURE");
             approved.push(&approval.public_key);
         }
         require!(
@@ -240,7 +239,21 @@ impl Vault {
                         Gas::from_tgas(call.gas_tgas),
                     );
                 }
-                Some(promise)
+                // The id is used now, so the same approvals cannot run twice while the calls are in
+                // flight; it is freed if they fail, so that the owners' approvals can be sent again.
+                Some(
+                    promise.then(
+                        Promise::new(env::current_account_id()).function_call(
+                            "on_owner_act".to_owned(),
+                            near_sdk::serde_json::to_vec(
+                                &near_sdk::serde_json::json!({ "action_id": action_id }),
+                            )
+                            .unwrap(),
+                            NearToken::from_yoctonear(0),
+                            OWNER_ACT_CALLBACK_GAS,
+                        ),
+                    ),
+                )
             }
             OwnerAction::SetOwners { owners } => {
                 store_owners(&owners);
@@ -248,6 +261,18 @@ impl Vault {
                 None
             }
         }
+    }
+
+    /// After an action's calls: frees its id when they failed (nothing of them was kept).
+    #[private]
+    pub fn on_owner_act(&mut self, action_id: String) -> bool {
+        // The result itself is not read: only whether the calls succeeded.
+        let ok = !matches!(env::promise_result_checked(0, 0), Err(PromiseError::Failed));
+        if !ok {
+            env::storage_remove(&used_key(&action_id_bytes(&action_id)));
+            env::log_str(&format!("OMNIROLES_OWNERS_ACT_FAILED:{action_id}"));
+        }
+        ok
     }
 
     /// The current owner (a DAO) hands the vault over to `owners`: the vault becomes its own multisig.

@@ -1495,7 +1495,9 @@ components:
       description: |
         The new owner signs, with a full-access key of its wallet, the NEP-413
         message `Add <address> as an owner of the Euthyna account <account id>`
-        for the recipient `api.euthyna.io`, with a nonce of its choice.
+        for the recipient `api.euthyna.io`, with a nonce of its choice. When
+        the vault is its own multisig, that key becomes the owner: the owner
+        signs the account's actions with it.
       required: [kind, address, public_key, signature, nonce]
       additionalProperties: false
       properties:
@@ -1650,7 +1652,10 @@ components:
           description: What the owners decide (`role.put`, `role.delete`, `membership.grant`, `membership.revoke`).
         multisig:
           type: string
-          description: The owners' multisig (a suspension is signed by the vault's council, at once).
+          description: |
+            The owners' multisig (a suspension is signed by the vault's council,
+            at once). For an account made through the API it is the vault
+            itself: its owners are keys it holds, and they sign messages.
         proposal_id:
           type: [integer, 'null']
           description: The multisig's proposal, once the first owner proposed it.
@@ -1741,6 +1746,28 @@ components:
                   deposit:
                     type: string
         - type: object
+          title: Message (NEP-413)
+          description: |
+            Sign this NEP-413 message with the owner's key, as a wallet's
+            `signMessage` does: exactly `message`, `recipient` (the vault) and
+            `nonce` (the action's challenge, 32 bytes base64). Once a threshold
+            of owners signed, Euthyna sends their signatures to the vault in one
+            transaction; the vault checks each again and runs the action once.
+          required: [owner_id, kind, message, recipient, nonce]
+          properties:
+            owner_id:
+              type: string
+              description: The owner's public key (`ed25519:…`).
+            kind:
+              const: message
+            message:
+              type: string
+            recipient:
+              type: string
+            nonce:
+              type: string
+              description: base64, 32 bytes.
+        - type: object
           title: WebAuthn
           required: [owner_id, kind, challenge, rp_id, credential_ids]
           properties:
@@ -1794,15 +1821,28 @@ components:
               type: string
 
     Signature:
-      type: object
-      additionalProperties: false
-      required: [owner_id, signed_delegate]
-      properties:
-        owner_id:
-          type: string
-        signed_delegate:
-          type: string
-          description: The owner's NEP-366 `SignedDelegate`, base64 borsh, exactly as its payload asked.
+      oneOf:
+        - type: object
+          title: Delegate
+          additionalProperties: false
+          required: [owner_id, signed_delegate]
+          properties:
+            owner_id:
+              type: string
+            signed_delegate:
+              type: string
+              description: The owner's NEP-366 `SignedDelegate`, base64 borsh, exactly as its payload asked.
+        - type: object
+          title: Message
+          additionalProperties: false
+          required: [owner_id, signature]
+          properties:
+            owner_id:
+              type: string
+              description: The owner's public key, as the payload names it.
+            signature:
+              type: string
+              description: The ed25519 signature of the NEP-413 message, base64.
 
     RoleView:
       type: object
