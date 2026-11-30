@@ -42,7 +42,8 @@ export const createAccountSchema = z.strictObject({
 export interface AccountMaker {
   accountIdsFor(name: string): { daoAccountId: string; vaultAccountId: string };
   walletChains(): number[];
-  createForOwners(organizationId: string, name: string, owners: string[], threshold: number): Promise<unknown>;
+  /** Records the account as creating and starts making it; `done` settles when the chain has it. */
+  createForOwners(organizationId: string, name: string, owners: string[], threshold: number): Promise<{ treasuryId: string; done: Promise<unknown> }>;
 }
 
 export interface CreationChain {
@@ -79,7 +80,7 @@ export class AccountCreation {
     private readonly maker: AccountMaker,
     private readonly chain: CreationChain,
     private readonly accounts: AccountDirectory,
-    private readonly actions: { create(input: { organizationId: string; accountId: string; keyId: string; kind: string; summary: string; calls: VaultCall[] }): Promise<ActionView | null> },
+    private readonly actions: { prepare(input: { organizationId: string; accountId: string; keyId: string; kind: string; summary: string; calls: VaultCall[] }): Promise<string | null> },
     private readonly network: ServerNetwork,
     private readonly now: () => Date = () => new Date(),
   ) {}
@@ -93,9 +94,8 @@ export class AccountCreation {
   }
 
   async create(organizationId: string, keyId: string, input: z.infer<typeof createAccountSchema>): Promise<AccountView & { setup_action_id: string | null }> {
-    if (await this.db.treasury.findFirst({ where: { organizationId }, select: { id: true } })) {
-      throw new ApiError(409, "account_exists", "This organization already has an account");
-    }
+    const existing = await this.db.treasury.findFirst({ where: { organizationId }, select: { status: true } });
+    if (existing && existing.status !== "failed") throw new ApiError(409, "account_exists", "This organization already has an account");
     const ids = (() => {
       try {
         return this.maker.accountIdsFor(input.name);
@@ -134,20 +134,21 @@ export class AccountCreation {
     });
     if (used.count !== 1) throw new ApiError(400, "invalid_challenge", "The challenge is unknown, used or expired: ask for a new one");
 
+    let started: { treasuryId: string; done: Promise<unknown> };
     try {
-      await this.maker.createForOwners(organizationId, input.name, owners, threshold);
+      started = await this.maker.createForOwners(organizationId, input.name, owners, threshold);
     } catch (error) {
       const known = error as { status?: number; code?: string; message?: string };
       if (known.status && known.status < 500 && known.code) throw new ApiError(409, known.code, known.message ?? "The account could not be created");
-      if (known.code === "relayer_low_funds") throw new ApiError(503, "unavailable", "Account creation is paused; retry later");
-      throw new ApiError(502, "account_not_created", `The account could not be created on NEAR (${ids.daoAccountId}); retry with a new challenge`);
+      throw new ApiError(503, "unavailable", "Account creation is not available now; retry later");
     }
-    const treasury = await this.db.treasury.findFirstOrThrow({ where: { organizationId }, select: { id: true } });
-    const action = calls.length
-      ? await this.actions.create({ organizationId, accountId: treasury.id, keyId, kind: "wallets.request", summary: "Request the account's wallets", calls })
+    // The chain takes a minute or two: the account answers "creating", then "failed" or its wallets.
+    started.done.catch((error: unknown) => console.error(`account ${ids.vaultAccountId} not created:`, error instanceof Error ? error.message : error));
+    const actionId = calls.length
+      ? await this.actions.prepare({ organizationId, accountId: started.treasuryId, keyId, kind: "wallets.request", summary: "Request the account's wallets", calls })
       : null;
-    const account = await this.accounts.get(organizationId, treasury.id);
-    return { ...account!, setup_action_id: action?.id ?? null };
+    const account = await this.accounts.get(organizationId, started.treasuryId);
+    return { ...account!, setup_action_id: actionId };
   }
 }
 
