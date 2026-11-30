@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { RateLimiter } from "../rate-limit.js";
 import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
+import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
 import { idempotencyKey, once, requestHash, type IdempotencyStore } from "./idempotency.js";
 import { RIGHTS, type IntegratorKeyStore, type IntegratorKeyView, type Right } from "./keys.js";
@@ -14,6 +15,7 @@ export interface PublicApiDependencies {
   idempotency: IdempotencyStore;
   accounts: AccountDirectory;
   operations: OperationDirectory;
+  webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
 }
@@ -95,6 +97,8 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   app.use("/accounts/*", authenticate);
   app.use("/operations", authenticate);
   app.use("/operations/*", authenticate);
+  app.use("/webhooks", authenticate);
+  app.use("/webhooks/*", authenticate);
 
   app.get("/keys", right("admin"), async (context) => {
     const keys = await deps.keys.list(context.get("integrator").organizationId);
@@ -141,6 +145,25 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     const operation = await deps.operations.get(context.get("integrator").organizationId, context.req.param("operation_id") ?? "");
     if (!operation) throw new ApiError(404, "not_found", "No such operation");
     return context.json(operation);
+  });
+
+  const webhooks = () => {
+    if (!deps.webhooks) throw new ApiError(503, "webhooks_unavailable", "Webhooks are not configured on this server");
+    return deps.webhooks;
+  };
+  app.get("/webhooks", right("read"), async (context) => {
+    const organizationId = context.get("integrator").organizationId;
+    return context.json({ data: await webhooks().list(organizationId), verification_key: webhooks().verificationKey(organizationId) });
+  });
+  app.post("/webhooks", right("admin"), async (context) => {
+    const input = await body(context, z.strictObject({ url: z.string().url().max(2048), events: z.array(z.string().max(64)).min(1).max(32) }));
+    return context.json(await webhooks().create(context.get("integrator").organizationId, input.url, input.events), 201);
+  });
+  app.delete("/webhooks/:webhook_id", right("admin"), async (context) => {
+    if (!(await webhooks().remove(context.get("integrator").organizationId, context.req.param("webhook_id") ?? ""))) {
+      throw new ApiError(404, "not_found", "No such webhook");
+    }
+    return context.body(null, 204);
   });
 
   app.onError((error, context) => {

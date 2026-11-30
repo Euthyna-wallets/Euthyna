@@ -2064,6 +2064,7 @@ components:
 
     EventType:
       type: string
+      description: Sent today - the `operation.*` events. Subscribing to another is refused (`event_unsupported`) until it is.
       enum:
         - account.created
         - action.created
@@ -2079,6 +2080,8 @@ components:
         - operation.reverted
         - operation.refused
         - operation.cancelled
+        - operation.expired
+        - operation.failed
         - agent.suspended
         - gas.cap_reached
 

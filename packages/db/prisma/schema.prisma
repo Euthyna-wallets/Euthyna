@@ -860,3 +860,48 @@ model IdempotencyRecord {
   @@index([createdAt])
   @@map("idempotency_record")
 }
+
+/// Where an organization receives its events (https, a public address).
+model WebhookEndpoint {
+  id             String    @id @default(uuid())
+  organizationId String
+  url            String
+  events         String[]
+  disabledAt     DateTime?
+  lastError      String?
+  createdAt      DateTime  @default(now())
+
+  @@index([organizationId])
+  @@map("webhook_endpoint")
+}
+
+/// One event for one endpoint, signed when sent, retried with backoff.
+model WebhookDelivery {
+  /// The `webhook-id` header: the same on every retry.
+  id             String    @id
+  endpointId     String
+  organizationId String
+  eventType      String
+  body           String
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now())
+  deliveredAt    DateTime?
+  failedAt       DateTime?
+  lastError      String?
+  createdAt      DateTime  @default(now())
+
+  @@index([deliveredAt, failedAt, nextAttemptAt])
+  @@index([endpointId])
+  @@map("webhook_delivery")
+}
+
+/// The last status an operation was announced with, so each change is told once.
+model WebhookOperationState {
+  organizationId String
+  opId           String
+  status         String
+  updatedAt      DateTime @updatedAt
+
+  @@id([organizationId, opId])
+  @@map("webhook_operation_state")
+}

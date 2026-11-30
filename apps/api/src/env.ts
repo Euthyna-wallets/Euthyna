@@ -186,6 +186,8 @@ const schema = z.object({
   MARKET_RELAYER_PRIVATE_KEY: z.string().optional(),
   /** Derives each listing's webhook signing key. */
   MARKET_WEBHOOK_SECRET: z.string().optional(),
+  /** Derives each organization's Ed25519 key for the public API's webhooks; without it none are sent. */
+  WEBHOOK_SIGNING_SEED: z.string().min(32).optional(),
   MARKET_DAILY_SETTLEMENTS: z.coerce.number().int().min(0).default(200),
   MARKET_DAILY_PER_BUYER: z.coerce.number().int().min(0).default(20),
   /** "1" when the API sits behind our own reverse proxy: rate limits then use its X-Forwarded-For hop. */

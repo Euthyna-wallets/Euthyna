@@ -43,6 +43,7 @@ Decided:
 | `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{key_id}` | `admin` |
 | `GET /v1/accounts`, `GET /v1/accounts/{account_id}` | `read` |
 | `GET /v1/operations`, `GET /v1/operations/{operation_id}` (integrators) | `read` |
+| `GET /v1/webhooks` (with the `whpk_` key), `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | `read` / `admin` |
 | `POST /v1/operations/check`, `POST /v1/operations`, `PUT /v1/operations/{id}/authorization`, `PUT …/cancellation`, `GET /v1/operations/{id}` (agents) | agent key |
 
 - The organization's first key is made by a console admin:
@@ -50,7 +51,14 @@ Decided:
   Keys are 32 random bytes, kept as SHA-256 (`integrator_key`), shown once.
 - Errors, the `Idempotency-Key` store (`idempotency_record`, 24 hours) and
   CAIP-2 network names (`networks.ts`) are in place for the routes that follow.
-- Tables: `prisma db push` (`integrator_key`, `idempotency_record`).
+- Webhooks (Standard Webhooks, `v1a` Ed25519): each organization's key is
+  derived from `WEBHOOK_SIGNING_SEED` (environment only); without it none are
+  sent. The worker tells each operation's change of status once
+  (`operation.*`), to the endpoints that existed then, and retries a failed
+  delivery after 10 s, 1, 5, 15 and 30 min, then gives up. https on a public
+  address only, connected to the address checked, no redirect.
+- Tables: `integrator_key`, `idempotency_record`, `webhook_endpoint`,
+  `webhook_delivery`, `webhook_operation_state`.
 
 On `/v1/operations`, a request with `Authorization: Bearer` goes to the
 public API's integrator routes, and one with `x-api-key` to the agent's. The
