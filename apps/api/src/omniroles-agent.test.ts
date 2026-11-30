@@ -7,7 +7,7 @@ import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 const treasury = { organizationId: "org-1", daoAccountId: "acme.dao.testnet", vaultAccountId: "acme-vault.testnet" };
 
 /** A vault where `allows` lists the roles whose rules allow the request, and the agent holds `held`. */
-function service(input: { vault: { allowed: boolean; reason: string | null }; allows?: string[]; held?: string[] }) {
+function service(input: { vault: { allowed: boolean; reason: string | null }; allows?: string[]; held?: string[]; reasons?: Record<string, string> }) {
   const audit: Array<Record<string, unknown>> = [];
   const prisma = {
     treasury: { findUnique: async () => treasury },
@@ -24,7 +24,8 @@ function service(input: { vault: { allowed: boolean; reason: string | null }; al
       expect(account).toBe("agent-vault.testnet");
       if (method === "check_operation") {
         const allowed = input.allows ? input.allows.includes(args.role!) : input.vault.allowed;
-        return { allowed, reason: allowed ? null : (input.vault.reason ?? "ERR_PERMISSION_DENIED"), requires_delay: false, requires_cosign: false };
+        const reason = input.reasons?.[args.role!] ?? input.vault.reason ?? "ERR_PERMISSION_DENIED";
+        return { allowed, reason: allowed ? null : reason, requires_delay: false, requires_cosign: false };
       }
       if (method === "rule_sequence") return held.length;
       if (method === "list_rule_changes") return held.map((role) => ({ state: "Executed", change: { GrantMembership: { role, member: "bot.testnet" } } })).reverse();
@@ -78,5 +79,12 @@ describe("agent dry run", () => {
     expect(named.near.viewFunction).toHaveBeenCalledTimes(1);
     const none = service({ vault: { allowed: false, reason: "ERR_PERMISSION_DENIED" }, allows: [], held: ["suppliers", "ops-base"] });
     expect(await none.omniroles.checkOperation("org-1", agent, request, async () => null)).toMatchObject({ allowed: false, role: "suppliers", reason: "ERR_PERMISSION_DENIED" });
+  });
+
+  it("shows the refusal of the role that matched the call: over budget says more than another role's mismatch", async () => {
+    const reasons = { suppliers: 'ERR_PERMISSION_DENIED:{"status":"parameterNotAllowed","node":1}', "ops-base": 'ERR_PERMISSION_DENIED:{"status":"allowanceExceeded","node":2}' };
+    const { omniroles } = service({ vault: { allowed: false, reason: null }, allows: [], held: ["suppliers", "ops-base"], reasons });
+    const result = await omniroles.checkOperation("org-1", agent, request, async () => null);
+    expect(result).toMatchObject({ allowed: false, role: "ops-base", explanation: "the amount exceeds what is left of the budget this period" });
   });
 });
