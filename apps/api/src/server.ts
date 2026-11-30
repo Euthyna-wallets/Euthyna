@@ -232,7 +232,7 @@ const ownerActions = new OwnerActions(prisma, {
     const failure = failed ? JSON.stringify((failed as { Failure: unknown }).Failure).match(/ERR_[A-Z_]+|"[A-Za-z]+Error"|[A-Za-z]+Error/)?.[0] ?? "failed" : null;
     return { hash: outcome.transaction_outcome.id, failure };
   },
-});
+}, () => new Date(), (vault) => omniroles.notice(vault, "vote"));
 
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
 const publicView = <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args);
