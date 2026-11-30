@@ -573,9 +573,11 @@ paths:
       summary: An agent with its own NEAR account, from the public key it made
       description: |
         The agent's key is made where the agent runs; only its public key is
-        sent. Euthyna creates the agent's account with that key and returns an
-        agent key for the agent endpoints. Giving the agent a role is an owner
-        action (`memberships`).
+        sent. Euthyna creates the agent's NEAR account with that key, limited
+        to calling the account's vault, and returns an agent key for the agent
+        endpoints, shown once (a replay of the same `Idempotency-Key` gives
+        `agent_key: null`). Giving the agent its role is an owner action
+        (`memberships`). If its account cannot be created, nothing is kept.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -585,14 +587,20 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name, public_key]
+              additionalProperties: false
+              required: [name, public_key, role]
               properties:
                 name:
                   type: string
                   maxLength: 64
+                  description: Its NEAR account is derived from it.
                 public_key:
                   type: string
                   pattern: '^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$'
+                role:
+                  type: string
+                  pattern: '^[a-z0-9_-]{1,32}$'
+                  description: The role it will act in, once the owners grant it.
       responses:
         '201':
           description: The agent, and its agent key, shown once
@@ -605,8 +613,8 @@ paths:
                     required: [agent_key]
                     properties:
                       agent_key:
-                        type: string
-                        description: Shown once; stored hashed.
+                        type: [string, 'null']
+                        description: Shown once; stored hashed. Null on a replay.
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -2076,7 +2084,7 @@ components:
 
     Agent:
       type: object
-      required: [id, name, near_account, status, roles]
+      required: [id, name, near_account, status, roles, created_at]
       properties:
         id:
           type: string
@@ -2086,11 +2094,16 @@ components:
           type: string
         status:
           type: string
-          enum: [active, suspended, revoked]
+          enum: [active, revoked]
+          description: Revoked agents' keys no longer work. A suspended agent is active with no role.
         roles:
           type: array
+          description: The roles the vault shows it holding now (an active membership).
           items:
-            $ref: '#/components/schemas/RoleName'
+            type: string
+        created_at:
+          type: string
+          format: date-time
 
     NearTransaction:
       type: object

@@ -45,6 +45,7 @@ Decided:
 | `GET /v1/accounts/{account_id}/roles`, `GET /v1/accounts/{account_id}/roles/{role}` | `read` |
 | `PUT`, `DELETE /v1/accounts/{account_id}/roles/{role}`; `PUT`, `DELETE …/agents/{agent_id}/memberships/{role}` (owner actions) | `admin` |
 | `GET /v1/accounts/{account_id}/owners`; `POST …/owners`, `DELETE …/owners/{owner_id}`, `PUT …/threshold` (owner actions) | `read`; `admin` |
+| `GET /v1/accounts/{account_id}/agents` / `POST …/agents` (its NEAR account from its own public key, agent key shown once) | `read` / `admin` |
 | `PUT /v1/accounts/{account_id}/agents/{agent_id}/suspension` (signed by one member of the vault's council, at once) | `admin` |
 | `GET /v1/actions/{action_id}` / `POST /v1/actions/{action_id}/signatures` | `read` / `admin` |
 | `GET /v1/operations`, `GET /v1/operations/{operation_id}` (integrators) | `read` |

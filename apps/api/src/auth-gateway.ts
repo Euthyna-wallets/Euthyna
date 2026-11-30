@@ -67,7 +67,8 @@ export interface CreateAgentInput {
   nearSealedPublicKey?: string | null;
   vaultAccountId: string;
   mpcPath: string;
-  createdByUserId: string;
+  /** The console member who hired it; null when an integrator key did, through the API. */
+  createdByUserId: string | null;
 }
 
 export interface CreatedAgent {

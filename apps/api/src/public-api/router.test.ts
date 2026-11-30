@@ -184,6 +184,15 @@ class MemoryActions {
   }
 }
 
+class MemoryAgents {
+  async list(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? [] : null;
+  }
+  async create(organizationId: string, accountId: string, input: { name: string }) {
+    return organizationId === "acme" && accountId === "a1" ? ({ id: "ag-9", name: input.name, agent_key: "secret-once" } as never) : null;
+  }
+}
+
 async function setup() {
   const keys = new MemoryKeys();
   const actions = new MemoryActions();
@@ -193,6 +202,7 @@ async function setup() {
     accounts: new MemoryAccounts({ acme: [account("a1"), account("a2"), account("a3")], other: [account("o1")] }),
     operations: new MemoryOperations(),
     roles: new MemoryRoles(),
+    agents: new MemoryAgents(),
     actions,
     webhooks: new MemoryWebhooks(),
     limiter: new MemoryRateLimiter(1000, 60_000),
@@ -242,6 +252,21 @@ describe("public API v1", () => {
     expect(revoked.status).toBe(202);
     expect(actions.created.at(-1)?.changes).toEqual([{ RevokeMembership: { role: "payments", member: "agent-1.testnet" } }]);
     expect((await call("/accounts/a1/agents/nobody/memberships/payments", { method: "PUT", key: admin, headers: { "idempotency-key": "grant-0002" } })).status).toBe(404);
+  });
+
+  it("lists and creates agents; the agent key is never replayed", async () => {
+    const { call, admin, reader } = await setup();
+    expect(await (await call("/accounts/a1/agents", { key: reader })).json()).toEqual({ data: [] });
+    const body = JSON.stringify({ name: "Buyer", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", role: "payments" });
+    const make = () => call("/accounts/a1/agents", { method: "POST", key: admin, body, headers: { "idempotency-key": "agent-0001" } });
+    const first = await make();
+    expect(first.status).toBe(201);
+    expect(await first.json()).toEqual({ id: "ag-9", name: "Buyer", agent_key: "secret-once" });
+    const replay = await make();
+    expect(replay.headers.get("idempotent-replayed")).toBe("true");
+    expect(await replay.json()).toEqual({ id: "ag-9", name: "Buyer", agent_key: null });
+    expect((await call("/accounts/a1/agents", { method: "POST", key: reader, body, headers: { "idempotency-key": "agent-0002" } })).status).toBe(403);
+    expect((await call("/accounts/a9/agents", { method: "POST", key: admin, body, headers: { "idempotency-key": "agent-0003" } })).status).toBe(404);
   });
 
   it("reads the owners and asks them to change themselves", async () => {
