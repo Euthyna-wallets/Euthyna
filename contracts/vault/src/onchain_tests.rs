@@ -683,37 +683,22 @@ fn cancelled_nonce_does_not_touch_later_operations() {
     assert_eq!(v.allowances.get(&[5; 32]).unwrap().reserved.0, 10);
 }
 
-fn code_result(code: &[u8]) {
-    testing_env!(
-        VMContextBuilder::new()
-            .current_account_id("vault.testnet".parse().unwrap())
-            .predecessor_account_id("vault.testnet".parse().unwrap())
-            .prepaid_gas(Gas::from_tgas(300))
-            .build(),
-        near_sdk::test_vm_config(),
-        near_sdk::RuntimeFeesConfig::test(),
-        Default::default(),
-        vec![near_sdk::PromiseResult::Successful(code.to_vec())],
-    );
-}
 #[test]
-fn upgrade_deploys_only_the_voted_code() {
+fn an_upgrade_moves_to_the_voted_global_code_and_migrates() {
     let (mut v, _) = fixture(false, false);
-    let code = b"\0asm\x01\0\0\0next-vault".to_vec();
-    code_result(&code);
-    drop(v.on_upgrade_code(env::sha256_array(&code).into()));
-    let deployed = near_sdk::test_utils::get_created_receipts()
-        .into_iter()
-        .flat_map(|receipt| receipt.actions)
-        .any(|action| matches!(action, near_sdk::mock::MockAction::DeployContract { code: c, .. } if c == code));
-    assert!(deployed);
-}
-#[test]
-#[should_panic(expected = "ERR_UPGRADE_CODE_HASH")]
-fn upgrade_refuses_code_with_another_hash() {
-    let (mut v, _) = fixture(false, false);
-    code_result(b"\0asm\x01\0\0\0swapped-by-the-factory");
-    drop(v.on_upgrade_code(env::sha256_array(b"\0asm\x01\0\0\0next-vault").into()));
+    context("owner.testnet", 3);
+    let queued = v.queue_rule_change(RuleChange::Upgrade {
+        code_hash: [7; 32].into(),
+    });
+    // After the rule delay, with the gas an upgrade needs.
+    context("anyone.testnet", 3 + 10);
+    drop(v.execute_rule_change(queued.queue_id));
+    let receipts = near_sdk::test_utils::get_created_receipts();
+    let upgrade = receipts
+        .iter()
+        .find(|receipt| receipt.receiver_id.as_str() == "vault.testnet")
+        .expect("no receipt to the vault");
+    assert!(upgrade.actions.iter().any(|action| matches!(action, near_sdk::mock::MockAction::FunctionCallWeight { method_name, .. } if method_name == b"migrate")));
 }
 #[test]
 #[should_panic(expected = "ERR_OWNER_ONLY")]
@@ -1010,7 +995,7 @@ fn execute_as_stranger(v: &mut Vault, queue_id: QueueId) {
 }
 
 #[test]
-fn the_dao_moves_the_code_source_and_upgrades_fetch_from_it() {
+fn the_dao_moves_the_code_source_and_upgrades_fetch_nothing_from_it() {
     let (mut v, _) = fixture(false, false);
     context("owner.testnet", 3);
     let moved = v.queue_rule_change(RuleChange::SetCodeSource {
@@ -1023,14 +1008,12 @@ fn the_dao_moves_the_code_source_and_upgrades_fetch_from_it() {
         code_hash: [1; 32].into(),
     });
     execute_as_stranger(&mut v, upgrade.queue_id);
-    let fetched_from = near_sdk::test_utils::get_created_receipts()
+    // The code is NEAR's global contract of that hash: no factory is asked for it.
+    let receivers = near_sdk::test_utils::get_created_receipts()
         .into_iter()
-        .filter(|receipt| {
-            receipt.actions.iter().any(|action| matches!(action, near_sdk::mock::MockAction::FunctionCallWeight { method_name, .. } if method_name == b"code_of"))
-        })
         .map(|receipt| receipt.receiver_id.to_string())
         .collect::<Vec<_>>();
-    assert_eq!(fetched_from, vec!["nomos-v2.testnet".to_string()]);
+    assert!(!receivers.contains(&"nomos-v2.testnet".to_string()));
 }
 #[test]
 #[should_panic(expected = "ERR_RULE_DELAY")]

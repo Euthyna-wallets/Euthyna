@@ -1,5 +1,6 @@
-//! Nomos factory: keyless vaults from published versions, upgrades only by the
-//! company DAO, after the vault's rule delay, to code matching the voted hash.
+//! Nomos factory: versions published as global contracts by hash, keyless vaults
+//! that refer to them, upgrades only by the vault's owner, after the rule delay,
+//! to the global code of the voted hash.
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use near_workspaces::types::{Gas, NearToken};
@@ -44,13 +45,17 @@ async fn nomos_creates_keyless_vaults_and_only_the_dao_upgrades_them() -> Result
         .transact()
         .await?;
     assert!(format!("{:?}", refused.into_result().unwrap_err()).contains("ERR_OWNER_ONLY"));
-    euthyna
+    let burn: String = nomos.view("publish_deposit").args_json(json!({"size": VAULT_WASM.len().to_string()})).await?.json()?;
+    let published = euthyna
         .call(nomos.id(), "publish_version")
         .args(VAULT_WASM.to_vec())
+        .deposit(NearToken::from_yoctonear(burn.parse()?))
         .gas(Gas::from_tgas(300))
         .transact()
-        .await?
-        .into_result()?;
+        .await?;
+    let logs = published.logs().join("\n");
+    published.into_result()?;
+    assert!(logs.contains("NOMOS_VERSION_PUBLISHED"), "{logs}");
     let version: Value = nomos.view("latest_version").await?.json()?;
     let hash = bs58::encode(Sha256::digest(VAULT_WASM)).into_string();
     assert_eq!(version["code_hash"], hash);
@@ -87,10 +92,10 @@ async fn nomos_creates_keyless_vaults_and_only_the_dao_upgrades_them() -> Result
 
     let vault_id: near_workspaces::AccountId = format!("acme.{}", nomos.id()).parse()?;
     let details = worker.view_account(&vault_id).await?;
-    let near_workspaces::ContractState::LocalHash(code_hash) = details.contract_state else {
-        anyhow::bail!("vault has no local code");
+    let near_workspaces::ContractState::GlobalHash(code_hash) = details.contract_state else {
+        anyhow::bail!("vault does not run a global contract: {:?}", details.contract_state);
     };
-    assert_eq!(code_hash.to_string(), hash, "vault runs the published code");
+    assert_eq!(code_hash.to_string(), hash, "vault runs the published global code");
     assert!(
         worker.view_access_keys(&vault_id).await?.is_empty(),
         "no key on the vault"

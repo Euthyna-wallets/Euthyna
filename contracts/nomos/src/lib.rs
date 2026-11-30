@@ -1,12 +1,17 @@
 //! Nomos: creates company vaults and keeps the published vault versions.
 //!
 //! The factory has no power over a vault once it exists. A vault is created
-//! without any access key, owned by the company DAO, and only that DAO can move
-//! it to another published version (by its code hash, through the vault's own
-//! rule delay). The owner of Nomos can publish versions, nothing else.
+//! without any access key, and only its owners can move it to another
+//! published version (by its code hash, through the vault's own rule delay).
+//! The owner of Nomos can publish versions, nothing else.
+//!
+//! A version is published as a NEAR global contract by its hash (NEP-591):
+//! its code is stored once on the network and cannot change, and each vault
+//! refers to it instead of holding a copy. Publishing pays the code's storage
+//! once (burnt); a vault then pays only for its own state.
 
 use near_sdk::json_types::{Base58CryptoHash, Base64VecU8, U64, U128};
-use near_sdk::store::{LookupMap, Vector};
+use near_sdk::store::{LookupSet, Vector};
 use near_sdk::{
     AccountId, CryptoHash, Gas, NearToken, PanicOnDefault, Promise, PromiseError, env,
     ext_contract, near, require,
@@ -14,13 +19,16 @@ use near_sdk::{
 
 const VAULT_INIT_GAS: Gas = Gas::from_tgas(50);
 const CALLBACK_GAS: Gas = Gas::from_tgas(10);
-/// Kept on the vault on top of its code, for its own state.
-const VAULT_STATE_RESERVE: NearToken = NearToken::from_millinear(500);
+/// Given to a new vault for its own state (about 10 KB); the vault is topped up as it grows.
+const VAULT_STATE_RESERVE: NearToken = NearToken::from_millinear(100);
+/// A global contract's storage costs ten times a regular one's, and is burnt (NEP-591).
+const GLOBAL_STORAGE_FACTOR: u128 = 10;
 
 #[allow(dead_code)]
 #[ext_contract(ext_self)]
 trait ExtSelf {
     fn on_create(&self, creator: AccountId, amount: U128, vault_id: AccountId) -> bool;
+    fn on_published(&mut self, version: Version, payer: AccountId, amount: U128) -> bool;
 }
 
 #[near(serializers = [borsh, json])]
@@ -38,7 +46,8 @@ pub struct Version {
 pub struct Nomos {
     owner_id: AccountId,
     versions: Vector<Version>,
-    codes: LookupMap<CryptoHash, Vec<u8>>,
+    /// Versions published (their global contract deployed) or being published.
+    hashes: LookupSet<CryptoHash>,
 }
 
 #[near]
@@ -48,7 +57,7 @@ impl Nomos {
         Self {
             owner_id,
             versions: Vector::new(b"v"),
-            codes: LookupMap::new(b"c"),
+            hashes: LookupSet::new(b"h"),
         }
     }
 
@@ -80,16 +89,25 @@ impl Nomos {
         parse_vault_account(&name)
     }
 
-    /// NEAR to attach to `create_vault` for a version.
+    /// NEAR to attach to `create_vault` for a version: the vault's own state only.
     pub fn vault_deposit(&self, code_hash: Option<Base58CryptoHash>) -> U128 {
-        let size = self.code(code_hash.map(Into::into)).len() as u128;
-        U128(deposit_for(size).as_yoctonear())
+        self.version_hash(code_hash.map(Into::into));
+        U128(VAULT_STATE_RESERVE.as_yoctonear())
     }
 
-    /// Owner only. The WASM is the raw call input (no JSON), so a 700 KB vault
-    /// fits in one transaction. Attach enough NEAR for its storage.
+    /// NEAR to attach to `publish_version` for a WASM of `size` bytes (burnt by the network).
+    pub fn publish_deposit(&self, size: U64) -> U128 {
+        U128(
+            env::storage_byte_cost()
+                .saturating_mul(GLOBAL_STORAGE_FACTOR * size.0 as u128)
+                .as_yoctonear(),
+        )
+    }
+
+    /// Owner only. The WASM is the raw call input (no JSON). Deploys it as a global contract by
+    /// its hash, then lists the version; if the network refuses it, the deposit is returned.
     #[payable]
-    pub fn publish_version(&mut self) -> Base58CryptoHash {
+    pub fn publish_version(&mut self) -> Promise {
         require!(
             env::predecessor_account_id() == self.owner_id,
             "ERR_OWNER_ONLY"
@@ -100,20 +118,60 @@ impl Nomos {
             "ERR_NOT_WASM"
         );
         let code_hash = env::sha256_array(&code);
-        require!(!self.codes.contains_key(&code_hash), "ERR_VERSION_EXISTS");
+        require!(!self.hashes.contains(&code_hash), "ERR_VERSION_EXISTS");
+        let amount = env::attached_deposit();
+        require!(
+            amount.as_yoctonear() >= self.publish_deposit(U64(code.len() as u64)).0,
+            "ERR_PUBLISH_DEPOSIT_TOO_LOW"
+        );
+        self.hashes.insert(code_hash);
         let version = Version {
             code_hash: code_hash.into(),
             size: code.len() as u64,
             notes: String::new(),
             published_at_ns: U64(env::block_timestamp()),
         };
-        self.codes.insert(code_hash, code);
-        self.versions.push(version.clone());
-        env::log_str(&format!(
-            "NOMOS_VERSION_PUBLISHED:{}",
-            String::from(&version.code_hash)
-        ));
-        version.code_hash
+        Promise::new(env::current_account_id())
+            .deploy_global_contract(code)
+            .then(
+                ext_self::ext(env::current_account_id())
+                    .with_static_gas(CALLBACK_GAS)
+                    .on_published(
+                        version,
+                        env::predecessor_account_id(),
+                        U128(amount.as_yoctonear()),
+                    ),
+            )
+    }
+
+    /// Lists the version once its global contract exists; else frees its hash and refunds.
+    #[private]
+    pub fn on_published(
+        &mut self,
+        version: Version,
+        payer: AccountId,
+        amount: U128,
+        #[callback_result] result: Result<(), PromiseError>,
+    ) -> bool {
+        if result.is_ok() {
+            env::log_str(&format!(
+                "NOMOS_VERSION_PUBLISHED:{}",
+                String::from(&version.code_hash)
+            ));
+            self.versions.push(version);
+            true
+        } else {
+            let hash: CryptoHash = version.code_hash.into();
+            self.hashes.remove(&hash);
+            Promise::new(payer)
+                .transfer(NearToken::from_yoctonear(amount.0))
+                .detach();
+            env::log_str(&format!(
+                "NOMOS_VERSION_FAILED:{}",
+                String::from(&version.code_hash)
+            ));
+            false
+        }
     }
 
     /// Owner only: a short note on what a version changes.
@@ -134,12 +192,6 @@ impl Nomos {
             .notes = notes;
     }
 
-    /// Raw WASM of a published version (not JSON). Vaults call it to upgrade
-    /// and check the hash themselves, so this contract is not trusted for it.
-    pub fn code_of(&self, code_hash: Base58CryptoHash) {
-        env::value_return(self.code(Some(code_hash.into())));
-    }
-
     /// Anyone, for their company: creates `<name>.<this account>` with no key,
     /// deploys a published version (the latest by default) and calls `new`
     /// with `args` (the vault's JSON init arguments, owner = the company DAO).
@@ -151,17 +203,14 @@ impl Nomos {
         code_hash: Option<Base58CryptoHash>,
     ) -> Promise {
         let amount = env::attached_deposit();
-        let code = self.code(code_hash.map(Into::into)).to_vec();
-        require!(
-            amount >= deposit_for(code.len() as u128),
-            "ERR_VAULT_DEPOSIT_TOO_LOW"
-        );
+        let code_hash = self.version_hash(code_hash.map(Into::into));
+        require!(amount >= VAULT_STATE_RESERVE, "ERR_VAULT_DEPOSIT_TOO_LOW");
         let creator = env::predecessor_account_id();
         let vault_id = parse_vault_account(&name);
         Promise::new(vault_id.clone())
             .create_account()
             .transfer(amount)
-            .deploy_contract(code)
+            .use_global_contract(code_hash)
             .function_call(
                 "new".to_owned(),
                 args.0,
@@ -198,25 +247,26 @@ impl Nomos {
 }
 
 impl Nomos {
-    fn code(&self, code_hash: Option<CryptoHash>) -> &Vec<u8> {
-        let hash = code_hash.unwrap_or_else(|| {
-            self.versions
+    /// A listed version's hash: the latest by default.
+    fn version_hash(&self, code_hash: Option<CryptoHash>) -> CryptoHash {
+        match code_hash {
+            Some(hash) => {
+                require!(
+                    self.versions
+                        .iter()
+                        .any(|version| CryptoHash::from(version.code_hash) == hash),
+                    "ERR_UNKNOWN_VERSION"
+                );
+                hash
+            }
+            None => self
+                .versions
                 .iter()
                 .last()
                 .map(|version| version.code_hash.into())
-                .unwrap_or_else(|| env::panic_str("ERR_NO_VERSION"))
-        });
-        self.codes
-            .get(&hash)
-            .unwrap_or_else(|| env::panic_str("ERR_UNKNOWN_VERSION"))
+                .unwrap_or_else(|| env::panic_str("ERR_NO_VERSION")),
+        }
     }
-}
-
-/// Code storage plus a reserve for the vault's own state.
-fn deposit_for(code_size: u128) -> NearToken {
-    env::storage_byte_cost()
-        .saturating_mul(code_size)
-        .saturating_add(VAULT_STATE_RESERVE)
 }
 
 fn parse_vault_account(name: &str) -> AccountId {
@@ -258,16 +308,47 @@ mod tests {
         testing_env!(context);
     }
 
+    const BURN: NearToken = NearToken::from_near(1);
+
+    fn version() -> Version {
+        Version {
+            code_hash: env::sha256_array(WASM).into(),
+            size: WASM.len() as u64,
+            notes: String::new(),
+            published_at_ns: U64(0),
+        }
+    }
+
+    /// Published: the global contract deployed, then listed by the callback.
     fn published() -> Nomos {
-        context("euthyna.testnet", NearToken::from_yoctonear(0), WASM);
+        context("euthyna.testnet", BURN, WASM);
         let mut nomos = Nomos::new(account("euthyna.testnet"));
-        nomos.publish_version();
+        drop(nomos.publish_version());
+        context("nomos.euthyna.testnet", NearToken::from_yoctonear(0), &[]);
+        nomos.on_published(
+            version(),
+            account("euthyna.testnet"),
+            U128(BURN.as_yoctonear()),
+            Ok(()),
+        );
         nomos
     }
 
     #[test]
-    fn publishes_by_code_hash() {
-        let nomos = published();
+    fn publishes_a_global_contract_by_code_hash() {
+        context("euthyna.testnet", BURN, WASM);
+        let mut nomos = Nomos::new(account("euthyna.testnet"));
+        drop(nomos.publish_version());
+        assert!(get_created_receipts().iter().any(|receipt| receipt.actions.iter().any(|action| matches!(action, MockAction::DeployGlobalContract { code, .. } if code == WASM))));
+        // Listed only once the network deployed it.
+        assert_eq!(nomos.latest_version(), None);
+        context("nomos.euthyna.testnet", NearToken::from_yoctonear(0), &[]);
+        nomos.on_published(
+            version(),
+            account("euthyna.testnet"),
+            U128(BURN.as_yoctonear()),
+            Ok(()),
+        );
         let latest = nomos.latest_version().unwrap();
         assert_eq!(
             latest.code_hash,
@@ -277,29 +358,62 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_publication_is_refunded_and_can_be_tried_again() {
+        context("euthyna.testnet", BURN, WASM);
+        let mut nomos = Nomos::new(account("euthyna.testnet"));
+        drop(nomos.publish_version());
+        context("nomos.euthyna.testnet", NearToken::from_yoctonear(0), &[]);
+        assert!(!nomos.on_published(
+            version(),
+            account("euthyna.testnet"),
+            U128(BURN.as_yoctonear()),
+            Err(PromiseError::Failed)
+        ));
+        assert!(
+            get_created_receipts()
+                .iter()
+                .any(|receipt| receipt.receiver_id == account("euthyna.testnet"))
+        );
+        context("euthyna.testnet", BURN, WASM);
+        drop(nomos.publish_version());
+    }
+
+    #[test]
+    #[should_panic(expected = "ERR_PUBLISH_DEPOSIT_TOO_LOW")]
+    fn publishing_pays_for_the_global_storage() {
+        context("euthyna.testnet", NearToken::from_yoctonear(1), WASM);
+        let mut nomos = Nomos::new(account("euthyna.testnet"));
+        drop(nomos.publish_version());
+    }
+
+    #[test]
     #[should_panic(expected = "ERR_OWNER_ONLY")]
     fn only_the_owner_publishes() {
-        context("euthyna.testnet", NearToken::from_yoctonear(0), WASM);
+        context("euthyna.testnet", BURN, WASM);
         let mut nomos = Nomos::new(account("euthyna.testnet"));
-        context("stranger.testnet", NearToken::from_yoctonear(0), WASM);
-        nomos.publish_version();
+        context("stranger.testnet", BURN, WASM);
+        drop(nomos.publish_version());
     }
 
     #[test]
     #[should_panic(expected = "ERR_VERSION_EXISTS")]
     fn a_version_is_published_once() {
         let mut nomos = published();
-        context("euthyna.testnet", NearToken::from_yoctonear(0), WASM);
-        nomos.publish_version();
+        context("euthyna.testnet", BURN, WASM);
+        drop(nomos.publish_version());
     }
 
     #[test]
-    fn creates_a_keyless_vault_with_the_published_code() {
+    fn creates_a_keyless_vault_on_the_published_global_code() {
         let mut nomos = published();
-        context("founder.testnet", NearToken::from_near(1), &[]);
+        assert_eq!(
+            nomos.vault_deposit(None).0,
+            VAULT_STATE_RESERVE.as_yoctonear()
+        );
+        context("founder.testnet", VAULT_STATE_RESERVE, &[]);
         drop(nomos.create_vault(
             "acme".to_owned(),
-            Base64VecU8(br#"{"owner_id":"acme-dao.testnet"}"#.to_vec()),
+            Base64VecU8(br#"{"owner_id":"acme.nomos.euthyna.testnet"}"#.to_vec()),
             None,
         ));
         let receipt = get_created_receipts()
@@ -312,9 +426,23 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, MockAction::CreateAccount { .. }))
         );
-        assert!(receipt.actions.iter().any(
-            |action| matches!(action, MockAction::DeployContract { code, .. } if code == WASM)
-        ));
+        let uses = receipt
+            .actions
+            .iter()
+            .find(|action| matches!(action, MockAction::UseGlobalContract { .. }))
+            .expect("no global contract");
+        assert!(
+            format!("{uses:?}").contains(&String::from(&Base58CryptoHash::from(
+                env::sha256_array(WASM)
+            ))),
+            "{uses:?}"
+        );
+        assert!(
+            !receipt
+                .actions
+                .iter()
+                .any(|action| matches!(action, MockAction::DeployContract { .. }))
+        );
         assert!(receipt.actions.iter().any(|action| matches!(
             action,
             MockAction::FunctionCallWeight { method_name, .. } if method_name == b"new"
@@ -329,7 +457,7 @@ mod tests {
     #[should_panic(expected = "ERR_VAULT_DEPOSIT_TOO_LOW")]
     fn refuses_an_underfunded_vault() {
         let mut nomos = published();
-        context("founder.testnet", NearToken::from_millinear(499), &[]);
+        context("founder.testnet", NearToken::from_millinear(99), &[]);
         drop(nomos.create_vault("acme".to_owned(), Base64VecU8(vec![]), None));
     }
 
