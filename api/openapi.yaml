@@ -579,7 +579,7 @@ paths:
     get:
       tags: [Kits]
       operationId: listKits
-      summary: Ready-made roles (an allowance, a swap desk, a payroll…) across chains (#245)
+      summary: Ready-made roles (supplier payments, a DeFi desk) across chains
       x-rights: [read]
       responses:
         '200':
@@ -612,9 +612,13 @@ paths:
       operationId: applyKit
       summary: Apply a kit as a profile; it becomes the several roles it lists, after the rule delay
       description: |
-        One owner action creates every role of the kit, named
-        `<profile>-<kit role>`, in one rule change. A member is given the
-        profile (`memberships/{profile}`), which gives it each of its roles.
+        One owner action creates the kit's roles, named `<profile>-<kit role>`
+        (2 to 32 characters each), each a rule change behind the rule delay;
+        a role whose parameters are not given is not created. A member is
+        given the profile (`memberships/{profile}`), which gives it each of
+        those roles. Budgets are per chain: the same budget on two chains is
+        that budget on each. Refused, never guessed: an unknown kit (404), a
+        parameter the kit's schema does not take (400).
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -729,6 +733,10 @@ paths:
       tags: [Agents]
       operationId: grantMembership
       summary: Give the agent a role, after the rule delay
+      description: |
+        `{role}` may name a kit's profile: the agent is then given each role
+        of that profile (`<profile>-<kit role>`) in one action. A role queued
+        and not yet in force can already be given.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'

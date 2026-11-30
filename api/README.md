@@ -3,7 +3,7 @@
 `openapi.yaml` is the public API, written before the code (#242) and
 reviewed as such. It is a draft (`1.0.0-draft.1`), implemented route by route
 (see below). CI checks that it is valid OpenAPI 3.2
-(`npx @redocly/cli@2.85.0 lint api/openapi.yaml`).
+(`npx @redocly/cli@2.86.0 lint api/openapi.yaml`).
 
 What it fixes, before any code:
 

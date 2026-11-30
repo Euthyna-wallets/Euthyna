@@ -179,6 +179,9 @@ class MemoryActions {
   async payees(organizationId: string, accountId: string) {
     return organizationId === "acme" && accountId === "a1" ? [{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }] : null;
   }
+  async roleNames(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? new Set(["payments", "ops-base", "ops-solana", "ops-ledger"]) : null;
+  }
   async suspend(input: Record<string, unknown>) {
     return this.record("suspend", input);
   }
@@ -270,6 +273,37 @@ describe("public API v1", () => {
     expect(revoked.status).toBe(202);
     expect(actions.created.at(-1)?.changes).toEqual([{ RevokeMembership: { role: "payments", member: "agent-1.testnet" } }]);
     expect((await call("/accounts/a1/agents/nobody/memberships/payments", { method: "PUT", key: admin, headers: { "idempotency-key": "grant-0002" } })).status).toBe(404);
+  });
+
+  it("grants and revokes a kit's profile as each of its roles", async () => {
+    const { call, admin, actions } = await setup();
+    const granted = await call("/accounts/a1/agents/ag-1/memberships/ops", { method: "PUT", key: admin, body: JSON.stringify({ max_uses: 3 }), headers: { "idempotency-key": "grant-prof1" } });
+    expect(granted.status).toBe(202);
+    // ops-ledger is not a kit's role: not part of the profile.
+    expect(actions.created.at(-1)).toMatchObject({
+      summary: "Give agent-1.testnet the profile ops (ops-base, ops-solana)",
+      changes: [{ GrantMembership: { role: "ops-base", max_uses: 3 } }, { GrantMembership: { role: "ops-solana", max_uses: 3 } }],
+    });
+    await call("/accounts/a1/agents/ag-1/memberships/ops", { method: "DELETE", key: admin, headers: { "idempotency-key": "revoke-prof" } });
+    expect(actions.created.at(-1)?.changes).toEqual([{ RevokeMembership: { role: "ops-base", member: "agent-1.testnet" } }, { RevokeMembership: { role: "ops-solana", member: "agent-1.testnet" } }]);
+  });
+
+  it("lists the kits and applies one as a profile through the owners", async () => {
+    const { call, admin, reader, actions } = await setup();
+    const kits = (await (await call("/kits", { key: reader })).json()) as { data: { id: string; roles: { name: string }[]; parameters: { type: string } }[] };
+    expect(kits.data.map((kit) => kit.id)).toEqual(["payments", "defi"]);
+    expect(kits.data[0]!.parameters.type).toBe("object");
+    const apply = (body: unknown, idem: string, kit = "payments") =>
+      call(`/accounts/a1/kits/${kit}`, { method: "PUT", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const body = { profile: "ops", parameters: { budget: { amount: "500000000", period_seconds: 86_400 }, solana_recipients: [{ address: "3pDuzjXdq67CFqYLFTKtef8EFSRiGnkPQPb4TtVLyDMU", label: "Payroll" }] } };
+    const applied = await apply(body, "kit-000001");
+    expect(applied.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({ kind: "kit.apply", summary: "Apply the kit Supplier payments as ops (ops-base, ops-solana)" });
+    expect((await call("/accounts/a1/kits/payments", { method: "PUT", key: reader, body: JSON.stringify(body), headers: { "idempotency-key": "kit-000002" } })).status).toBe(403);
+    expect((await apply(body, "kit-000003", "nope")).status).toBe(404);
+    expect((await apply({ ...body, parameters: { budget: { amount: "0", period_seconds: 86_400 } } }, "kit-000004")).status).toBe(400);
+    expect((await apply({ ...body, profile: "Bad" }, "kit-000005")).status).toBe(400);
+    expect((await apply({ profile: "x".repeat(40), parameters: body.parameters }, "kit-000006")).status).toBe(400);
   });
 
   it("creates an account from its owners' proofs, and asks the owners for a wallet", async () => {

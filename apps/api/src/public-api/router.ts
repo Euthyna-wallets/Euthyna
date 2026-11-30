@@ -9,6 +9,7 @@ import type { RoleDirectory } from "./roles.js";
 import { createAgentSchema, type PublicAgents } from "./agents.js";
 import { createAccountSchema, walletCalls, type AccountCreation } from "./account-creation.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
+import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
@@ -23,7 +24,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -146,6 +147,7 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   app.use("/operations", authenticate);
   app.use("/operations/*", authenticate);
   app.use("/actions/*", authenticate);
+  app.use("/kits", authenticate);
   app.use("/webhooks", authenticate);
   app.use("/webhooks/*", authenticate);
 
@@ -241,18 +243,38 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     const name = newRoleName(context);
     return propose(context, async () => ({ kind: "role.delete", summary: `Remove the role ${name}`, changes: [{ RemoveRole: { role: name } }] }));
   });
+  /** The roles a membership names: the role itself, or each role of a kit's profile. */
+  const membershipRoles = async (context: PublicContext, name: string) => {
+    const names = await actions().roleNames(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!names || names.has(name)) return [name];
+    const roles = profileRoles(name, names);
+    return roles.length ? roles : [name];
+  };
+  const named = (name: string, roles: string[]) => (roles.length === 1 && roles[0] === name ? `the role ${name}` : `the profile ${name} (${roles.join(", ")})`);
   app.put("/accounts/:account_id/agents/:agent_id/memberships/:role", right("admin"), (context) => {
     const name = newRoleName(context);
     return propose(context, async (raw) => {
       const member = await agentAccount(context);
-      return { kind: "membership.grant", summary: `Give ${member} the role ${name}`, changes: grantChanges(name, member, parse(raw || "{}", membershipGrantSchema)) };
+      const grant = parse(raw || "{}", membershipGrantSchema);
+      const roles = await membershipRoles(context, name);
+      return { kind: "membership.grant", summary: `Give ${member} ${named(name, roles)}`, changes: roles.flatMap((role) => grantChanges(role, member, grant)) };
     });
   });
   app.delete("/accounts/:account_id/agents/:agent_id/memberships/:role", right("admin"), (context) => {
     const name = newRoleName(context);
     return propose(context, async () => {
       const member = await agentAccount(context);
-      return { kind: "membership.revoke", summary: `Take the role ${name} from ${member}`, changes: [{ RevokeMembership: { role: name, member } }] };
+      const roles = await membershipRoles(context, name);
+      return { kind: "membership.revoke", summary: `Take ${named(name, roles)} from ${member}`, changes: roles.map((role) => ({ RevokeMembership: { role, member } })) };
+    });
+  });
+  app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
+  app.put("/accounts/:account_id/kits/:kit_id", right("admin"), (context) => {
+    const kitId = context.req.param("kit_id") ?? "";
+    return propose(context, async (raw) => {
+      const input = parse(raw, z.strictObject({ profile: roleNameSchema, parameters: z.record(z.string(), z.unknown()).default({}) }));
+      const kit = kitChanges(kitId, input.profile, input.parameters, creation().network);
+      return { kind: "kit.apply", summary: `Apply the kit ${kit.name} as ${input.profile} (${kit.roles.join(", ")})`, changes: kit.changes };
     });
   });
   const agents = () => {

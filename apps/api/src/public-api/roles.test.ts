@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { PrismaClient } from "@euthyna/db";
 
 import { ApiError } from "./errors.js";
-import { base58, candidates, ChainRoles, executedChanges, readRole, type VaultView } from "./roles.js";
+import { base58, candidates, ChainRoles, executedChanges, liveRoleNames, readRole, type VaultView } from "./roles.js";
 
 // What a testnet vault built from this repository answered, as NEAR's RPC returned it.
 const KEY = [63, 134, 172, 148, 220, 98, 128, 84, 87, 5, 125, 250, 49, 124, 210, 166, 227, 161, 219, 6, 119, 154, 4, 48, 189, 15, 65, 52, 134, 173, 116, 248];
@@ -176,6 +176,19 @@ describe("roles read from the vault", () => {
     expect(changes[0]).toEqual({ SetRole: { role: "r0" } });
     expect(changes.at(-1)).toEqual({ SetRole: { role: "r119" } });
     expect(calls.filter((call) => call === "list_rule_changes")).toHaveLength(3);
+  });
+
+  it("counts queued roles as the account's, less removed ones and vetoed changes", async () => {
+    const rules = [
+      executed({ SetRole: { role: "payments" } }),
+      executed({ SetRole: { role: "old" } }),
+      { state: "Queued", change: { SetRole: { role: "ops-base" } } },
+      { state: "Vetoed", change: { SetRole: { role: "vetoed" } } },
+      { state: "Queued", change: { RemoveRole: { role: "old" } } },
+      { state: "Expired", change: { RemoveRole: { role: "payments" } } },
+    ];
+    const { view } = vault({ rules, roles: {} });
+    expect([...(await liveRoleNames(view, "v.testnet"))].sort()).toEqual(["ops-base", "payments"]);
   });
 
   it("takes names from the changes and what they are from the vault", async () => {
