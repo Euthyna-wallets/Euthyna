@@ -26,10 +26,9 @@ Decided:
 
 1. `POST /v1/operations` is open to every agent, with nia-edge or without.
 2. A kit is applied as a profile that creates several roles at once.
-
-Still open:
-
-3. Can the caller choose a swap's or a bridge's route (`via`), or does
-   Euthyna always choose?
-4. Networks named (`base`, the server deciding mainnet or testnet), or by
-   CAIP-2 id (`eip155:8453`, `eip155:84532`)?
+3. A swap or a bridge takes an optional `via`: without it Euthyna chooses the
+   best route the role allows; with it only that route, which the role must
+   allow.
+4. Networks are CAIP-2 ids (`eip155:8453`, `near:testnet`). A request may name
+   a chain (`base`), read as the server's own network; answers always give the
+   CAIP-2 id, and a chain the server does not serve is refused.

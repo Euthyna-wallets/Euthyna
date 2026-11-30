@@ -1279,8 +1279,17 @@ components:
 
     Network:
       type: string
-      description: Testnet or mainnet names, as the server they are sent to serves.
-      enum: [near, base, ethereum, arbitrum, polygon, bnb, avalanche, solana, bitcoin, tron]
+      description: |
+        A chain by its CAIP-2 id (`namespace:reference`): `eip155:8453` (Base),
+        `eip155:84532` (Base Sepolia), `near:mainnet`, `near:testnet`,
+        `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`,
+        `bip122:000000000019d6689c085ae165831e93` (Bitcoin). A request may
+        also name a chain (`base`, `ethereum`, `solana`…): the server reads it
+        as its own network's chain, mainnet or testnet. Answers always give the
+        CAIP-2 id. A chain the server does not serve is refused
+        (`network_unsupported`), never mapped to another.
+      pattern: '^([-a-z0-9]{3,8}:[-_a-zA-Z0-9]{1,32}|[a-z][a-z0-9-]{1,31})$'
+      examples: ['eip155:8453', 'near:testnet', 'base']
 
     RoleName:
       type: string
@@ -1787,6 +1796,10 @@ components:
               type: integer
               minimum: 0
               maximum: 1000
+            via:
+              type: string
+              maxLength: 32
+              description: A protocol to route through (`uniswap`, `cow`, `across`, `cctp`…). Without it, Euthyna chooses the best route the role allows; with it, only that one, and the role must allow it.
             reference:
               type: string
               maxLength: 140
@@ -1804,6 +1817,10 @@ components:
               $ref: '#/components/schemas/Network'
             to_network:
               $ref: '#/components/schemas/Network'
+            via:
+              type: string
+              maxLength: 32
+              description: A protocol to route through (`uniswap`, `cow`, `across`, `cctp`…). Without it, Euthyna chooses the best route the role allows; with it, only that one, and the role must allow it.
             amount:
               $ref: '#/components/schemas/Amount'
             reference:
