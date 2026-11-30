@@ -506,12 +506,13 @@ export function createApp({
   app.use("/v1/operations/*", toPublicApi);
   // Keys and accounts are the public API's alone, whatever the credential.
   const onlyPublicApi = async (context: AppContext, next: Next) => {
-    if (!integratorApp) return next();
+    // The bank partner's inbound webhook is not the public API's.
+    if (!integratorApp || context.req.path === "/v1/webhooks/noah") return next();
     const url = new URL(context.req.url);
     url.pathname = url.pathname.replace(/^\/v1/, "");
     return integratorApp.fetch(new Request(url, context.req.raw));
   };
-  for (const path of ["/v1/keys", "/v1/keys/*", "/v1/accounts", "/v1/accounts/*"]) app.use(path, onlyPublicApi);
+  for (const path of ["/v1/keys", "/v1/keys/*", "/v1/accounts", "/v1/accounts/*", "/v1/webhooks", "/v1/webhooks/*"]) app.use(path, onlyPublicApi);
 
   // An agent that acts on its vault without this server (a payout, a call in an unguarded role)
   // says so: the jobs read that vault now instead of on their next round.

@@ -99,6 +99,26 @@ class MemoryOperations implements OperationDirectory {
   }
 }
 
+class MemoryWebhooks {
+  hooks: { id: string; url: string; events: string[]; status: "active"; last_error: null; org: string }[] = [];
+  verificationKey(organizationId: string) {
+    return `whpk_${organizationId}`;
+  }
+  async list(organizationId: string) {
+    return this.hooks.filter((hook) => hook.org === organizationId);
+  }
+  async create(organizationId: string, url: string, events: string[]) {
+    const hook = { id: `wh-${this.hooks.length}`, url, events, status: "active" as const, last_error: null, org: organizationId };
+    this.hooks.push(hook);
+    return hook;
+  }
+  async remove(organizationId: string, id: string) {
+    const before = this.hooks.length;
+    this.hooks = this.hooks.filter((hook) => !(hook.id === id && hook.org === organizationId));
+    return this.hooks.length < before;
+  }
+}
+
 async function setup() {
   const keys = new MemoryKeys();
   const app = publicApi({
@@ -106,6 +126,7 @@ async function setup() {
     idempotency: new MemoryIdempotency(),
     accounts: new MemoryAccounts({ acme: [account("a1"), account("a2"), account("a3")], other: [account("o1")] }),
     operations: new MemoryOperations(),
+    webhooks: new MemoryWebhooks(),
     limiter: new MemoryRateLimiter(1000, 60_000),
   });
   const admin = (await keys.create({ organizationId: "acme", name: "ci", rights: ["admin", "read"], expiresInDays: 30 })).secret;
@@ -182,6 +203,21 @@ describe("operations", () => {
     expect(operationStatus("PossiblySigned")).toBe("signed");
     expect(operationStatus("CancellationMined")).toBe("cancelled");
     expect(operationStatus("SomethingNew")).toBe("failed");
+  });
+});
+
+describe("webhooks", () => {
+  it("lists the organization's endpoints with its verification key, and only an admin changes them", async () => {
+    const { call, admin, reader } = await setup();
+    expect((await call("/webhooks", { key: reader, method: "POST", body: JSON.stringify({ url: "https://h.test/x", events: ["operation.confirmed"] }) })).status).toBe(403);
+    const made = await call("/webhooks", { key: admin, method: "POST", body: JSON.stringify({ url: "https://h.test/x", events: ["operation.confirmed"] }) });
+    expect(made.status).toBe(201);
+    const listed = (await (await call("/webhooks", { key: reader })).json()) as { data: { id: string }[]; verification_key: string };
+    expect(listed.verification_key).toBe("whpk_acme");
+    expect(listed.data).toHaveLength(1);
+    expect((await call(`/webhooks/${listed.data[0]!.id}`, { key: admin, method: "DELETE" })).status).toBe(204);
+    expect((await call(`/webhooks/${listed.data[0]!.id}`, { key: admin, method: "DELETE" })).status).toBe(404);
+    expect((await call("/webhooks", { key: admin, method: "POST", body: JSON.stringify({ url: "not a url", events: ["operation.confirmed"] }) })).status).toBe(400);
   });
 });
 

@@ -1,3 +1,4 @@
+import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { prisma } from "@euthyna/db";
@@ -125,6 +126,16 @@ async function keepWalletsDelegated() {
   }
   delegating = next;
 }
+// The public API's webhooks: operations whose status changed, then what is due to be sent.
+const webhooks = env.WEBHOOK_SIGNING_SEED
+  ? new WebhookService(prisma, new WebhookKeys(env.WEBHOOK_SIGNING_SEED), env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet")
+  : null;
+async function tellWebhooks() {
+  if (!webhooks) return;
+  const queued = await webhooks.announceOperations();
+  const sent = await webhooks.deliver();
+  if (queued || sent.delivered || sent.failed) console.log(JSON.stringify({ event: "worker.webhooks", queued, ...sent }));
+}
 let running = true;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
@@ -137,6 +148,7 @@ try {
     try {
       await keepWalletsDelegated().catch((error: unknown) => console.warn(JSON.stringify({ event: "worker.delegation_failed", message: String(error).slice(0, 200) })));
       await followSolana().catch((error: unknown) => console.warn(JSON.stringify({ event: "worker.solana_sweep_failed", message: String(error).slice(0, 200) })));
+      await tellWebhooks().catch((error: unknown) => console.warn(JSON.stringify({ event: "worker.webhooks_failed", message: String(error).slice(0, 200) })));
       const result = await worker.tick();
       if (result.processed > 0 || result.adopted > 0) console.log(JSON.stringify({ event: "worker.tick", ...result }));
     } catch (error) {
