@@ -419,6 +419,7 @@ describe("agent and console boundaries", () => {
       body: JSON.stringify({ operation_id: "01".repeat(32) }),
     });
     expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: { code: "unauthorized", message: "unauthorized" } });
   });
 
   it("no longer exposes the legacy guard route", async () => {
