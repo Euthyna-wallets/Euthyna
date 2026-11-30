@@ -89,6 +89,10 @@ impl FungibleTokenMetadataProvider for Leash {
 
 #[near]
 impl FungibleTokenResolver for Leash {
+    /// The callback of `ft_transfer_call`, never a method of its own: called
+    /// directly, it would read no promise result and "refund" the whole amount
+    /// from any receiver to any sender.
+    #[private]
     fn ft_resolve_transfer(
         &mut self,
         sender_id: AccountId,

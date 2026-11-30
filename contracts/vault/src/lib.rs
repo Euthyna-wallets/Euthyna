@@ -38,6 +38,12 @@ const MPC_SIGN_DEPOSIT: NearToken = NearToken::from_yoctonear(1);
 /// Role name of the transactions voted by the DAO; no role can be created with it.
 pub const DAO_ROLE: &str = "__dao__";
 const MAX_DAO_TRANSACTIONS_PER_PROPOSAL: usize = 10;
+/// Bounds on what a rule may store (NEAR security checklist: inputs and sizes).
+const MAX_ROLE_CHARS: usize = 64;
+const MAX_ROLE_PERMISSIONS: usize = 32;
+const MAX_CONDITIONS: usize = 64;
+const MAX_COMP_VALUE_BYTES: usize = 1024;
+const MAX_COUNCIL: usize = 16;
 const CODE_FETCH_GAS: Gas = Gas::from_tgas(30);
 const UPGRADE_CALLBACK_GAS: Gas = Gas::from_tgas(80);
 const MIGRATE_GAS: Gas = Gas::from_tgas(30);
@@ -1900,7 +1906,25 @@ impl Vault {
         }
     }
 
+    fn validate_role_name(role: &str) {
+        require!(!role.is_empty(), "ERR_EMPTY_ROLE");
+        require!(
+            role.chars().count() <= MAX_ROLE_CHARS,
+            "ERR_ROLE_NAME_LENGTH"
+        );
+    }
+
     fn validate_rule_change(change: &RuleChange) {
+        match change {
+            RuleChange::SetRole { role, .. }
+            | RuleChange::RemoveRole { role }
+            | RuleChange::GrantMembership { role, .. }
+            | RuleChange::RevokeMembership { role, .. }
+            | RuleChange::SetSolanaPermissions { role, .. }
+            | RuleChange::SetNearPermissions { role, .. }
+            | RuleChange::SetBankPermission { role, .. } => Self::validate_role_name(role),
+            _ => {}
+        }
         match change {
             RuleChange::AddListAddresses { list, entries } => {
                 Self::validate_list_name(list);
@@ -1988,6 +2012,26 @@ impl Vault {
                 if let Some(velocity) = &config.velocity {
                     require!(velocity.limit.0 > 0, "ERR_ZERO_VELOCITY_LIMIT");
                     require!(velocity.window_ns > 0, "ERR_ZERO_VELOCITY_WINDOW");
+                }
+                if let Some(co_signer_role) = &config.co_signer_role {
+                    Self::validate_role_name(co_signer_role);
+                }
+                require!(
+                    config.permissions.len() <= MAX_ROLE_PERMISSIONS,
+                    "ERR_TOO_MANY_PERMISSIONS"
+                );
+                for permission in &config.permissions {
+                    require!(
+                        permission.conditions.len() <= MAX_CONDITIONS,
+                        "ERR_TOO_MANY_CONDITIONS"
+                    );
+                    require!(
+                        permission
+                            .conditions
+                            .iter()
+                            .all(|condition| condition.comp_value.len() <= MAX_COMP_VALUE_BYTES),
+                        "ERR_COMP_VALUE_LENGTH"
+                    );
                 }
                 // Condition trees are checked when the rule is queued, so the
                 // DAO votes only on trees the engine can evaluate.
@@ -2214,6 +2258,7 @@ impl Vault {
 
     fn validate_council(council: &[AccountId]) {
         require!(!council.is_empty(), "ERR_EMPTY_COUNCIL");
+        require!(council.len() <= MAX_COUNCIL, "ERR_COUNCIL_SIZE");
         for (index, member) in council.iter().enumerate() {
             require!(
                 !council[..index].contains(member),

@@ -24,6 +24,8 @@ const DOMAIN: &[u8] = b"nia:owner:v1";
 const FLAG_UP: u8 = 0x01;
 const FLAG_UV: u8 = 0x04;
 const MAX_MEMBERS: u32 = 20;
+/// A relying party's id and origin: a DNS name and its https origin.
+const MAX_NAME_BYTES: usize = 260;
 
 /// What the members approve.
 #[near(serializers = [borsh, json])]
@@ -100,7 +102,10 @@ impl Owner {
         origin: String,
     ) -> Self {
         require!(
-            !rp_id.is_empty() && origin.starts_with("https://"),
+            !rp_id.is_empty()
+                && rp_id.len() <= MAX_NAME_BYTES
+                && origin.starts_with("https://")
+                && origin.len() <= MAX_NAME_BYTES,
             "ERR_RELYING_PARTY"
         );
         let mut owner = Self {
@@ -147,6 +152,10 @@ impl Owner {
         assertions: Vec<Assertion>,
     ) -> Option<Promise> {
         require!(nonce == self.nonce, "ERR_NONCE");
+        require!(
+            assertions.len() <= MAX_MEMBERS as usize,
+            "ERR_TOO_MANY_APPROVALS"
+        );
         let challenge = URL_SAFE_NO_PAD.encode(self.challenge_bytes(nonce, &action));
         let mut approved: Vec<Vec<u8>> = Vec::new();
         for assertion in &assertions {
