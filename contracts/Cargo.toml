@@ -33,6 +33,14 @@ tokio = { version = "1.44", features = ["macros", "rt-multi-thread", "sync"] }
 # (NEAR's security checklist: overflow checks in release builds).
 [profile.release]
 overflow-checks = true
+# Size first (NEAR's recommended release profile): a vault published as a global contract is paid
+# per byte, once per version (10 NEAR per 100 KB, burnt). near-sdk's panic hook still reports the
+# message before aborting.
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false
 
 # email-recovery's verifier is large: optimise it for size, or NEAR refuses a function as too
 # large. Only packages no other contract uses, so their WASM does not change.
