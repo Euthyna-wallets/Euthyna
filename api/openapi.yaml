@@ -110,6 +110,9 @@ paths:
         of `POST /v1/accounts/creation-challenge` as nonce (used once, 10
         minutes). Euthyna holds no right on the account. One account per
         organization.
+
+        Refusals: `invalid_proof`, `invalid_challenge` (400), `account_exists`
+        (409), `network_unsupported` (400).
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -121,7 +124,12 @@ paths:
               $ref: '#/components/schemas/AccountCreate'
       responses:
         '202':
-          description: The account, created; `creating` until its first wallet is derived
+          description: |
+            The account, `creating`: making it on chain takes a minute or two.
+            It then shows `creating` until its first wallet is derived, and
+            `active`; or `failed`, and the same request may be made again
+            (with a new challenge), which reuses what was made. The setup
+            action answers `409 account_creating` until the account exists.
           content:
             application/json:
               schema:

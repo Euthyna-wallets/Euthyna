@@ -10,9 +10,9 @@ import type { AccountDirectory } from "./accounts.js";
 import { ApiError } from "./errors.js";
 import { OWNER_PROOF_RECIPIENT } from "./owner-actions.js";
 
-function fixture(options: { hasAccount?: boolean; keyPermission?: unknown; makerError?: Error } = {}) {
+function fixture(options: { hasAccount?: boolean | string; keyPermission?: unknown; makerError?: Error } = {}) {
   const challenges = new Map<string, { id: string; organizationId: string; expiresAt: Date; usedAt: Date | null }>();
-  const treasuries: { id: string; organizationId: string }[] = options.hasAccount ? [{ id: "acc-0", organizationId: "acme" }] : [];
+  const treasuries: { id: string; organizationId: string; status: string }[] = options.hasAccount ? [{ id: "acc-0", organizationId: "acme", status: typeof options.hasAccount === "string" ? options.hasAccount : "active" }] : [];
   const db = {
     treasury: {
       findFirst: async ({ where }: { where: { organizationId: string } }) => treasuries.find((row) => row.organizationId === where.organizationId) ?? null,
@@ -35,7 +35,8 @@ function fixture(options: { hasAccount?: boolean; keyPermission?: unknown; maker
     async createForOwners(organizationId, _name, owners, threshold) {
       if (options.makerError) throw options.makerError;
       made.push({ owners, threshold });
-      treasuries.push({ id: "acc-new", organizationId });
+      treasuries.push({ id: "acc-new", organizationId, status: "creating" });
+      return { treasuryId: "acc-new", done: Promise.resolve() };
     },
   };
   const accounts = { get: async (_org: string, id: string) => ({ id, status: "creating" }) } as unknown as AccountDirectory;
@@ -45,7 +46,7 @@ function fixture(options: { hasAccount?: boolean; keyPermission?: unknown; maker
     maker,
     { accessKey: async () => ({ permission: options.keyPermission ?? "FullAccess" }) },
     accounts,
-    { create: async (input) => { actions.push(input); return { id: "act-wallets" } as never; } },
+    { prepare: async (input) => { actions.push(input); return "act-wallets"; } },
     "testnet",
   );
   return { service, made, actions };
@@ -106,6 +107,16 @@ describe("an account made through the API", () => {
     const c2 = (await service.challenge("acme")).challenge;
     await expect(service.create("acme", "k", { name: "Acme", challenge: c2, threshold: 2, owners: [owner("a.testnet", key, "Acme", c2)], networks: [] })).rejects.toMatchObject({ code: "invalid_request" });
     await expect(service.create("acme", "k", { name: "Acme", challenge: c2, owners: [owner("a.testnet", key, "Acme", c2)], networks: ["polygon"] })).rejects.toMatchObject({ code: "network_unsupported" });
+  });
+
+  it("may be started again after a failed creation, not while one runs", async () => {
+    const key = KeyPair.fromRandom("ed25519");
+    const failed = fixture({ hasAccount: "failed" });
+    const c1 = (await failed.service.challenge("acme")).challenge;
+    expect(await failed.service.create("acme", "k", { name: "Acme", challenge: c1, owners: [owner("a.testnet", key, "Acme", c1)], networks: [] })).toMatchObject({ id: "acc-new" });
+    const running = fixture({ hasAccount: "creating" });
+    const c2 = (await running.service.challenge("acme")).challenge;
+    await expect(running.service.create("acme", "k", { name: "Acme", challenge: c2, owners: [owner("a.testnet", key, "Acme", c2)], networks: [] })).rejects.toMatchObject({ code: "account_exists" });
   });
 
   it("asks for each wallet once; NEAR is the vault itself", () => {

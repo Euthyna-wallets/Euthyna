@@ -393,6 +393,24 @@ export class OwnerActions {
     return this.view(row as ActionRow, treasury);
   }
 
+  /** Records an action without reading the chain: for an account still being created. */
+  async prepare(input: { organizationId: string; accountId: string; keyId: string; kind: string; summary: string; calls: VaultCall[] }): Promise<string | null> {
+    const treasury = await this.treasury(input.organizationId, input.accountId);
+    if (!treasury) return null;
+    const row = await this.db.ownerAction.create({
+      data: {
+        organizationId: input.organizationId,
+        treasuryId: treasury.id,
+        kind: input.kind,
+        summary: input.summary,
+        proposal: proposalArgs(treasury.vaultAccountId, input.summary, input.calls) as object,
+        createdByKeyId: input.keyId,
+        expiresAt: new Date(this.now().getTime() + ACTION_DAYS * 86_400_000),
+      },
+    });
+    return row.id;
+  }
+
   async get(organizationId: string, id: string): Promise<ActionView | null> {
     const row = await this.db.ownerAction.findFirst({ where: { id, organizationId } });
     if (!row) return null;
@@ -411,6 +429,9 @@ export class OwnerActions {
   }
 
   private async view(row: ActionRow, treasury: Treasury): Promise<ActionView> {
+    const state = await this.db.treasury.findFirst({ where: { id: treasury.id }, select: { status: true } });
+    if (state?.status === "creating") throw new ApiError(409, "account_creating", "The account is still being created; retry in a minute");
+    if (state?.status === "failed") throw new ApiError(409, "account_failed", "The account could not be created");
     if (row.kind === SUSPEND) return this.suspensionView(row, treasury);
     return this.read(async () => {
       const policy = await this.chain.view<DaoPolicy>(treasury.daoAccountId, "get_policy", {});

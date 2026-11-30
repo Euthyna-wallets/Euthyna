@@ -708,18 +708,42 @@ export class OmniRolesService {
     const ids = this.accountIdsFor(name);
     if (owners.length < 1 || owners.length > 20 || new Set(owners).size !== owners.length) throw new OmniRolesError(400, "invalid_owners", "1 to 20 distinct owners");
     if (threshold < 1 || threshold > owners.length) throw new OmniRolesError(400, "invalid_threshold", "the threshold must be between 1 and the number of owners");
-    return this.createTreasury(organizationId, name, { ...ids, council: owners, threshold });
+    // Kept as "creating" now: the chain takes longer than a request may wait. A failed creation
+    // of the same name may be started again; the multisig or vault it left is reused.
+    const existing = await this.prisma.treasury.findUnique({ where: { organizationId_environment: { organizationId, environment: "uat" } } });
+    if (existing && !(existing.status === "failed" && existing.daoAccountId === ids.daoAccountId)) {
+      throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
+    }
+    const version = await this.latestVaultVersion();
+    const data = {
+      nearNetwork: this.config.nearNetwork,
+      baseChainId: PROFILE.chainId,
+      daoAccountId: ids.daoAccountId,
+      vaultAccountId: ids.vaultAccountId,
+      vaultWasmSha256: version.sha256,
+      status: "creating",
+    };
+    const row = existing
+      ? await this.prisma.treasury.update({ where: { id: existing.id }, data })
+      : await this.prisma.treasury.create({ data: { organizationId, environment: "uat", ...data } });
+    const done = this.createTreasury(organizationId, name, { ...ids, council: owners, threshold }, row.id).catch(async (error: unknown) => {
+      await this.prisma.treasury.update({ where: { id: row.id }, data: { status: "failed" } });
+      throw error;
+    });
+    return { treasuryId: row.id, done };
   }
 
   private async createTreasury(
     organizationId: string,
     daoName: string,
     plan: { daoAccountId: string; vaultAccountId: string; council: string[]; threshold: number },
+    /** The row an API creation already holds for this account. */
+    rowId: string | null = null,
   ): Promise<{ daoTransaction: string; vaultTransaction: string }> {
     const existing = await this.prisma.treasury.findUnique({
       where: { organizationId_environment: { organizationId, environment: "uat" } },
     });
-    if (existing) throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
+    if (existing && existing.id !== rowId) throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
     const council = plan.council;
     const version = await this.latestVaultVersion();
     const deposit = await this.near.viewFunction<string>(this.config.nomosId, "vault_deposit", { code_hash: version.codeHash });
@@ -786,18 +810,22 @@ export class OmniRolesService {
         throw new OmniRolesError(500, "vault_not_created", `${this.config.nomosId} did not create ${plan.vaultAccountId} (transaction ${vaultTransaction}); the DAO is kept, try again`);
       }
     }
-    await this.prisma.treasury.create({
-      data: {
-        organizationId,
-        environment: "uat",
-        nearNetwork: this.config.nearNetwork,
-        baseChainId: PROFILE.chainId,
-        daoAccountId: plan.daoAccountId,
-        vaultAccountId: plan.vaultAccountId,
-        vaultWasmSha256: version.sha256,
-        status: "wallet_pending",
-      },
-    });
+    if (rowId) {
+      await this.prisma.treasury.update({ where: { id: rowId }, data: { vaultWasmSha256: version.sha256, status: "wallet_pending" } });
+    } else {
+      await this.prisma.treasury.create({
+        data: {
+          organizationId,
+          environment: "uat",
+          nearNetwork: this.config.nearNetwork,
+          baseChainId: PROFILE.chainId,
+          daoAccountId: plan.daoAccountId,
+          vaultAccountId: plan.vaultAccountId,
+          vaultWasmSha256: version.sha256,
+          status: "wallet_pending",
+        },
+      });
+    }
     return { daoTransaction, vaultTransaction };
   }
 
