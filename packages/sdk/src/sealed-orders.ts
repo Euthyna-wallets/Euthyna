@@ -8,6 +8,9 @@
 import { x25519 } from "@noble/curves/ed25519.js";
 import { bytesToHex, concatBytes, encodeAbiParameters, getAddress, hexToBytes, sha256, stringToBytes, type Hex } from "viem";
 
+/** The BN254 scalar field's modulus: a commitment is below it (it may start with 0x30). */
+const BN254_MODULUS = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n;
+
 /** Rates are the output per unit of input (raw units), scaled by 1e18. */
 export const RATE_SCALE = 10n ** 18n;
 /** Uniswap SwapRouter02 `exactInputSingle((address,address,uint24,address,uint256,uint256,uint160))`. */
@@ -172,7 +175,7 @@ export type SealArgs = { vault: string; role: string; chainId: number; commitmen
 export type ApproveArgs = { vault: string; role: string; chainId: number; token: Hex; router: Hex; amount: bigint; gasLimit?: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas?: bigint };
 
 export function sealArgs(input: SealArgs) {
-  if (!/^0x[0-9a-f]{64}$/i.test(input.commitment) || parseInt(input.commitment.slice(2, 4), 16) >= 0x30) throw new Error("the commitment is not a field element");
+  if (!/^0x[0-9a-f]{64}$/i.test(input.commitment) || BigInt(input.commitment) >= BN254_MODULUS) throw new Error("the commitment is not a field element");
   if (input.slippageBps < 0 || input.slippageBps > MAX_SLIPPAGE_BPS) throw new Error(`slippage: 0 to ${MAX_SLIPPAGE_BPS} basis points`);
   return { vault: input.vault, role: input.role, chain_id: input.chainId, commitment: input.commitment.toLowerCase(), slippage_bps: input.slippageBps, terms: input.terms ?? null };
 }
