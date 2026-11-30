@@ -2108,7 +2108,7 @@ components:
           type: string
           minLength: 1
           maxLength: 64
-          description: Public on chain: a company's name, never a person's.
+          description: "Public on chain: a company's name, never a person's."
 
     AllowanceKey:
       type: string
