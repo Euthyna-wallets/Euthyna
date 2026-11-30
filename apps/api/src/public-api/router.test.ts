@@ -6,6 +6,7 @@ import { ApiError } from "./errors.js";
 import { once, requestHash, type IdempotencyStore, type StoredAnswer } from "./idempotency.js";
 import { hashSecret, newSecret, type IntegratorKeyStore, type IntegratorKeyView, type NewKey } from "./keys.js";
 import { resolveNetwork } from "./networks.js";
+import { operationStatus, operationView, type OperationDirectory, type OperationView } from "./operations.js";
 import { publicApi } from "./router.js";
 
 class MemoryKeys implements IntegratorKeyStore {
@@ -79,12 +80,32 @@ class MemoryAccounts implements AccountDirectory {
   }
 }
 
+const op = (id: string, state: string, organization = "acme"): OperationView & { org: string } => ({
+  ...operationView(
+    { opId: `0x${id}`, agentId: "agent-1", vaultAccountId: "a1-vault.testnet", reference: `ref-${id.slice(0, 4)}`, state, txHash: null, lastError: state === "Failed" ? "nonce too low" : null, createdAt: new Date(), updatedAt: new Date() },
+    { id: "a1", baseChainId: 84532 },
+    "testnet",
+  ),
+  org: organization,
+});
+
+class MemoryOperations implements OperationDirectory {
+  rows = [op("aa".repeat(32), "Confirmed"), op("bb".repeat(32), "Failed"), op("cc".repeat(32), "Prepared", "other")];
+  async list(organizationId: string) {
+    return { data: this.rows.filter((row) => row.org === organizationId), next_cursor: null };
+  }
+  async get(organizationId: string, id: string) {
+    return this.rows.find((row) => row.org === organizationId && row.id === id) ?? null;
+  }
+}
+
 async function setup() {
   const keys = new MemoryKeys();
   const app = publicApi({
     keys,
     idempotency: new MemoryIdempotency(),
     accounts: new MemoryAccounts({ acme: [account("a1"), account("a2"), account("a3")], other: [account("o1")] }),
+    operations: new MemoryOperations(),
     limiter: new MemoryRateLimiter(1000, 60_000),
   });
   const admin = (await keys.create({ organizationId: "acme", name: "ci", rights: ["admin", "read"], expiresInDays: 30 })).secret;
@@ -144,6 +165,23 @@ describe("public API v1", () => {
     expect(second.data.map((a) => a.id)).toEqual(["a3"]);
     expect(second.next_cursor).toBeNull();
     expect(first.data[0]!.wallets.map((w) => w.network)).toEqual(["near:testnet", "eip155:84532"]);
+  });
+});
+
+describe("operations", () => {
+  it("shows the caller's operations in the contract's statuses, never another organization's", async () => {
+    const { call, reader } = await setup();
+    const list = (await (await call("/operations", { key: reader })).json()) as { data: OperationView[] };
+    expect(list.data.map((o) => [o.status, o.network, o.account_id])).toEqual([["confirmed", "eip155:84532", "a1"], ["failed", "eip155:84532", "a1"]]);
+    expect(list.data[1]!.refusal).toBe("nonce too low");
+    expect((await call(`/operations/${"aa".repeat(32)}`, { key: reader })).status).toBe(200);
+    expect((await call(`/operations/${"cc".repeat(32)}`, { key: reader })).status).toBe(404);
+  });
+
+  it("never shows a state it does not know as a success", () => {
+    expect(operationStatus("PossiblySigned")).toBe("signed");
+    expect(operationStatus("CancellationMined")).toBe("cancelled");
+    expect(operationStatus("SomethingNew")).toBe("failed");
   });
 });
 

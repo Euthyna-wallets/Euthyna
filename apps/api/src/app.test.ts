@@ -868,6 +868,10 @@ describe("integrator keys from the console", () => {
       keys,
       idempotency: { find: async () => null, keep: async () => true },
       accounts: { list: async () => ({ data: [], next_cursor: null }), get: async () => null },
+      operations: {
+        list: async () => ({ data: [], next_cursor: null }),
+        get: async (_organizationId: string, id: string) => (id === "ab".repeat(32) ? ({ id, status: "confirmed" } as never) : null),
+      },
       limiter: { allow: () => true },
     };
     const member = testApp({ consoleRole: "member", publicApi }).app;
@@ -880,5 +884,14 @@ describe("integrator keys from the console", () => {
     // The key reaches the public API, and nothing of the console.
     expect((await app.request("/v1/accounts", { headers: { authorization: `Bearer ${secret}` } })).status).toBe(200);
     expect((await app.request("/v1/console/api-keys", { headers: { authorization: `Bearer ${secret}`, origin: consoleOrigin } })).status).toBe(401);
+    // On /v1/operations an integrator reaches the public API and an agent its own routes.
+    const integrator = await app.request(`/v1/operations/${"ab".repeat(32)}`, { headers: { authorization: `Bearer ${secret}` } });
+    expect(integrator.status).toBe(200);
+    expect(((await integrator.json()) as { status: string }).status).toBe("confirmed");
+    expect((await app.request("/v1/operations", { headers: { authorization: `Bearer ${secret}` } })).status).toBe(200);
+    expect((await app.request("/v1/operations", { headers: { authorization: "Bearer eut_wrong" } })).status).toBe(401);
+    const agent = await app.request(`/v1/operations/0x${"ab".repeat(32)}`, { headers: { "x-api-key": "key-a" } });
+    expect(agent.status).not.toBe(401);
+    expect((await app.request(`/v1/operations/0x${"ab".repeat(32)}`)).status).toBe(401);
   });
 });

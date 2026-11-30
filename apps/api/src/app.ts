@@ -491,6 +491,18 @@ export function createApp({
     return context.json({ nearTransactionHash, opId: input.opId });
   });
 
+  // `/v1/operations` serves agents (x-api-key, the SDK) and integrators (Bearer, the public API):
+  // an integrator's request goes to the public API before any agent route sees it.
+  const integratorApp = publicApiDependencies ? publicApi(publicApiDependencies) : null;
+  const toPublicApi = async (context: AppContext, next: Next) => {
+    if (!integratorApp || !/^Bearer /.test(context.req.header("authorization") ?? "")) return next();
+    const url = new URL(context.req.url);
+    url.pathname = url.pathname.replace(/^\/v1/, "");
+    return integratorApp.fetch(new Request(url, context.req.raw));
+  };
+  app.use("/v1/operations", toPublicApi);
+  app.use("/v1/operations/*", toPublicApi);
+
   app.post("/v1/operations/pay", requireAgent(auth, agentLimiter), async (context) => {
     const agent = context.get("agent");
     const input = await parseJson(context, opIdSchema);
@@ -1341,7 +1353,7 @@ export function createApp({
     if (!revoked) throw new HTTPException(404, { message: "no such key" });
     return context.body(null, 204);
   });
-  if (publicApiDependencies) app.route("/v1", publicApi(publicApiDependencies));
+  if (integratorApp) app.route("/v1", integratorApp);
 
   app.onError((error, context) => {
     if (error instanceof ApiError) return errorResponse(context, error);

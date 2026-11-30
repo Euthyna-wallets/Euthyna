@@ -42,6 +42,7 @@ Decided:
 |---|---|
 | `GET /v1/keys`, `POST /v1/keys`, `DELETE /v1/keys/{key_id}` | `admin` |
 | `GET /v1/accounts`, `GET /v1/accounts/{account_id}` | `read` |
+| `GET /v1/operations`, `GET /v1/operations/{operation_id}` (integrators) | `read` |
 
 - The organization's first key is made by a console admin:
   `GET|POST /v1/console/api-keys`, `DELETE /v1/console/api-keys/{id}`.
@@ -50,7 +51,7 @@ Decided:
   CAIP-2 network names (`networks.ts`) are in place for the routes that follow.
 - Tables: `prisma db push` (`integrator_key`, `idempotency_record`).
 
-Next, and why it is not a plain addition: `POST /v1/operations/check` and
-`GET /v1/operations/{id}` already exist for agents (SDK, `x-api-key`) with
-another shape. The operations slice moves those routes to the contract's
-shape and the SDK with them, in one change.
+On `/v1/operations`, a request with `Authorization: Bearer` goes to the
+public API and one with `x-api-key` to the agent routes the SDK uses today
+(`/check`, `/pay`, `/{id}` with its older shape). Moving agents to the
+contract's shape, with the SDK, is the next change.
