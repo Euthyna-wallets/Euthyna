@@ -335,6 +335,8 @@ export class OwnerActions {
     private readonly db: PrismaClient,
     private readonly chain: OwnerChain,
     private readonly now: () => Date = () => new Date(),
+    /** Told of each relayed signature, so that the vault's queued changes are applied when due. */
+    private readonly onRelayed: (vaultAccountId: string) => void = () => {},
   ) {}
 
   private async treasury(organizationId: string, accountId: string): Promise<Treasury | null> {
@@ -602,6 +604,7 @@ export class OwnerActions {
         failure: outcome.failure,
       },
     });
+    if (!outcome.failure) this.onRelayed(treasury.vaultAccountId);
     if (outcome.failure) {
       throw new ApiError(422, "relay_refused", `${row.kind === SUSPEND ? "The vault" : "The owners' multisig"} refused the call (${outcome.failure}); nothing was decided. Fetch the action and sign again.`);
     }

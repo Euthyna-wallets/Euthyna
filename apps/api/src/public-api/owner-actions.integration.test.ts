@@ -144,7 +144,8 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       },
     };
     const treasury = { id: "acc-1", organizationId: "acme", daoAccountId: ids.dao, vaultAccountId: ids.vault };
-    const service = new OwnerActions(memoryDb(treasury), chain);
+    const woken: string[] = [];
+    const service = new OwnerActions(memoryDb(treasury), chain, () => new Date(), (vault) => woken.push(vault));
     const sign = async (owner: string, key: KeyPair, calls: ActionCall[], receiver = ids.dao) => {
       const access = await reads.accessKey(owner, key.getPublicKey().toString());
       const delegateAction = t.buildDelegateAction({
@@ -203,6 +204,8 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     expect(executed.signatures.map((signature) => signature.owner_id).sort()).toEqual([ids.alice, ids.bob].sort());
     expect(executed.rule_change?.state).toBe("queued");
     expect(decided.transactions).toHaveLength(2);
+    // Each relayed signature wakes the job that applies the vault's queued changes when due.
+    expect(woken).toEqual([ids.vault, ids.vault]);
 
     // After the rule delay anyone may apply the changes; then the role reads back as written.
     await new Promise((done) => setTimeout(done, 3_000));
