@@ -1628,3 +1628,86 @@ mod retired_guard_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod rule_bound_tests {
+    use super::*;
+
+    fn refused(change: RuleChange) -> String {
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Vault::validate_rule_change(&change)
+        }))
+        .expect_err("accepted");
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_rule_stores_nothing_past_its_bounds() {
+        let (v, _) = fixture(false, true);
+        let config = v.roles.get("payments").unwrap().config.clone();
+        let long = "r".repeat(MAX_ROLE_CHARS + 1);
+        assert!(
+            refused(RuleChange::SetRole {
+                role: long.clone(),
+                config: config.clone()
+            })
+            .contains("ERR_ROLE_NAME_LENGTH")
+        );
+        assert!(
+            refused(RuleChange::RevokeMembership {
+                role: long.clone(),
+                member: "a.testnet".parse().unwrap()
+            })
+            .contains("ERR_ROLE_NAME_LENGTH")
+        );
+        assert!(
+            refused(RuleChange::RemoveRole {
+                role: String::new()
+            })
+            .contains("ERR_EMPTY_ROLE")
+        );
+        let mut many = config.clone();
+        many.permissions = vec![config.permissions[0].clone(); MAX_ROLE_PERMISSIONS + 1];
+        assert!(
+            refused(RuleChange::SetRole {
+                role: "payments".into(),
+                config: many
+            })
+            .contains("ERR_TOO_MANY_PERMISSIONS")
+        );
+        let condition: omniroles_conditions::ConditionFlat = from_value(json!({"parent": 0, "paramType": 1, "operator": 16, "compValue": format!("0x{}", "00".repeat(32))})).unwrap();
+        let mut deep = config.clone();
+        deep.permissions[0].conditions = vec![condition.clone(); MAX_CONDITIONS + 1];
+        assert!(
+            refused(RuleChange::SetRole {
+                role: "payments".into(),
+                config: deep
+            })
+            .contains("ERR_TOO_MANY_CONDITIONS")
+        );
+        let mut wide = config.clone();
+        let mut big = condition.clone();
+        big.comp_value = vec![0; MAX_COMP_VALUE_BYTES + 1];
+        wide.permissions[0].conditions = vec![big];
+        assert!(
+            refused(RuleChange::SetRole {
+                role: "payments".into(),
+                config: wide
+            })
+            .contains("ERR_COMP_VALUE_LENGTH")
+        );
+        let council: Vec<AccountId> = (0..=MAX_COUNCIL)
+            .map(|i| format!("c{i}.testnet").parse().unwrap())
+            .collect();
+        assert!(refused(RuleChange::SetCouncil { members: council }).contains("ERR_COUNCIL_SIZE"));
+        // Within the bounds, the same role is accepted.
+        Vault::validate_rule_change(&RuleChange::SetRole {
+            role: "r".repeat(MAX_ROLE_CHARS),
+            config,
+        });
+    }
+}
