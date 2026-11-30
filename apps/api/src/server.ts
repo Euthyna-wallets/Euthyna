@@ -1,4 +1,5 @@
 import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
+import { ChainRoles } from "./public-api/roles.js";
 import { PrismaOperations } from "./public-api/operations.js";
 import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
 import { PrismaIdempotency } from "./public-api/idempotency.js";
@@ -215,6 +216,7 @@ const app = createApp({
     idempotency: new PrismaIdempotency(prisma),
     accounts: new PrismaAccounts(prisma, publicApiNetwork, nearCodeHashReader((account) => near.getAccount(account))),
     operations: new PrismaOperations(prisma, publicApiNetwork),
+    roles: new ChainRoles(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args)),
     webhooks: new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork),
     limiter: new MemoryRateLimiter(600, 60_000),
   },

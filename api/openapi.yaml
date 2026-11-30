@@ -368,10 +368,16 @@ paths:
       tags: [Roles]
       operationId: listRoles
       summary: The account's roles, as its chain holds them
+      description: |
+        Every role the account's vault holds, read from the vault on NEAR when
+        you ask. The names come from the vault's executed rule changes; what
+        each role and membership is comes from the vault itself, so a removed
+        role or a revoked member shows as the chain has it. When NEAR cannot be
+        read the answer is `503 unavailable`, never part of the roles.
       x-rights: [read]
       responses:
         '200':
-          description: The roles
+          description: The roles, by name
           content:
             application/json:
               schema:
@@ -381,7 +387,7 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Role'
+                      $ref: '#/components/schemas/RoleView'
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -394,7 +400,7 @@ paths:
     get:
       tags: [Roles]
       operationId: getRole
-      summary: One role
+      summary: One role, as its chain holds it
       x-rights: [read]
       responses:
         '200':
@@ -402,7 +408,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Role'
+                $ref: '#/components/schemas/RoleView'
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -1250,8 +1256,11 @@ components:
       name: role
       in: path
       required: true
+      description: The role's name as the vault holds it (at most 64 characters). A new role's name follows `RoleName`.
       schema:
-        $ref: '#/components/schemas/RoleName'
+        type: string
+        minLength: 1
+        maxLength: 64
     Cursor:
       name: cursor
       in: query
@@ -1702,18 +1711,174 @@ components:
             role:
               $ref: '#/components/schemas/RoleName'
 
-    Role:
-      allOf:
-        - $ref: '#/components/schemas/RoleRules'
-        - type: object
-          required: [name, members]
-          properties:
-            name:
-              $ref: '#/components/schemas/RoleName'
-            members:
-              type: array
-              items:
+    RoleView:
+      type: object
+      description: |
+        A role as the account's vault holds it, field for field. Amounts are
+        strings of base units; the token of a budget is the one its permission
+        names. Byte strings are 0x hex, Solana addresses base58.
+      required: [name, enabled, members, evm, solana, near, bank, delay, co_sign, velocity, evm_fees, allowances]
+      properties:
+        name:
+          type: string
+          maxLength: 64
+        enabled:
+          type: boolean
+        members:
+          type: array
+          description: "Everyone ever granted the role and still recorded by the vault; a revoked member is `active: false`."
+          items:
+            type: object
+            required: [account, kind, active, starts_at, ends_at, max_uses, used_uses, reserved_uses]
+            properties:
+              account:
                 type: string
+                description: The member's NEAR account.
+              kind:
+                type: string
+                enum: [agent, human]
+              active:
+                type: boolean
+              starts_at:
+                type: [string, 'null']
+                format: date-time
+              ends_at:
+                type: [string, 'null']
+                format: date-time
+              max_uses:
+                type: [integer, 'null']
+              used_uses:
+                type: integer
+              reserved_uses:
+                type: integer
+        evm:
+          type: array
+          description: What the role may call on EVM chains.
+          items:
+            type: object
+            required: [network, target, function, allow_value, conditions]
+            properties:
+              network:
+                $ref: '#/components/schemas/Network'
+              target:
+                type: string
+                pattern: '^0x[0-9a-f]{40}$'
+              function:
+                type: [string, 'null']
+                description: The 4-byte selector the call must have; null allows any function.
+                pattern: '^0x[0-9a-f]{8}$'
+              allow_value:
+                type: boolean
+                description: Native value may be sent with the call.
+              conditions:
+                type: array
+                description: OmniRoles conditions, flattened, as the vault holds them (`parent`, `paramType`, `operator`, `compValue`).
+                items:
+                  type: object
+                  additionalProperties: true
+        solana:
+          type: array
+          items:
+            type: object
+            required: [asset, recipients, allowance]
+            properties:
+              asset:
+                type: string
+                description: '`SOL`, or an SPL token''s mint.'
+              recipients:
+                type: array
+                items:
+                  type: string
+              allowance:
+                $ref: '#/components/schemas/AllowanceKey'
+        near:
+          type: array
+          items:
+            type: object
+            required: [token, receivers, allowance, min_per_transfer, max_per_transfer]
+            properties:
+              token:
+                type: string
+              receivers:
+                type: array
+                items:
+                  type: string
+              allowance:
+                $ref: '#/components/schemas/AllowanceKey'
+              min_per_transfer:
+                type: string
+              max_per_transfer:
+                type: string
+        bank:
+          type: [object, 'null']
+          required: [allowance, max_per_payout]
+          properties:
+            allowance:
+              $ref: '#/components/schemas/AllowanceKey'
+            max_per_payout:
+              type: string
+        delay:
+          type: [object, 'null']
+          description: Operations above this amount wait this long before they are signed.
+          required: [above, seconds]
+          properties:
+            above:
+              type: string
+            seconds:
+              type: integer
+        co_sign:
+          type: [object, 'null']
+          description: Operations above this amount need a member of this role too.
+          required: [above, role]
+          properties:
+            above:
+              type: string
+            role:
+              type: string
+        velocity:
+          type: [object, 'null']
+          required: [limit, window_seconds]
+          properties:
+            limit:
+              type: string
+            window_seconds:
+              type: integer
+        evm_fees:
+          type: object
+          required: [gas_limit, max_fee_per_gas, max_priority_fee_per_gas, max_total_fee]
+          properties:
+            gas_limit:
+              type: string
+            max_fee_per_gas:
+              type: string
+            max_priority_fee_per_gas:
+              type: string
+            max_total_fee:
+              type: string
+        allowances:
+          type: array
+          description: The budgets the role's permissions charge, as the vault holds them now.
+          items:
+            type: object
+            required: [key, balance, refill, max_refill, period_seconds, reserved]
+            properties:
+              key:
+                $ref: '#/components/schemas/AllowanceKey'
+              balance:
+                type: string
+              refill:
+                type: string
+              max_refill:
+                type: string
+              period_seconds:
+                type: integer
+              reserved:
+                type: string
+
+    AllowanceKey:
+      type: string
+      description: A budget's key on the vault.
+      pattern: '^0x[0-9a-f]{64}$'
 
     RuleChangePage:
       type: object
