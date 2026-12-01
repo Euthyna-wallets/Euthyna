@@ -16,6 +16,10 @@ jobs:
         shell: bash
     env:
       CARGO_BUILD_JOBS: '2'
+      # The runner's disk: debug info and incremental files of every test binary filled it (ld: Bus error).
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
       RUSTUP_TOOLCHAIN: 1.100.0
       NEAR_SANDBOX_BIN_PATH: /tmp/mandateos-near-2.14.0/Linux-x86_64/near-sandbox
     steps:
@@ -67,7 +71,7 @@ jobs:
           set -o pipefail
           # A test file whose sandbox stopped answering (seen in CI only, never twice in a row) runs once
           # more on its own; a test that fails again fails the job. Both runs are in the summary.
-          cargo test -p tests --no-fail-fast -- --test-threads=1 2>&1 | tee /tmp/sandbox-results.log || true
+          cargo test -p tests --tests --no-fail-fast -- --test-threads=1 2>&1 | tee /tmp/sandbox-results.log || true
           failed=$(grep -o 'to rerun pass `-p tests --test [a-z_]*`' /tmp/sandbox-results.log | awk '{print $NF}' | tr -d '`' | sort -u)
           status=0
           for test in $failed; do
