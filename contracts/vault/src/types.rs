@@ -491,6 +491,22 @@ pub enum RuleChange {
         owners: crate::owners::Owners,
         agents: crate::owners::OwnerAgents,
     },
+    /// What the role may call on NEAR contracts (replaces the role's list).
+    SetNearCallPermissions {
+        role: String,
+        permissions: Vec<crate::near_calls::NearCallPermission>,
+    },
+    /// Whether agents holding the role's co-signer role may co-sign its operations. Never
+    /// their own: `co_sign` refuses the operation's member whatever this says.
+    SetAgentCoSigners {
+        role: String,
+        allowed: bool,
+    },
+    /// What the role may call on Solana programs (replaces the role's list).
+    SetSolanaProgramPermissions {
+        role: String,
+        permissions: Vec<crate::solana_programs::SolanaProgramPermission>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -3,11 +3,13 @@ pub mod bank;
 mod conditions;
 mod evm;
 mod foreign;
+pub mod near_calls;
 pub mod near_tokens;
 pub mod owners;
 pub mod recovery;
 pub mod signers;
 pub mod solana;
+pub mod solana_programs;
 mod sponsored;
 mod types;
 
@@ -809,8 +811,9 @@ impl Vault {
                 member: cosigner.clone(),
             })
             .expect("ERR_COSIGNER_MEMBERSHIP");
+        // An agent co-signs only where the operation's role allows it (`SetAgentCoSigners`).
         require!(
-            membership.kind == MembershipKind::Human,
+            membership.kind == MembershipKind::Human || agent_cosigners_allowed(&operation.role),
             "ERR_COSIGNER_NOT_HUMAN"
         );
         Self::assert_membership_available(membership, now);
@@ -1794,6 +1797,15 @@ impl Vault {
             RuleChange::SetNearPermissions { role, permissions } => {
                 near_tokens::set_permissions(&role, permissions);
             }
+            RuleChange::SetNearCallPermissions { role, permissions } => {
+                near_calls::set_permissions(&role, permissions);
+            }
+            RuleChange::SetAgentCoSigners { role, allowed } => {
+                set_agent_cosigners(&role, allowed);
+            }
+            RuleChange::SetSolanaProgramPermissions { role, permissions } => {
+                solana_programs::set_permissions(&role, permissions);
+            }
             // The registration call is made by `execute_rule_change`.
             RuleChange::NearStorageDeposit { .. } => {}
 
@@ -1813,6 +1825,9 @@ impl Vault {
                 self.roles.remove(&role);
                 solana::set_permissions(&role, Vec::new());
                 near_tokens::set_permissions(&role, Vec::new());
+                near_calls::set_permissions(&role, Vec::new());
+                solana_programs::set_permissions(&role, Vec::new());
+                set_agent_cosigners(&role, false);
             }
             RuleChange::GrantMembership {
                 role,
@@ -1929,6 +1944,9 @@ impl Vault {
             | RuleChange::RevokeMembership { role, .. }
             | RuleChange::SetSolanaPermissions { role, .. }
             | RuleChange::SetNearPermissions { role, .. }
+            | RuleChange::SetNearCallPermissions { role, .. }
+            | RuleChange::SetAgentCoSigners { role, .. }
+            | RuleChange::SetSolanaProgramPermissions { role, .. }
             | RuleChange::SetBankPermission { role, .. } => Self::validate_role_name(role),
             _ => {}
         }
@@ -1997,6 +2015,17 @@ impl Vault {
             RuleChange::SetNearPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 near_tokens::validate_permissions(permissions);
+            }
+            RuleChange::SetNearCallPermissions { role, permissions } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+                near_calls::validate_permissions(permissions);
+            }
+            RuleChange::SetAgentCoSigners { role, .. } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+            }
+            RuleChange::SetSolanaProgramPermissions { role, permissions } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+                solana_programs::validate_permissions(permissions);
             }
             RuleChange::NearStorageDeposit { token } => {
                 require!(token != &env::current_account_id(), "ERR_NEAR_SELF");
@@ -2333,3 +2362,19 @@ mod bank_tests;
 mod onchain_tests;
 #[cfg(test)]
 mod signer_tests;
+
+const KEY_AGENT_COSIGNERS: &[u8] = b"cosign:agents:";
+
+/// Whether an agent member of the role's co-signer role may co-sign its operations (default no).
+pub(crate) fn agent_cosigners_allowed(role: &str) -> bool {
+    env::storage_has_key(&[KEY_AGENT_COSIGNERS, role.as_bytes()].concat())
+}
+
+fn set_agent_cosigners(role: &str, allowed: bool) {
+    let key = [KEY_AGENT_COSIGNERS, role.as_bytes()].concat();
+    if allowed {
+        env::storage_write(&key, &[1]);
+    } else {
+        env::storage_remove(&key);
+    }
+}
