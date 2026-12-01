@@ -70,7 +70,7 @@ export function HolderDialog({ onStart, onClose, busy }: { onStart: (holder: Ban
 
 function hours(seconds: number | null) {
   if (seconds === null) return "—";
-  return seconds < 3_600 ? `${Math.round(seconds / 60)} min` : seconds < 86_400 ? `${Math.round(seconds / 3_600)} h` : `${Math.round(seconds / 86_400)} days`;
+  return seconds < 3_600 ? `${Math.round(seconds / 60)} min` : seconds < 86_400 ? `${Math.round(seconds / 3_600)} h` : (() => { const days = Math.round(seconds / 86_400); return `${days} day${days === 1 ? "" : "s"}`; })();
 }
 
 export function BankCard({ account, open = (url: string) => window.location.assign(url) }: { account: Account; open?: (url: string) => void }) {
@@ -158,6 +158,8 @@ export function BankCard({ account, open = (url: string) => window.location.assi
   );
 }
 
+const RAIL_TITLES: Record<string, string> = { sepa: "SEPA (euro area)", ach: "ACH (United States)", uk: "Faster Payments (UK)", pix: "Pix (Brazil)" };
+
 /** The partner's payout rails from the account's euros: minimum, maximum, delay, rate. */
 export function BankRailsCard({ accountId }: { accountId: string }) {
   const rails = useQuery({ queryKey: ["c-bank-rails", accountId], queryFn: () => consoleApi.bankRails(accountId), retry: false, staleTime: 600_000 });
@@ -170,7 +172,7 @@ export function BankRailsCard({ accountId }: { accountId: string }) {
         <tbody>
           {rails.data.data.map((rail) => (
             <tr key={rail.id}>
-              <td>{`${rail.method.replace(/^Bank|^Identifier/, "")} · ${rail.country}`}</td>
+              <td>{RAIL_TITLES[rail.id] ?? rail.method}</td>
               <td>{rail.currency}</td>
               <td>{rail.channel_id ? `${rail.minimum ?? "—"} · ${rail.maximum ?? "—"}` : "Not offered"}</td>
               <td>{hours(rail.seconds)}</td>

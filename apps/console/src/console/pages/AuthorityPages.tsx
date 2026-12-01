@@ -130,7 +130,7 @@ function BankPayees({ account, onPropose, busy }: { account: Account; onPropose:
   }, [payouts?.beneficiaries.map((payee) => payee.id).join(",")]);
   if (!bank.data?.configured) return null;
   return (
-    <div className="kl-split">
+    <>
       <Card title={`Bank payees · ${payouts?.beneficiaries.length ?? 0}`}>
         {!payouts ? <Empty>This account's code cannot pay bank accounts.</Empty> : payouts.beneficiaries.length ? (
           <ul className="kl-rows">
@@ -157,7 +157,7 @@ function BankPayees({ account, onPropose, busy }: { account: Account; onPropose:
         <BankRailsCard accountId={account.id} />
         <p className="kl-small kl-muted" style={{ padding: "0 22px 16px" }}>Rates and fees are Noah's, for 100 units of the rail's currency, read now; the payout itself is priced when it is made.</p>
       </Card>
-    </div>
+    </>
   );
 }
 
