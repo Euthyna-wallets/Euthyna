@@ -47,5 +47,7 @@ CMD ["node", "apps/api/dist/server.js"]
 
 FROM caddy:2.9-alpine AS console
 
-COPY docker/Caddyfile /etc/caddy/Caddyfile
+# docker-compose serves TLS itself (docker/Caddyfile); on Fly, Fly terminates TLS (fly/console.Caddyfile).
+ARG CADDYFILE=docker/Caddyfile
+COPY ${CADDYFILE} /etc/caddy/Caddyfile
 COPY --from=workspace /app/apps/console/dist /srv
