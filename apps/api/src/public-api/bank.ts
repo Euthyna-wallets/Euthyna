@@ -3,7 +3,7 @@ import type { PrismaClient } from "@euthyna/db";
 import { BASE_SEPOLIA, type BankConfig, type RuleChange } from "@euthyna/sdk/roles";
 import { z } from "zod";
 
-import { type NoahClient, NoahError } from "../bank/noah.js";
+import { type NoahBusiness, type NoahClient, NoahError, type NoahIndividual } from "../bank/noah.js";
 import { ApiError } from "./errors.js";
 
 /**
@@ -53,15 +53,30 @@ export type BankAccountDeps = {
   view: <T>(account: string, method: string, args?: Record<string, unknown>) => Promise<T>;
   /** Where the person comes back to after Noah's hosted session. */
   consoleOrigin: string;
+  /**
+   * `hosted` (default): Noah's own KYC/KYB page. `reliance`, sandbox only: the holder is created
+   * verified from fictitious data (`sandboxHolder`), never a person's own.
+   */
+  verification?: "hosted" | "reliance";
 };
+
+/**
+ * The fictitious holder of a sandbox account under the reliance model: test data derived from the
+ * customer id, never a real person's or company's. Noah's sandbox verifies it at once.
+ */
+export function sandboxHolder(customerId: string, holder: "individual" | "business"): { individual: NoahIndividual } | { business: NoahBusiness } {
+  const tag = customerId.slice(4, 12).toUpperCase();
+  const address = { street: "1 Rue du Bac a Sable", city: "Nantes", postCode: "44000", state: "Loire-Atlantique", country: "FR" };
+  return holder === "individual"
+    ? { individual: { firstName: "Sandbox", lastName: `Tester ${tag}`, dateOfBirth: "1990-01-01", nationality: "FR", idNumber: `SANDBOX${tag}`, idType: "NationalIDCard", ...address } }
+    : { business: { registeredName: `Sandbox Test Company ${tag}`, registrationNumber: `SANDBOX-${tag}`, entityType: "LimitedLiabilityCompany", incorporationDate: "2020-01-01", taxId: `SANDBOX-TAX-${tag}`, ...address } };
+}
 
 export const onboardingSchema = z.strictObject({
   holder: z.enum(["individual", "business"]),
   email: z.string().email().max(160).optional(),
   company_name: z.string().trim().min(1).max(120).optional(),
   country: z.string().regex(/^[A-Z]{2}$/).optional(),
-}).refine((input) => input.holder === "individual" ? Boolean(input.email) : Boolean(input.company_name && input.country), {
-  message: "individual: email; business: company_name and country",
 });
 
 export const beneficiarySchema = z.strictObject({
@@ -90,7 +105,13 @@ const hex = (bytes: number[]) => `0x${Buffer.from(bytes).toString("hex")}`;
 const IBAN_LIKE = /[A-Z]{2}\d{2}[A-Z0-9]{11,30}/i;
 
 export class AccountBank {
-  constructor(private readonly deps: BankAccountDeps) {}
+  constructor(private readonly deps: BankAccountDeps) {
+    if (deps.verification === "reliance" && deps.noah && !deps.noah.sandbox) throw new Error("The reliance verification is for Noah's sandbox only");
+  }
+
+  private reliance(): boolean {
+    return this.deps.verification === "reliance" && this.noah().sandbox;
+  }
 
   private noah(): NoahClient {
     if (!this.deps.noah) throw new ApiError(404, "not_found", "No bank partner is configured on this server");
@@ -159,6 +180,7 @@ export class AccountBank {
       configured: true as const,
       sandbox: mode === "sandbox",
       verification,
+      verification_mode: this.reliance() ? "simulated" as const : "hosted" as const,
       accounts: ibans,
       transfers,
       payouts: await this.payouts(account.vault, customerId),
@@ -205,6 +227,20 @@ export class AccountBank {
     const account = await this.accountOf(organizationId, accountId);
     const customerId = customerIdOf(account.vault);
     const noah = this.noah();
+    if (this.reliance()) {
+      // Sandbox: fictitious test data, verified at once; nothing the person typed is sent.
+      const holder = sandboxHolder(customerId, input.holder);
+      try {
+        await ("individual" in holder ? noah.upsertIndividual(customerId, holder.individual) : noah.upsertBusiness(customerId, holder.business));
+      } catch (error) {
+        if (error instanceof NoahError) throw new ApiError(error.status >= 500 ? 502 : 400, "partner_refused", error.message);
+        throw error;
+      }
+      return { hosted_url: null, verification: await this.verification(customerId) };
+    }
+    if (input.holder === "individual" ? !input.email : !(input.company_name && input.country)) {
+      throw new ApiError(400, "invalid_request", "individual: email; business: company_name and country");
+    }
     try {
       await noah.prefill(customerId, input.holder === "individual"
         ? { Type: "IndividualCustomerPrefill", Email: input.email! }

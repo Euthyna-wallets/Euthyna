@@ -818,16 +818,36 @@ export class OwnerActions {
           approvals: valid_approvals.map((approval) => ({ ...approval, message: approval.message ?? message })),
         });
       } catch (error) {
+        await this.forgetApproval(row.id, ownerId);
         throw new ApiError(502, "relay_failed", `The chain refused the transaction: ${String(error).match(/[A-Za-z]*Error[^,}]{0,120}|ERR_[A-Z_]+/)?.[0] ?? "see the vault"}`);
       }
       // Another owner's relay may have run it first: the vault refuses a used action, which is done.
       const failure = outcome.failure === "ERR_ACTION_USED" ? null : outcome.failure;
       await this.db.ownerAction.update({ where: { id: row.id }, data: { transactions: { push: outcome.hash }, failure } });
-      if (failure) throw new ApiError(422, "relay_refused", `The vault refused the owners' action (${failure}); nothing was done.`);
+      if (failure) {
+        await this.forgetApproval(row.id, ownerId);
+        throw new ApiError(422, "relay_refused", `The vault refused the owners' action (${failure}); nothing was done.`);
+      }
       this.onRelayed(vault);
     }
     const fresh = (await this.db.ownerAction.findFirst({ where: { id: row.id } })) as ActionRow;
     return this.multisigView(fresh, treasury);
+  }
+
+  /**
+   * The vault did not run the action this approval completed: the approval is dropped, so its owner
+   * can sign again (otherwise the action waits for a signature no one may give). Nothing ran: the
+   * vault keeps no approval, and an action it did run is `executed` whatever this row holds.
+   */
+  private async forgetApproval(actionId: string, ownerId: string): Promise<void> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const current = (await this.db.ownerAction.findFirst({ where: { id: actionId } })) as ActionRow | null;
+      if (!current) return;
+      const proposal = current.proposal as MultisigProposal;
+      const next = { multisig: { ...proposal.multisig, approvals: proposal.multisig.approvals.filter((approval) => approval.public_key !== ownerId) } };
+      const written = await this.db.ownerAction.updateMany({ where: { id: actionId, proposal: { equals: proposal as object } }, data: { proposal: next as object } });
+      if (written.count === 1) return;
+    }
   }
 
   /**

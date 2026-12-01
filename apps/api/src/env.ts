@@ -156,6 +156,12 @@ const schema = z.object({
   NOAH_API_KEY: z.string().min(1).optional(),
   /** https://api.sandbox.noah.com/v1 (default) or https://api.noah.com/v1. */
   NOAH_API_URL: z.string().url().default("https://api.sandbox.noah.com/v1"),
+  /**
+   * How the holder is verified. `hosted` (default): Noah's own KYC/KYB page. `reliance`: sandbox
+   * only (the server refuses to start with it on Noah's production API), the holder is created
+   * verified from fictitious test data, for testing the app end to end.
+   */
+  NOAH_VERIFICATION: z.enum(["hosted", "reliance"]).default("hosted"),
   /** The bank signer deployed on OutLayer (bank-signer/): its WASM URL and sha256, and the secrets it reads. Unset: no euro payouts. */
   BANK_SIGNER_URL: z.string().url().optional(),
   BANK_SIGNER_HASH: z.string().regex(/^[0-9a-f]{64}$/).optional(),

@@ -150,6 +150,8 @@ export type Bank =
       sandbox: boolean;
       /** Noah's verification of the holder: none until the person or company started it. */
       verification: "none" | "pending" | "approved" | "declined";
+      /** `simulated`: a sandbox server verifies a fictitious holder at once, without Noah's page. Absent from older servers. */
+      verification_mode?: "hosted" | "simulated";
       accounts: Array<{ rail: "base" | "solana"; iban: string; bic: string; bank_name: string; holder: string; currency: string; settles_as: string; network: string; destination: string }>;
       transfers: Array<{ id: string; created: string; status: string; direction: "in" | "out"; amount: string; currency: string; network: string; tx: string | null; explorer: string | null }>;
       payouts:
@@ -164,7 +166,7 @@ export type Bank =
           };
     };
 export type BankRail = { id: string; country: string; currency: string; method: string; channel_id: string | null; minimum: string | null; maximum: string | null; seconds: number | null; rate: string | null; fee_per_100: string | null };
-export type BankHolder = { holder: "individual"; email: string } | { holder: "business"; company_name: string; country: string };
+export type BankHolder = { holder: "individual"; email: string } | { holder: "business"; company_name: string; country: string } | { holder: "individual" | "business" };
 export type SealedPayee = { label: string; commitment: string; sealed_for_signer: string; sealed_for_members: string };
 
 const enc = encodeURIComponent;
