@@ -69,6 +69,11 @@ export type Role = {
   solana: { asset: string; recipients: string[]; allowance: string }[];
   near: { token: string; receivers: string[]; allowance: string; min_per_transfer: string; max_per_transfer: string }[];
   bank: { allowance: string; max_per_payout: string } | null;
+  /** Absent from servers before protocol roles. */
+  near_calls?: { contract: string; method: string; conditions: unknown[]; max_deposit: string; max_gas_tgas: number; charge: { allowance: string } | null }[];
+  solana_programs?: { program: string; discriminator: string; accounts: unknown[]; data: unknown[]; charge: { allowance: string } | null }[];
+  hyperliquid?: { assets: number[]; is_buy: boolean | null; reduce_only: boolean; max_size: string; max_notional: string; max_leverage: number; transfer_allowance: string | null } | null;
+  agent_co_signers?: boolean;
   delay: { above: string; seconds: number } | null;
   co_sign: { above: string; role: string } | null;
   velocity: { limit: string; window_seconds: number } | null;
@@ -123,6 +128,8 @@ export type RoleBlocksInput = {
   delay: { above: string; seconds: number } | null;
   co_sign: { above: string; role: string } | null;
   velocity: { limit: string; window_seconds: number } | null;
+  agent_co_signers?: boolean;
+  clear_protocol_rights?: boolean;
 };
 
 const enc = encodeURIComponent;
