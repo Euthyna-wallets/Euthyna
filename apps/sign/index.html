@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Sign · Euthyna</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <header class="kl-bar"><span class="kl-lock" aria-hidden="true">■</span> sign.euthyna.io</header>
+    <main class="kl-main">
+      <section id="waiting" hidden>
+        <p class="kl-label">Euthyna</p>
+        <p>Waiting for the console…</p>
+      </section>
+      <section id="ready" hidden>
+        <p class="kl-label">Approve an owner action</p>
+        <h1><span id="vault" class="kl-mono"></span> asks you to approve</h1>
+        <ul id="text" class="kl-text" aria-label="What you sign"></ul>
+        <p id="source" class="kl-source"></p>
+        <p id="expires" class="kl-small"></p>
+        <p id="sign-error" class="kl-error" role="alert"></p>
+        <div class="kl-actions">
+          <button id="cancel" type="button">Cancel</button>
+          <button id="sign" type="button" class="kl-primary">Sign with passkey</button>
+        </div>
+      </section>
+      <section id="done" hidden>
+        <p class="kl-label">Done</p>
+        <p id="done-text"></p>
+      </section>
+      <section id="error" hidden>
+        <p class="kl-label">Not signed</p>
+        <p id="error-text" class="kl-error"></p>
+      </section>
+    </main>
+    <footer class="kl-foot">This window shows what your passkey signs. It is served apart from the console and reads the action from the vault.</footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

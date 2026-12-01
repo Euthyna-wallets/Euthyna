@@ -133,5 +133,7 @@ jobs:
           pnpm typecheck
           pnpm --filter @euthyna/api test
           pnpm --filter @euthyna/console test
+          pnpm --filter @euthyna/sign test
+          pnpm --filter @euthyna/sign build
           pnpm --filter @euthyna/mcp test
           pnpm --filter @euthyna/sdk test
