@@ -1,11 +1,11 @@
 /** Accounts: each company account, its wallets, owners and agents. */
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 
 import { useAccounts } from "../account-context.js";
 import { consoleApi, type Account, type VaultVersion } from "../api.js";
 import { PersonName } from "../people.js";
-import { Address, Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, networkName, when } from "../ui.js";
+import { Address, Button, Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, networkName, when } from "../ui.js";
 import { BankCard } from "./BankCard.js";
 
 function status(account: Account) {
@@ -26,17 +26,23 @@ export function walletLines(wallets: Account["wallets"]): Array<{ key: string; n
 }
 
 /** The account's code against the published versions: which one it runs, if any. */
-export function versionOf(codeHash: string | null, versions: VaultVersion[] | undefined): { known: VaultVersion | null; latest: boolean } {
-  if (!codeHash || !versions?.length) return { known: null, latest: false };
+export function versionOf(codeHash: string | null, versions: VaultVersion[] | undefined): { known: VaultVersion | null; latest: boolean; newest: VaultVersion | null } {
+  if (!codeHash || !versions?.length) return { known: null, latest: false, newest: null };
   const known = versions.find((version) => version.code_hash === codeHash) ?? null;
-  return { known, latest: Boolean(known && known.number === Math.max(...versions.map((version) => version.number))) };
+  const newest = versions.reduce((best, version) => (version.number > best.number ? version : best), versions[0]!);
+  return { known, latest: Boolean(known && known.number === newest.number), newest };
 }
 
 const SOURCE = "https://github.com/Euthyna-wallets/euthyna/tree/main/contracts/vault";
 
-function VersionLine({ codeHash }: { codeHash: string | null }) {
+function VersionLine({ accountId, codeHash, canUpgrade }: { accountId: string; codeHash: string | null; canUpgrade: boolean }) {
   const versions = useQuery({ queryKey: ["c-vault-versions"], queryFn: consoleApi.vaultVersions, staleTime: 600_000, retry: false });
-  const { known, latest } = versionOf(codeHash, versions.data?.data);
+  const { known, latest, newest } = versionOf(codeHash, versions.data?.data);
+  const queryClient = useQueryClient();
+  const upgrade = useMutation({
+    mutationFn: (hash: string) => consoleApi.upgradeVault(accountId, hash),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["c-actions", accountId] }),
+  });
   return (
     <div className="kl-kv">
       <span>Version</span>
@@ -51,6 +57,19 @@ function VersionLine({ codeHash }: { codeHash: string | null }) {
           <span className="kl-row"><span>Unknown version</span><Verdict kind="deny">Not a published build</Verdict></span>
         )}
         {known?.notes ? <span className="kl-small kl-muted">{known.notes}</span> : null}
+        {known && !latest && newest && canUpgrade ? (
+          upgrade.data ? (
+            <span className="kl-small">{`Proposed: the owners sign it in Requests, then it waits the account's delay. `}<Link to="/requests">Open Requests</Link></span>
+          ) : (
+            <span className="kl-stack" style={{ gap: 4 }}>
+              <span className="kl-row">
+                <Button size="small" variant="primary" disabled={upgrade.isPending} onClick={() => upgrade.mutate(newest.code_hash)}>{`Move to version ${newest.number}`}</Button>
+              </span>
+              {newest.notes ? <span className="kl-small kl-muted">{newest.notes}</span> : null}
+              <ErrorLine error={upgrade.error} />
+            </span>
+          )
+        ) : null}
         <span className="kl-small"><a href={SOURCE} target="_blank" rel="noreferrer">Source code</a>{" · built reproducibly: the same source gives the same code"}</span>
         {codeHash ? (
           <details className="kl-details">
@@ -146,7 +165,7 @@ export function AccountPage() {
             </b>
           </div>
           {owners.data?.owner_change_delay_seconds !== undefined ? <div className="kl-kv"><span>Owner change delay</span><b>{duration(owners.data.owner_change_delay_seconds)}</b></div> : null}
-          <VersionLine codeHash={data.code_hash} />
+          <VersionLine accountId={data.id} codeHash={data.code_hash} canUpgrade={multisig} />
           <div className="kl-kv"><span>Created</span><b>{when(data.created_at)}</b></div>
         </Card>
         <Card title="Wallets">

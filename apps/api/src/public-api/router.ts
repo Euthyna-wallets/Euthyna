@@ -405,6 +405,16 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     const input = await body(context, z.strictObject({ proof: z.string().min(1).max(32_768), public_inputs: z.string().min(1).max(32_768) }));
     return found(context, await actions().emailGuardian({ ...accountOf(context), ...input }));
   });
+  // Moves the account's vault to a published version: an owner action like any rule change, behind
+  // the rule delay (and the owners' delay while agents decide alone). The vault checks the hash itself.
+  app.put("/accounts/:account_id/version", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const { code_hash } = parse(raw, z.strictObject({ code_hash: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/) }));
+      const versions = deps.vaultVersions ? await deps.vaultVersions() : [];
+      const index = versions.findIndex((version) => version.code_hash === code_hash);
+      if (index < 0) throw new ApiError(400, "unknown_version", "code_hash: not a published vault version");
+      return { kind: "account.upgrade", summary: `Move the account to vault version ${index + 1} (${code_hash.slice(0, 8)})`, changes: [{ Upgrade: { code_hash } }] };
+    }));
   app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
   // Published vault versions, newest first, numbered from 1: an account's code hash among them is a known build.
   app.get("/vault-versions", right("read"), async (context) => {

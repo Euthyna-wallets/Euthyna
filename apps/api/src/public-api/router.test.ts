@@ -287,6 +287,10 @@ async function setup() {
     creation,
     actions,
     webhooks: new MemoryWebhooks(),
+    vaultVersions: async () => vaultVersionsView([
+      { code_hash: "54n3Tt1xQbW3mRrW2y7zQ5Y8pX7c9Vd4eF2gH3jK4mN", size: 851_000, notes: "", published_at_ns: "1764500000000000000" },
+      { code_hash: "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E", size: 1_148_180, notes: "audit fixes", published_at_ns: "1764586800000000000" },
+    ]),
     limiter: new MemoryRateLimiter(1000, 60_000),
   });
   const admin = (await keys.create({ organizationId: "acme", name: "ci", rights: ["admin", "read"], expiresInDays: 30 })).secret;
@@ -358,6 +362,18 @@ describe("public API v1", () => {
     expect(all.data.find((entry) => entry.id === "jito")!.chains).toEqual(["solana:mainnet"]);
     expect((await call("/protocols?network=mainnet", { key: reader })).status).toBe(400);
     expect((await call("/protocols")).status).toBe(401);
+  });
+
+  it("asks the owners to move the vault to a published version, and only to one", async () => {
+    const { call, admin, reader, actions } = await setup();
+    const put = (key: string, idem: string, code_hash: string) => call("/accounts/a1/version", { method: "PUT", key, body: JSON.stringify({ code_hash }), headers: { "idempotency-key": idem } });
+    expect((await put(reader, "up-00001", "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E")).status).toBe(403);
+    const unknown = await put(admin, "up-00002", "11111111111111111111111111111111");
+    expect(unknown.status).toBe(400);
+    expect((await unknown.json()).error.code).toBe("unknown_version");
+    const made = await put(admin, "up-00003", "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E");
+    expect(made.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({ kind: "account.upgrade", summary: "Move the account to vault version 2 (CRXyDD3F)", changes: [{ Upgrade: { code_hash: "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E" } }] });
   });
 
   it("lists the published vault versions, newest first and numbered", async () => {
