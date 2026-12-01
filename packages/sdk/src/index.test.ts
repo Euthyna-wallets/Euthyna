@@ -218,6 +218,12 @@ describe("OmniRoles SDK", () => {
       "execute_near",
       "release_near_unconfirmed",
       "request_bank_payout",
+      "execute_near_call",
+      "release_near_call_unconfirmed",
+      "execute_solana_program",
+      "settle_solana_program",
+      "release_solana_program_unconfirmed",
+      "execute_hyperliquid",
     ]);
   });
 

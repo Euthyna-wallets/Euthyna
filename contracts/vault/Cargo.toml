@@ -20,6 +20,7 @@ borsh.workspace = true
 bs58.workspace = true
 curve25519-dalek = { version = "5.1.0", default-features = false }
 hex.workspace = true
+hyperliquid = { path = "../hyperliquid" }
 near-sdk = { workspace = true, features = ["global-contracts"] }
 omni-transaction.workspace = true
 omniroles-conditions = { path = "../omniroles-conditions" }

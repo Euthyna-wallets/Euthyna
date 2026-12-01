@@ -4,13 +4,15 @@
  * Developers and Settings. Visual reference: the Klaros Console design system.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 
 import { authClient } from "../auth.js";
-import { WalletProvider, useWallets } from "../lib/wallet-context.js";
+import { WalletProvider } from "../lib/wallet-context.js";
 import { setDemoWalletScope } from "../lib/wallet-store.js";
 import { AccountProvider, useAccounts } from "./account-context.js";
+import { WalletPicker } from "./entry/WalletPicker.js";
+import { chooseKind, chooseWallet, chosenWallet, lastKind, type SignerKind } from "./identity.js";
 import { usePendingCount } from "./pending.js";
 import { Button } from "./ui.js";
 
@@ -24,18 +26,35 @@ export const NAV: Array<{ label?: string; items: Array<{ to: string; label: stri
   { items: [{ to: "/settings", label: "Settings" }] },
 ];
 
+/** What owner actions are signed with: the wallet picked (by default the one signed in with) or a passkey. */
 function WalletControl() {
-  const wallets = useWallets();
+  const [kind, setKind] = useState<SignerKind | null>(lastKind());
+  const [wallet, setWallet] = useState(chosenWallet());
+  const [picking, setPicking] = useState(false);
   return (
     <div className="kl-row" aria-label="Signing wallet">
-      <span className="kl-label">Wallet</span>
-      {wallets.nearConnected && wallets.nearAccountId ? (
-        <span className="kl-code">{wallets.nearAccountId}</span>
-      ) : (
-        <Button size="small" disabled={wallets.connecting} onClick={() => void wallets.connectNear()}>
-          Connect wallet
+      <span className="kl-label">Sign with</span>
+      <span className="kl-code">{kind === "device" ? "A passkey of this device" : wallet ? wallet.name : "No wallet yet"}</span>
+      <Button size="small" onClick={() => setPicking(true)}>
+        Change
+      </Button>
+      {kind !== "device" ? (
+        <Button size="small" onClick={() => { chooseKind("device"); setKind("device"); }}>
+          Use a passkey
         </Button>
-      )}
+      ) : null}
+      {picking ? (
+        <WalletPicker
+          title="Sign with"
+          onClose={() => setPicking(false)}
+          onPick={(option) => {
+            chooseWallet({ network: option.network, id: option.id, name: option.name });
+            setWallet(chosenWallet());
+            setKind(option.network);
+            setPicking(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

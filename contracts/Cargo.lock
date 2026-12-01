@@ -5517,6 +5517,7 @@ dependencies = [
  "curve25519-dalek 5.1.0",
  "ed25519-dalek",
  "hex",
+ "hyperliquid",
  "k256",
  "near-sdk",
  "omni-transaction",

@@ -15,6 +15,24 @@ const evmAddress = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const decimal = z.string().regex(/^\d{1,30}(\.\d{1,18})?$/, "a positive decimal amount");
 const budget = z.strictObject({ amount: decimal, periodDays: z.number().positive().max(90) });
 const label = z.string().min(1).max(64);
+const base58 = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+const decimal8 = z.string().regex(/^\d{1,20}(\.\d{1,8})?$/, "a decimal with at most 8 places");
+const json = z.string().max(1024).refine((text) => {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}, "JSON text");
+const nearCheck = z.discriminatedUnion("op", [
+  z.strictObject({ op: z.literal("eq"), value: json }),
+  z.strictObject({ op: z.literal("one_of"), value: z.array(json).min(1).max(64) }),
+  z.strictObject({ op: z.literal("lte"), value: z.string().regex(/^\d{1,39}$/) }),
+  z.strictObject({ op: z.literal("gte"), value: z.string().regex(/^\d{1,39}$/) }),
+  z.strictObject({ op: z.literal("is_vault") }),
+  z.strictObject({ op: z.literal("absent") }),
+]);
 
 const block = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("payments"), token: evmAddress, recipients: z.array(z.strictObject({ address: evmAddress, label })).min(1).max(32), budget }),
@@ -41,6 +59,60 @@ const block = z.discriminatedUnion("kind", [
     budget,
     maxPerTransfer: decimal,
   }),
+  z.strictObject({
+    kind: z.literal("near-call"),
+    contract: z.string().regex(/^(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/).min(2).max(64),
+    method: z.string().regex(/^[A-Za-z0-9_]{1,64}$/),
+    conditions: z.array(z.strictObject({ path: z.array(z.string().min(1).max(64)).min(1).max(12), check: nearCheck })).max(32),
+    maxDeposit: z.string().regex(/^\d{1,39}$/),
+    maxGasTgas: z.number().int().min(1).max(250),
+    budget: z.strictObject({ amount: z.string().regex(/^\d{1,39}$/), periodDays: z.number().positive().max(90) }).optional(),
+    chargeFrom: z.union([z.literal("deposit"), z.strictObject({ arg: z.array(z.string().min(1).max(64)).min(1).max(12) })]).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("solana-program"),
+    program: base58,
+    discriminator: z.string().regex(/^0x([0-9a-fA-F]{2}){1,32}$/),
+    dataLen: z.number().int().min(0).max(1024).optional(),
+    accountCount: z.number().int().min(0).max(32).optional(),
+    accounts: z.array(z.strictObject({
+      index: z.number().int().min(0).max(31),
+      is: z.union([
+        z.literal("vault"),
+        z.strictObject({ address: base58 }),
+        z.strictObject({ oneOf: z.array(base58).min(1).max(32) }),
+        z.strictObject({ vaultTokenAccount: base58 }),
+        z.strictObject({ vaultToken2022Account: base58 }),
+      ]),
+    })).max(32),
+    writable: z.array(z.number().int().min(0).max(31)).max(32).optional(),
+    data: z.array(z.strictObject({
+      offset: z.number().int().min(0).max(1023),
+      field: z.enum(["u8", "u16_le", "u32_le", "u64_le", "address"]),
+      check: z.union([
+        z.literal("is_vault"),
+        z.strictObject({ eq: z.string().regex(/^0x([0-9a-fA-F]{2}){1,32}$/) }),
+        z.strictObject({ lte: z.string().regex(/^\d{1,20}$/) }),
+        z.strictObject({ gte: z.string().regex(/^\d{1,20}$/) }),
+      ]),
+    })).max(32),
+    budget: z.strictObject({ amount: z.string().regex(/^\d{1,20}$/), periodDays: z.number().positive().max(90) }).optional(),
+    chargeOffset: z.number().int().min(0).max(1016).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("hyperliquid"),
+    assets: z.array(z.number().int().min(0).max(1_000_000)).min(1).max(64),
+    side: z.enum(["buy", "sell"]).optional(),
+    reduceOnly: z.boolean(),
+    maxSize: decimal8,
+    maxNotionalUsd: decimal8,
+    budget: z.strictObject({ amount: decimal8, periodDays: z.number().positive().max(90) }).optional(),
+    maxLeverage: z.number().int().min(0).max(100),
+    allowCross: z.boolean().optional(),
+    allowCancel: z.boolean().optional(),
+    builders: z.array(evmAddress).max(8).optional(),
+    transfers: z.strictObject({ amount: decimal8, periodDays: z.number().positive().max(90) }).optional(),
+  }),
 ]);
 
 const baseUnits = z.string().regex(/^\d{1,39}$/);
@@ -52,7 +124,13 @@ export const roleBlocksSchema = z.strictObject({
   delay: z.strictObject({ above: baseUnits, seconds: z.number().int().min(60).max(90 * 86_400) }).nullable().default(null),
   co_sign: z.strictObject({ above: baseUnits, role: z.string().min(1).max(64) }).nullable().default(null),
   velocity: z.strictObject({ limit: baseUnits, window_seconds: z.number().int().min(60).max(90 * 86_400) }).nullable().default(null),
+  /** Agents holding the co-signer role may co-sign (never their own operations). Unset: unchanged. */
+  agent_co_signers: z.boolean().optional(),
+  /** The role had NEAR-call, Solana-program or Hyperliquid rights the blocks no longer give: remove them. */
+  clear_protocol_rights: z.boolean().default(false),
 });
+
+const PROTOCOL_KINDS = new Set(["near-call", "solana-program", "hyperliquid"]);
 
 export type RoleBlocks = z.output<typeof roleBlocksSchema>;
 
@@ -62,7 +140,16 @@ export function roleBlocksChanges(name: string, input: RoleBlocks, network: Serv
   if (input.co_sign && input.co_sign.role === name) throw new ApiError(400, "invalid_request", "co_sign.role: another role than this one");
   let changes: RuleChange[];
   try {
-    changes = compileRole({ name, blocks: input.blocks as RoleBlock[], members: [], keepBudgets: input.keep_budgets as `0x${string}`[] }, BASE_SEPOLIA);
+    changes = compileRole({
+      name,
+      blocks: input.blocks as RoleBlock[],
+      members: [],
+      keepBudgets: input.keep_budgets as `0x${string}`[],
+      // Only vaults that know protocol roles take these changes: cleared when asked, or when the
+      // role uses one (the vault then knows them), so no right the blocks drop is left behind.
+      clearProtocolPermissions: input.clear_protocol_rights || input.blocks.some((b) => PROTOCOL_KINDS.has(b.kind)),
+      ...(input.agent_co_signers === undefined ? {} : { agentCoSigners: input.agent_co_signers }),
+    }, BASE_SEPOLIA);
   } catch (error) {
     throw new ApiError(400, "invalid_request", error instanceof Error ? error.message : String(error));
   }

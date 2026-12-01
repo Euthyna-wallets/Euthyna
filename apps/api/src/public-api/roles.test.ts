@@ -48,6 +48,7 @@ function vault(state: {
   near?: Record<string, unknown[]>;
   solana?: Record<string, unknown[]>;
   bank?: Record<string, unknown>;
+  protocols?: Record<string, { near_calls?: unknown[]; solana_programs?: unknown[]; hyperliquid?: unknown; agent_co_signers?: boolean }>;
 }) {
   const calls: string[] = [];
   const view: VaultView = async <T,>(_account: string, method: string, args: Record<string, unknown>): Promise<T> => {
@@ -76,6 +77,18 @@ function vault(state: {
           return state.solana?.[role] ?? [];
         case "get_bank_permission":
           return state.bank?.[role] ?? null;
+        case "get_near_call_permissions":
+        case "get_solana_program_permissions":
+        case "get_hyperliquid_permission":
+        case "get_agent_cosigners": {
+          // Absent: a vault before protocol roles, which has no such view.
+          const protocols = state.protocols?.[role];
+          if (!protocols) throw new Error(`MethodNotFound ${method}`);
+          if (method === "get_near_call_permissions") return protocols.near_calls ?? [];
+          if (method === "get_solana_program_permissions") return protocols.solana_programs ?? [];
+          if (method === "get_hyperliquid_permission") return protocols.hyperliquid ?? null;
+          return protocols.agent_co_signers ?? false;
+        }
         default:
           throw new Error(`MethodNotFound ${method}`);
       }
@@ -96,6 +109,29 @@ const db = (rows: Record<string, { organizationId: string; vaultAccountId: strin
   }) as unknown as PrismaClient;
 
 describe("roles read from the vault", () => {
+  it("shows protocol rights with their budgets, in hex and base58", async () => {
+    const charge = Array(32).fill(7);
+    const { view } = vault({
+      rules: [],
+      roles: { payments: PAYMENTS },
+      allowances: { [`0x${"07".repeat(32)}`]: ALLOWANCE },
+      protocols: {
+        payments: {
+          near_calls: [{ contract: "usdc.testnet", method: "ft_transfer_call", conditions: [], max_deposit: "1", max_gas_tgas: 100, charge: { allowance: charge, from: { from: "deposit" } } }],
+          solana_programs: [{ program: Array(32).fill(0), discriminator: "Aw==", data_len: null, account_count: null, accounts: [{ index: 2, is: { is: "vault" } }, { index: 1, is: { is: "address", value: Array(32).fill(0) } }], writable: null, data: [], charge: null }],
+          hyperliquid: { assets: [0], is_buy: null, reduce_only: true, max_size: "1", max_notional: "1", notional_allowance: null, max_leverage: 1, allow_cross: false, allow_cancel: true, builders: [], transfer_allowance: null },
+          agent_co_signers: true,
+        },
+      },
+    });
+    const role = await readRole(view, "v.testnet", "payments", []);
+    expect(role?.near_calls).toEqual([expect.objectContaining({ contract: "usdc.testnet", charge: { allowance: `0x${"07".repeat(32)}`, from: { from: "deposit" } } })]);
+    expect(role?.solana_programs).toEqual([expect.objectContaining({ program: "11111111111111111111111111111111", accounts: [{ index: 2, is: { is: "vault" } }, { index: 1, is: { is: "address", value: "11111111111111111111111111111111" } }] })]);
+    expect(role?.hyperliquid).toMatchObject({ reduce_only: true });
+    expect(role?.agent_co_signers).toBe(true);
+    expect(role?.allowances.map((a) => a.key)).toContain(`0x${"07".repeat(32)}`);
+  });
+
   it("shows a role as the vault holds it", async () => {
     const { view } = vault({
       rules: [],
@@ -117,6 +153,10 @@ describe("roles read from the vault", () => {
       solana: [],
       near: [],
       bank: null,
+      near_calls: [],
+      solana_programs: [],
+      hyperliquid: null,
+      agent_co_signers: false,
       delay: null,
       co_sign: null,
       velocity: null,

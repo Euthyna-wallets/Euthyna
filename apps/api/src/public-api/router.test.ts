@@ -128,6 +128,10 @@ const ROLE: RoleView = {
   solana: [],
   near: [],
   bank: null,
+  near_calls: [],
+  solana_programs: [],
+  hyperliquid: null,
+  agent_co_signers: false,
   delay: null,
   co_sign: null,
   velocity: null,
@@ -259,6 +263,9 @@ class MemoryCreation {
   async create(organizationId: string, keyId: string, input: unknown) {
     this.made.push({ organizationId, keyId, input });
     return { id: "acc-new", status: "creating", setup_action_id: null } as never;
+  }
+  creationRequest(input: { signer: string }) {
+    return { signer: input.signer, request: { kind: "solana_message" as const, text: "t" } } as never;
   }
 }
 

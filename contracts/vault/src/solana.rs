@@ -155,7 +155,7 @@ pub(crate) fn validate_permissions(permissions: &[SolanaPermission]) {
         );
     }
 }
-fn wallet() -> Option<SolanaWallet> {
+pub(crate) fn wallet() -> Option<SolanaWallet> {
     read(KEY_WALLET)
 }
 fn operation(op_id: &OperationId) -> SolanaOperation {
@@ -182,14 +182,14 @@ fn compact(out: &mut Vec<u8>, mut value: usize) {
     }
 }
 
-struct Instruction {
-    program: usize,
-    accounts: Vec<u8>,
-    data: Vec<u8>,
+pub(crate) struct Instruction {
+    pub program: usize,
+    pub accounts: Vec<u8>,
+    pub data: Vec<u8>,
 }
 
 /// Keys: [fee payer (signer, writable), writable..., readonly...].
-fn message(
+pub(crate) fn message(
     keys: &[SolanaAddress],
     readonly: usize,
     blockhash: [u8; 32],

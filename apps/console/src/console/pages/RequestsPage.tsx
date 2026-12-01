@@ -59,9 +59,7 @@ function ChangeRow({ action, accountName }: { action: Action; accountName: strin
           {busy ? "Signing…" : "Sign"}
         </Button>
       ) : (
-        <Link className="kl-btn kl-btn-small" to="/governance">
-          Sign in DAO votes
-        </Link>
+        <span className="kl-label" title="Accounts owned by a DAO are not managed in this console">Owned by a DAO</span>
       )}
     </li>
   );

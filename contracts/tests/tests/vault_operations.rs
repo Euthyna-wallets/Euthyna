@@ -434,6 +434,52 @@ async fn rejects_operation_role_agents_and_nonhuman_approver_members_as_cosigner
         .await?
         .into_result()?;
 
+    // The role lets agents co-sign: the same agent approver now may, the agent that prepared never.
+    apply_rule_change(
+        &fixture.owner,
+        &fixture.outsider,
+        &fixture.worker,
+        &fixture.vault,
+        json!({"SetAgentCoSigners": {"role": ROLE, "allowed": true}}),
+    )
+    .await?;
+    let allowed: bool = fixture
+        .vault
+        .view("get_agent_cosigners")
+        .args_json(json!({"role": ROLE}))
+        .await?
+        .json()?;
+    assert!(allowed);
+    let agent_approved = prepare(&fixture, "COSIGN-AGENT-ALLOWED", MAX_PER_OPERATION + 100).await?;
+    let own = fixture
+        .agent
+        .call(fixture.vault.id(), "co_sign")
+        .args_json(json!({"op_id": agent_approved["op_id"]}))
+        .transact()
+        .await?;
+    assert_failure_contains(&own, "ERR_SELF_COSIGN");
+    nonhuman_approver
+        .call(fixture.vault.id(), "co_sign")
+        .args_json(json!({"op_id": agent_approved["op_id"]}))
+        .transact()
+        .await?
+        .into_result()?;
+    fixture
+        .agent
+        .call(fixture.vault.id(), "cancel_prepared")
+        .args_json(json!({"op_id": agent_approved["op_id"]}))
+        .transact()
+        .await?
+        .into_result()?;
+    apply_rule_change(
+        &fixture.owner,
+        &fixture.outsider,
+        &fixture.worker,
+        &fixture.vault,
+        json!({"SetAgentCoSigners": {"role": ROLE, "allowed": false}}),
+    )
+    .await?;
+
     apply_rule_change(
         &fixture.owner,
         &fixture.outsider,

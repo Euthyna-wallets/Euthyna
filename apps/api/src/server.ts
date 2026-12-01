@@ -14,6 +14,7 @@ import { SolanaFuel, solanaTankSeed, solanaWalletOf } from "./solana-fuel.js";
 import { createHash } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { prisma } from "@euthyna/db";
+import { People } from "./people.js";
 import { AgentProvisioningService } from "./agent-provisioning.js";
 import { BaseGasEstimator } from "./base-gas.js";
 import { createApp } from "./app.js";
@@ -259,6 +260,7 @@ const publicAccounts = new PrismaAccounts(
   }),
 );
 const app = createApp({
+  people: new People(prisma),
   onlyViaCloudflare: env.ONLY_VIA_CLOUDFLARE === "true",
   publicApi: {
     keys: new PrismaIntegratorKeys(prisma),

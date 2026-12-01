@@ -737,7 +737,10 @@ export class OmniRolesService {
     const row = existing
       ? await this.prisma.treasury.update({ where: { id: existing.id }, data })
       : await this.prisma.treasury.create({ data: { organizationId, environment: consoleAccount ? `api:${ids.vaultAccountId}` : "uat", ...data } });
-    const done = this.createTreasury(organizationId, name, { ...ids, council: owners, threshold, ownerKeys: ownerWallets.map((owner) => owner.publicKey) }, row.id).catch(async (error: unknown) => {
+    // The vault's council is NEAR accounts: its owners that are, else the vault itself, whose owners act for it.
+    const nearOwners = owners.filter((owner) => NEAR_ACCOUNT_ID.test(owner));
+    const council = nearOwners.length ? nearOwners : [vaultAccountId];
+    const done = this.createTreasury(organizationId, name, { ...ids, council, threshold, ownerKeys: ownerWallets.map((owner) => owner.publicKey) }, row.id).catch(async (error: unknown) => {
       await this.prisma.treasury.update({ where: { id: row.id }, data: { status: "failed" } });
       throw error;
     });

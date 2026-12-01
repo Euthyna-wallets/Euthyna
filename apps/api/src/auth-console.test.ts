@@ -30,12 +30,14 @@ function fixture(input: { passkey?: boolean; near?: string; seatNear?: string | 
 }
 
 describe("console session boundary", () => {
-  it("refuses a session without a NEAR wallet", async () => {
-    await expect(fixture({}).gateway.identifyConsole(new Headers())).resolves.toBeNull();
+  it("accepts a person signed in with an EVM or Solana wallet, without a NEAR account", async () => {
+    const { gateway, updates } = fixture({});
+    await expect(gateway.identifyConsole(new Headers())).resolves.toMatchObject({ memberId: "member-1", nearAccountId: null, role: "owner" });
+    expect(updates).toEqual([]);
   });
 
-  it("refuses a session from a passkey alone", async () => {
-    await expect(fixture({ passkey: true }).gateway.identifyConsole(new Headers())).resolves.toBeNull();
+  it("accepts a key on the device, which only a signed-in person can have added", async () => {
+    await expect(fixture({ passkey: true }).gateway.identifyConsole(new Headers())).resolves.toMatchObject({ memberId: "member-1" });
   });
 
   it("accepts a NEAR wallet session and records the creator's NEAR account on their seat", async () => {

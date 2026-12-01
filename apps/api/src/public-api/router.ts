@@ -8,7 +8,7 @@ import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
 import type { RoleDirectory } from "./roles.js";
 import { createAgentSchema, type PublicAgents } from "./agents.js";
-import { createAccountSchema, walletCalls, type AccountCreation } from "./account-creation.js";
+import { createAccountSchema, creationRequestSchema, walletCalls, type AccountCreation } from "./account-creation.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
@@ -25,7 +25,7 @@ export interface PublicApiDependencies {
   operations: OperationDirectory;
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
-  creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
+  creation?: Pick<AccountCreation, "challenge" | "create" | "creationRequest"> & { network: ServerNetwork; evmChains: number[] };
   actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "list">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   /**
@@ -399,6 +399,8 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   };
   app.post("/accounts/creation-challenge", right("admin"), async (context) =>
     context.json(await creation().challenge(context.get("integrator").organizationId)));
+  app.post("/accounts/creation-request", right("admin"), async (context) =>
+    context.json(creation().creationRequest(parse(await context.req.text(), creationRequestSchema))));
   app.post("/accounts", right("admin"), (context) =>
     idempotent(context, deps.idempotency, now(), async (raw) => {
       const caller = context.get("integrator");
