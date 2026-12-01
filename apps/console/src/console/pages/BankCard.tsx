@@ -19,7 +19,7 @@ const VERIFICATION: Record<string, { label: string; kind: "pass" | "deny" | "out
 export const RAIL_NAMES = { base: "EURC on Base", solana: "EURC on Solana" } as const;
 
 /** Who holds the account: a person (KYC) or a company (KYB). Noah collects the documents itself. */
-export function HolderDialog({ onStart, onClose, busy }: { onStart: (holder: BankHolder) => void; onClose: () => void; busy: boolean }) {
+export function HolderDialog({ onStart, onClose, busy, simulated = false }: { onStart: (holder: BankHolder) => void; onClose: () => void; busy: boolean; simulated?: boolean }) {
   const [kind, setKind] = useState<"individual" | "business" | null>(null);
   const [email, setEmail] = useState("");
   const [company, setCompany] = useState("");
@@ -42,8 +42,9 @@ export function HolderDialog({ onStart, onClose, busy }: { onStart: (holder: Ban
           className="kl-card-body kl-stack"
           onSubmit={(event) => {
             event.preventDefault();
-            if (kind === "individual") onStart({ holder: "individual", email });
-            if (kind === "business") onStart({ holder: "business", company_name: company, country });
+            if (kind && simulated) onStart({ holder: kind });
+            else if (kind === "individual") onStart({ holder: "individual", email });
+            else if (kind === "business") onStart({ holder: "business", company_name: company, country });
           }}
         >
           <fieldset className="kl-stack" style={{ border: 0, padding: 0, margin: 0, gap: 8 }}>
@@ -51,17 +52,21 @@ export function HolderDialog({ onStart, onClose, busy }: { onStart: (holder: Ban
             <label className="kl-row"><input type="radio" name="holder" checked={kind === "individual"} onChange={() => setKind("individual")} /> <span><strong>Individual</strong><span className="kl-small kl-muted">{" · Noah checks your identity (KYC)"}</span></span></label>
             <label className="kl-row"><input type="radio" name="holder" checked={kind === "business"} onChange={() => setKind("business")} /> <span><strong>Business</strong><span className="kl-small kl-muted">{" · Noah checks the company and its owners (KYB)"}</span></span></label>
           </fieldset>
-          {kind === "individual" ? (
+          {kind === "individual" && !simulated ? (
             <Field label="Your e-mail" hint="Noah writes to it about the checks."><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={160} /></Field>
           ) : null}
-          {kind === "business" ? (
+          {kind === "business" && !simulated ? (
             <>
               <Field label="Company name"><input value={company} onChange={(event) => setCompany(event.target.value)} required maxLength={120} /></Field>
               <Field label="Country of registration" hint="Two letters, such as FR or DE."><input value={country} onChange={(event) => setCountry(event.target.value.toUpperCase())} required pattern="^[A-Z]{2}$" maxLength={2} /></Field>
             </>
           ) : null}
-          <p className="kl-small kl-muted">Noah, the regulated partner that holds the euros, collects the documents in its own page. Euthyna keeps none of them.</p>
-          <span className="kl-row"><Button type="submit" variant="primary" disabled={!kind || busy}>Continue to Noah</Button></span>
+          {simulated ? (
+            <p className="kl-small kl-muted">Sandbox: Noah verifies a fictitious test holder at once. No document and nothing about you is sent.</p>
+          ) : (
+            <p className="kl-small kl-muted">Noah, the regulated partner that holds the euros, collects the documents in its own page. Euthyna keeps none of them.</p>
+          )}
+          <span className="kl-row"><Button type="submit" variant="primary" disabled={!kind || busy}>{simulated ? "Simulate verification" : "Continue to Noah"}</Button></span>
         </form>
       </div>
     </div>
@@ -97,7 +102,7 @@ export function BankCard({ account, open = (url: string) => window.location.assi
     <Card title="Bank account" meta={data.sandbox ? <Verdict kind="outline">Sandbox</Verdict> : undefined}>
       <div className="kl-kv"><span>Holder verified by Noah</span><b className="kl-row"><Verdict kind={verdict.kind}>{verdict.label}</Verdict></b></div>
       {data.verification === "none" || data.verification === "declined" ? (
-        <div className="kl-kv"><span>Open a bank account</span><b><Button size="small" variant="primary" onClick={() => setChoosing(true)}>Start</Button></b></div>
+        <div className="kl-kv"><span>Open a bank account</span><b><Button size="small" variant="primary" onClick={() => setChoosing(true)}>{data.verification_mode === "simulated" ? "Simulate verification" : "Start"}</Button></b></div>
       ) : data.verification === "pending" ? (
         <div className="kl-kv"><span>Noah's checks</span><b className="kl-row"><Button size="small" onClick={() => setChoosing(true)}>Continue at Noah</Button><Button size="small" onClick={() => void refresh()}>Refresh</Button></b></div>
       ) : null}
@@ -153,7 +158,7 @@ export function BankCard({ account, open = (url: string) => window.location.assi
       ) : data.accounts.length ? <Empty>No transfer yet.</Empty> : null}
       <ErrorLine error={onboarding.error ?? iban.error ?? simulate.error ?? payouts.error ?? bank.error} />
       {payouts.data ? <p className="kl-notice">{proposed(payouts.data)}</p> : null}
-      {choosing ? <HolderDialog busy={onboarding.isPending} onClose={() => setChoosing(false)} onStart={(holder) => onboarding.mutate(holder)} /> : null}
+      {choosing ? <HolderDialog busy={onboarding.isPending} simulated={data.verification_mode === "simulated"} onClose={() => setChoosing(false)} onStart={(holder) => onboarding.mutate(holder, { onSuccess: () => setChoosing(false) })} /> : null}
     </Card>
   );
 }

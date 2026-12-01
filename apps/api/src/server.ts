@@ -230,6 +230,7 @@ const recovery = recoveryContractId
 
 // The company's euro account (Noah): deposits on its IBAN settle into the company wallet only.
 const noah = env.NOAH_API_KEY ? new NoahClient({ apiUrl: env.NOAH_API_URL, apiKey: env.NOAH_API_KEY }) : undefined;
+if (env.NOAH_VERIFICATION === "reliance" && noah && !noah.sandbox) throw new Error("NOAH_VERIFICATION=reliance is for Noah's sandbox only");
 
 /** A relayed transaction's hash, and its first failure (a vault or DAO error code) or null. */
 function relayOutcome(outcome: { transaction_outcome: { id: string }; receipts_outcome: Array<{ outcome: { status: unknown } }>; status: unknown }) {
@@ -339,6 +340,7 @@ const app = createApp({
         noah,
         signer: bankSigner ?? null,
         consoleOrigin: env.CONSOLE_ORIGIN,
+        verification: env.NOAH_VERIFICATION,
         view: <T,>(account: string, method: string, args: Record<string, unknown> = {}) => near.viewFunction<T>(account, method, args),
         // The vault's own wallets: euros settle only there, never where a request says.
         async account(organizationId, accountId) {

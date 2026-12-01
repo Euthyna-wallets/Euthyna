@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -67,6 +67,21 @@ describe("the bank account", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue to Noah" }));
     await waitFor(() => expect(opened).toEqual(["https://onboarding.sandbox.noah.com/x"]));
     expect(calls.find((call) => call.method === "POST")?.body).toEqual({ holder: "business", company_name: "Acme SAS", country: "FR" });
+  });
+
+  it("sandbox: simulates the verification of a fictitious holder, asking nothing else", async () => {
+    const calls = stubFetch({
+      "GET /v1/console/api/accounts/a1/bank": base({ verification_mode: "simulated" }),
+      "POST /v1/console/api/accounts/a1/bank/onboarding": { hosted_url: null, verification: "approved" },
+    });
+    const opened: string[] = [];
+    wrap(<BankCard account={account} open={(url) => opened.push(url)} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Simulate verification" }));
+    fireEvent.click(screen.getByRole("radio", { name: /Individual/ }));
+    expect(screen.queryByLabelText(/Your e-mail/)).toBeNull();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Simulate verification" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toEqual({ holder: "individual" }));
+    expect(opened).toEqual([]);
   });
 
   it("asks a person for an e-mail only", () => {

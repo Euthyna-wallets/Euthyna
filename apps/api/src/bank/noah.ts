@@ -24,6 +24,21 @@ export type NoahBusiness = {
   email?: string | undefined;
 };
 
+/** An individual customer under the reliance model (the platform shares the KYC data). */
+export type NoahIndividual = {
+  firstName: string;
+  lastName: string;
+  dateOfBirth: string;
+  nationality: string;
+  idNumber: string;
+  idType: "Passport" | "NationalIDCard" | "DrivingLicense";
+  street: string;
+  city: string;
+  postCode: string;
+  state: string;
+  country: string;
+};
+
 export type NoahVirtualAccount = {
   AccountHolderName: string;
   AccountNumber: string;
@@ -90,6 +105,18 @@ export class NoahClient {
       RegisteredAddress: { Street: business.street, City: business.city, PostCode: business.postCode, State: business.state, Country: business.country },
       IncorporationDate: business.incorporationDate,
       TaxID: business.taxId,
+    });
+  }
+
+  /** Creates or updates the individual customer (reliance model: the platform shares the KYC data). */
+  upsertIndividual(customerId: string, person: NoahIndividual): Promise<unknown> {
+    return this.call("PUT", `/customers/${encodeURIComponent(customerId)}`, {
+      Type: "Individual",
+      FullName: { FirstName: person.firstName, LastName: person.lastName },
+      DateOfBirth: person.dateOfBirth,
+      Nationality: person.nationality,
+      Identities: [{ IssuingCountry: person.country, IDNumber: person.idNumber, IDType: person.idType }],
+      PrimaryResidence: { Street: person.street, City: person.city, PostCode: person.postCode, State: person.state, Country: person.country },
     });
   }
 

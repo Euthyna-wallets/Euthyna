@@ -1779,6 +1779,11 @@ paths:
         Noah's hosted page (Standard model): a person (`individual`, KYC) or a
         company (`business`, KYB). Euthyna sends only an e-mail, or a company's
         name and country, to prefill it, and keeps no document.
+
+        On a sandbox server whose `verification_mode` is `simulated`, only
+        `holder` is read: Noah's sandbox verifies a fictitious test holder at
+        once (reliance model), `hosted_url` is null and `verification` is
+        `approved`. Never on Noah's production API.
       x-rights: [admin]
       requestBody:
         required: true
@@ -1786,6 +1791,12 @@ paths:
           application/json:
             schema:
               oneOf:
+                - type: object
+                  description: A sandbox server in `simulated` mode reads only the holder.
+                  required: [holder]
+                  additionalProperties: false
+                  properties:
+                    holder: { type: string, enum: [individual, business] }
                 - type: object
                   required: [holder, email]
                   additionalProperties: false
@@ -3750,6 +3761,10 @@ components:
           type: string
           enum: [none, pending, approved, declined]
           description: Noah's verification of the holder (KYC or KYB)
+        verification_mode:
+          type: string
+          enum: [hosted, simulated]
+          description: "`simulated`: a sandbox server that verifies a fictitious holder at once (NOAH_VERIFICATION=reliance)"
         accounts:
           type: array
           items:

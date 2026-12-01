@@ -3,7 +3,7 @@ import { compileRole, euroPayoutBudgetKey, BASE_SEPOLIA, type RoleBlock, type Ru
 import { describe, expect, it } from "vitest";
 
 import { NoahError, type NoahClient } from "../bank/noah.js";
-import { AccountBank, customerIdOf, onboardingSchema, type BankAccountDeps } from "./bank.js";
+import { AccountBank, customerIdOf, onboardingSchema, sandboxHolder, type BankAccountDeps } from "./bank.js";
 import { ApiError } from "./errors.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 
@@ -20,6 +20,14 @@ function fakeNoah(status: string | null) {
       calls.push(["customer", id]);
       if (!status) throw new NoahError(404, "not found");
       return { Verifications: { Status: status } };
+    },
+    async upsertIndividual(id: string, person: unknown) {
+      calls.push(["upsertIndividual", { id, person }]);
+      return {};
+    },
+    async upsertBusiness(id: string, business: unknown) {
+      calls.push(["upsertBusiness", { id, business }]);
+      return {};
     },
     async prefill(id: string, body: unknown) {
       calls.push(["prefill", { id, body }]);
@@ -89,11 +97,35 @@ describe("an account's bank account", () => {
     expect(customerIdOf(VAULT)).not.toBe(customerIdOf("other.euthyna-accounts.testnet"));
   });
 
-  it("asks a person for an e-mail and a company for its name and country", () => {
+  it("asks a person for an e-mail and a company for its name and country (hosted)", async () => {
     expect(onboardingSchema.safeParse({ holder: "individual", email: "a@b.co" }).success).toBe(true);
-    expect(onboardingSchema.safeParse({ holder: "individual" }).success).toBe(false);
-    expect(onboardingSchema.safeParse({ holder: "business", company_name: "Acme", country: "FR" }).success).toBe(true);
-    expect(onboardingSchema.safeParse({ holder: "business", company_name: "Acme" }).success).toBe(false);
+    expect(onboardingSchema.safeParse({ holder: "business", company_name: "Acme", country: "fr" }).success).toBe(false);
+    const { service, calls } = bank(null);
+    await expect(service.startOnboarding("org", "a1", { holder: "individual" })).rejects.toMatchObject({ code: "invalid_request" });
+    await expect(service.startOnboarding("org", "a1", { holder: "business", company_name: "Acme" })).rejects.toMatchObject({ code: "invalid_request" });
+    expect(calls.filter(([name]) => name === "prefill")).toEqual([]);
+  });
+
+  it("sandbox reliance: creates a fictitious holder, verified at once, and sends nothing the person typed", async () => {
+    const { service, calls } = bank("Approved", { verification: "reliance" });
+    const started = await service.startOnboarding("org", "a1", { holder: "business", company_name: "Real Name SAS", country: "DE" });
+    expect(started).toEqual({ hosted_url: null, verification: "approved" });
+    const sent = calls.find(([name]) => name === "upsertBusiness")![1] as { id: string; business: Record<string, string> };
+    expect(sent.id).toBe(customerIdOf(VAULT));
+    expect(sent.business).toEqual((sandboxHolder(customerIdOf(VAULT), "business") as { business: unknown }).business);
+    expect(JSON.stringify(sent)).not.toContain("Real Name");
+    expect(sent.business.registeredName).toMatch(/^Sandbox Test Company /);
+    expect(calls.some(([name]) => name === "prefill" || name === "onboarding")).toBe(false);
+    await service.startOnboarding("org", "a1", { holder: "individual" });
+    expect((calls.find(([name]) => name === "upsertIndividual")![1] as { person: { firstName: string; idNumber: string } }).person).toMatchObject({ firstName: "Sandbox", idNumber: expect.stringMatching(/^SANDBOX/) });
+    expect(await service.view("org", "a1")).toMatchObject({ verification_mode: "simulated" });
+  });
+
+  it("keeps Noah's hosted page by default, and refuses reliance outside the sandbox", async () => {
+    expect(await bank(null).service.view("org", "a1")).toMatchObject({ verification_mode: "hosted" });
+    const { noah } = fakeNoah(null);
+    const production = Object.assign(Object.create(noah as object), { sandbox: false }) as NoahClient;
+    expect(() => bank(null, { noah: production, verification: "reliance" })).toThrow(/sandbox only/);
   });
 
   it("starts Noah's hosted KYC for a person, coming back to the account's page", async () => {
