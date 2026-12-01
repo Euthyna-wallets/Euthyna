@@ -72,6 +72,14 @@ export type RuleChange =
   | { SetSolanaPermissions: { role: string; permissions: SolanaPermission[] } }
   /** NEP-141 tokens the role may send from the vault account; replaces the role's list. */
   | { SetNearPermissions: { role: string; permissions: NearPermission[] } }
+  /** NEAR contracts and methods the role may call as the vault; replaces the role's list. */
+  | { SetNearCallPermissions: { role: string; permissions: NearCallPermission[] } }
+  /** Solana programs and instructions the role may call from the company wallet; replaces the role's list. */
+  | { SetSolanaProgramPermissions: { role: string; permissions: SolanaProgramPermission[] } }
+  /** What the role may do on Hyperliquid (null: nothing). */
+  | { SetHyperliquidPermission: { role: string; permission: HyperliquidPermission | null } }
+  /** Whether agents holding the role's co-signer role may co-sign its operations (never their own). */
+  | { SetAgentCoSigners: { role: string; allowed: boolean } }
   /** Register the vault on a NEP-141 token (NEP-145), so it can hold it. */
   | { NearStorageDeposit: { token: string } }
   /** Fetch future versions from another Nomos; upgrades are still checked by hash. */
@@ -159,6 +167,65 @@ export function formatIban(iban: string): string {
 
 export type SolanaPermission = { asset: "Sol" | { Spl: { mint: number[] } }; recipients: number[][]; allowance: number[] };
 export type NearPermission = { token: string; receivers: string[]; allowance: number[]; min_per_transfer: string; max_per_transfer: string };
+
+/** A check on one JSON argument of a NEAR call. Values are JSON text: `"\"wrap.near\""` is a string. */
+export type NearArgCheck =
+  | { op: "eq"; value: string }
+  | { op: "one_of"; value: string[] }
+  | { op: "lte"; value: string }
+  | { op: "gte"; value: string }
+  | { op: "is_vault" }
+  | { op: "absent" };
+/** `path`: object keys, array indexes in decimal, or `@json` to read a string as JSON (ft_transfer_call's msg). */
+export type NearArgCondition = { path: string[]; check: NearArgCheck };
+export type NearCallPermission = {
+  contract: string;
+  method: string;
+  conditions: NearArgCondition[];
+  max_deposit: string;
+  max_gas_tgas: number;
+  charge: { allowance: number[]; from: { from: "deposit" } | { from: "arg"; path: string[] } } | null;
+};
+
+export type SolanaAccountIs =
+  | { is: "address"; value: number[] }
+  | { is: "one_of"; value: number[][] }
+  | { is: "vault" }
+  | { is: "vault_token_account"; value: number[] }
+  | { is: "vault_token2022_account"; value: number[] };
+export type SolanaField = "u8" | "u16_le" | "u32_le" | "u64_le" | "address";
+export type SolanaDataCheck =
+  | { op: "eq"; value: string }
+  | { op: "lte"; value: string }
+  | { op: "gte"; value: string }
+  | { op: "is_vault" };
+export type SolanaProgramPermission = {
+  program: number[];
+  /** base64 */
+  discriminator: string;
+  data_len: number | null;
+  account_count: number | null;
+  accounts: Array<{ index: number; is: SolanaAccountIs }>;
+  writable: number[] | null;
+  data: Array<{ offset: number; field: SolanaField; check: SolanaDataCheck }>;
+  charge: { allowance: number[]; offset: number } | null;
+};
+
+export type HyperliquidPermission = {
+  assets: number[];
+  is_buy: boolean | null;
+  reduce_only: boolean;
+  /** 10^-8 units of the asset. */
+  max_size: string;
+  /** 10^-8 USD. */
+  max_notional: string;
+  notional_allowance: number[] | null;
+  max_leverage: number;
+  allow_cross: boolean;
+  allow_cancel: boolean;
+  builders: number[][];
+  transfer_allowance: number[] | null;
+};
 
 export type NearToken = { accountId: string; symbol: string; decimals: number };
 /** NEP-141 tokens on NEAR testnet a role may send. USDC is Circle's (faucet.circle.com). */
@@ -577,6 +644,57 @@ export type RoleBlock =
       maxPerTransfer: string;
       /** Defaults to budget / NEAR_DEFAULT_TRANSFERS_PER_PERIOD (at least one base unit). */
       minPerTransfer?: string;
+    }
+  /**
+   * Call a NEAR contract's method as the vault, with conditions on its JSON arguments. The budget
+   * (optional) is in base units of what `chargeFrom` reads: the deposit (yoctoNEAR) or an argument.
+   */
+  | {
+      kind: "near-call";
+      contract: string;
+      method: string;
+      conditions: NearArgCondition[];
+      /** yoctoNEAR; "1" for ft_transfer_call. */
+      maxDeposit: string;
+      maxGasTgas: number;
+      budget?: Budget;
+      chargeFrom?: "deposit" | { arg: string[] };
+    }
+  /**
+   * Call one Solana instruction from the company wallet. Addresses in base58, the discriminator in
+   * hex; the budget (optional) in base units of the u64 at `chargeOffset`.
+   */
+  | {
+      kind: "solana-program";
+      program: string;
+      discriminator: Hex;
+      dataLen?: number;
+      accountCount?: number;
+      accounts: Array<{ index: number; is: "vault" | { address: string } | { oneOf: string[] } | { vaultTokenAccount: string } | { vaultToken2022Account: string } }>;
+      writable?: number[];
+      data: Array<{ offset: number; field: SolanaField; check: { eq: Hex } | { lte: string } | { gte: string } | "is_vault" }>;
+      budget?: Budget;
+      chargeOffset?: number;
+    }
+  /**
+   * Trade and move funds on Hyperliquid. Sizes in the asset's units ("0.5"), notional in USD
+   * ("5000"); fund movements only ever go to the company's own address.
+   */
+  | {
+      kind: "hyperliquid";
+      assets: number[];
+      side?: "buy" | "sell";
+      reduceOnly: boolean;
+      maxSize: string;
+      maxNotionalUsd: string;
+      /** Notional traded per period, in USD. */
+      budget?: Budget;
+      maxLeverage: number;
+      allowCross?: boolean;
+      allowCancel?: boolean;
+      builders?: Hex[];
+      /** USDC moved per period (usdSend, spotSend, withdraw3, usdClassTransfer); none: refused. */
+      transfers?: Budget;
     };
 
 export type RoleMember = { accountId: string; kind: MembershipKind; maxUses?: number | null; endsAt?: Date | null };
@@ -594,6 +712,10 @@ export type RoleDraft = {
   clearNearPermissions?: boolean;
   /** Editing a role: the role has Solana rights and the draft none, so they are cleared. */
   clearSolanaPermissions?: boolean;
+  /** Editing a role on a vault that knows protocol roles: empties its NEAR calls, Solana programs and Hyperliquid rights the draft does not set. */
+  clearProtocolPermissions?: boolean;
+  /** Whether agents may co-sign the role's operations (never their own). Unset: unchanged. */
+  agentCoSigners?: boolean;
   /**
    * Editing a role: budgets (allowance keys, 0x hex) left as they are. Their SetAllowance is not
    * re-sent, so what was already spent this period stays spent.
@@ -649,6 +771,9 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   const permissions: Permission[] = [];
   const solana: SolanaPermission[] = [];
   const near: NearPermission[] = [];
+  const nearCalls: NearCallPermission[] = [];
+  const solanaPrograms: SolanaProgramPermission[] = [];
+  let hyperliquid: HyperliquidPermission | null = null;
   const toPermission = (sheet: Sheet): Permission => ({
     chain_id: profile.chainId,
     target: bytes(getAddress(sheet.target)),
@@ -660,6 +785,30 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   draft.blocks.forEach((block, index) => {
     const label = `${block.kind}-${index + 1}`;
     const key = allowanceKey(draft.name, label);
+    const budgetOf = (budget: Budget, decimals: number, allowance: number[]): number[] => {
+      const amount = parseUnits(budget.amount, decimals);
+      if (amount <= 0n) throw new Error("budget must be positive");
+      if (!(budget.periodDays > 0)) throw new Error("budget period must be positive");
+      if (!keep.has(hexOf(allowance).toLowerCase())) changes.push({
+        SetAllowance: { key: allowance, balance: amount.toString(), refill: amount.toString(), max_refill: amount.toString(), period_ns: Math.round(budget.periodDays * NS_PER_DAY) },
+      });
+      return allowance;
+    };
+    if (block.kind === "near-call") {
+      nearCalls.push(compileNearCall(block, block.budget ? budgetOf(block.budget, 0, key) : null));
+      return;
+    }
+    if (block.kind === "solana-program") {
+      solanaPrograms.push(compileSolanaProgram(block, block.budget ? budgetOf(block.budget, 0, key) : null));
+      return;
+    }
+    if (block.kind === "hyperliquid") {
+      if (hyperliquid) throw new Error("one Hyperliquid block per role");
+      const notional = block.budget ? budgetOf(block.budget, 8, key) : null;
+      const transfers = block.transfers ? budgetOf(block.transfers, 8, allowanceKey(draft.name, `${label}-transfers`)) : null;
+      hyperliquid = compileHyperliquid(block, notional, transfers);
+      return;
+    }
     const token = block.kind === "solana-transfer"
       ? (() => { const sol = solanaTokenOf(SOLANA_DEVNET, block.token); return { address: NATIVE_ETH.address, symbol: sol.symbol, decimals: sol.decimals }; })()
       : block.kind === "near-transfer"
@@ -793,7 +942,114 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   } else if (draft.clearNearPermissions) {
     changes.push({ SetNearPermissions: { role: draft.name, permissions: [] } });
   }
+  // Only roles that use them carry these: older vaults do not know the changes.
+  if (nearCalls.length > 0 || draft.clearProtocolPermissions) changes.push({ SetNearCallPermissions: { role: draft.name, permissions: nearCalls } });
+  if (solanaPrograms.length > 0 || draft.clearProtocolPermissions) changes.push({ SetSolanaProgramPermissions: { role: draft.name, permissions: solanaPrograms } });
+  if (hyperliquid || draft.clearProtocolPermissions) changes.push({ SetHyperliquidPermission: { role: draft.name, permission: hyperliquid } });
+  if (draft.agentCoSigners !== undefined) changes.push({ SetAgentCoSigners: { role: draft.name, allowed: draft.agentCoSigners } });
   return changes;
+}
+
+const NEAR_ACCOUNT = /^(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/;
+const json = (text: string, what: string) => {
+  try {
+    JSON.parse(text);
+  } catch {
+    throw new Error(`${what} is not JSON: ${text}`);
+  }
+};
+
+function compileNearCall(block: Extract<RoleBlock, { kind: "near-call" }>, allowance: number[] | null): NearCallPermission {
+  if (!NEAR_ACCOUNT.test(block.contract) || block.contract.length < 2 || block.contract.length > 64) throw new Error(`${block.contract} is not a NEAR account id`);
+  if (!/^[A-Za-z0-9_]{1,64}$/.test(block.method)) throw new Error(`${block.method} is not a method name`);
+  if (["add_key", "delete_key", "deploy_contract", "delete_account"].includes(block.method)) throw new Error(`${block.method} is never permitted`);
+  if (!Number.isInteger(block.maxGasTgas) || block.maxGasTgas < 1 || block.maxGasTgas > 250) throw new Error("gas: 1 to 250 Tgas");
+  if (!/^\d+$/.test(block.maxDeposit)) throw new Error("deposit: yoctoNEAR, an integer");
+  for (const condition of block.conditions) {
+    if (condition.path.length === 0 || condition.path.length > 12) throw new Error("a condition path has 1 to 12 segments");
+    if (condition.check.op === "eq") json(condition.check.value, "value");
+    if (condition.check.op === "one_of") condition.check.value.forEach((v) => json(v, "value"));
+    if ((condition.check.op === "lte" || condition.check.op === "gte") && !/^\d+$/.test(condition.check.value)) throw new Error("a bound is an integer");
+  }
+  if (block.conditions.length > 32) throw new Error("at most 32 conditions");
+  if (allowance && !block.chargeFrom) throw new Error("a budget needs chargeFrom");
+  return {
+    contract: block.contract,
+    method: block.method,
+    conditions: block.conditions,
+    max_deposit: block.maxDeposit,
+    max_gas_tgas: block.maxGasTgas,
+    charge: allowance && block.chargeFrom
+      ? { allowance, from: block.chargeFrom === "deposit" ? { from: "deposit" } : { from: "arg", path: block.chargeFrom.arg } }
+      : null,
+  };
+}
+
+const base64 = (data: Uint8Array) => {
+  let text = "";
+  for (const byte of data) text += String.fromCharCode(byte);
+  return btoa(text);
+};
+
+function compileSolanaProgram(block: Extract<RoleBlock, { kind: "solana-program" }>, allowance: number[] | null): SolanaProgramPermission {
+  const discriminator = toBytes(block.discriminator);
+  if (discriminator.length === 0 || discriminator.length > 32) throw new Error("discriminator: 1 to 32 bytes");
+  const widths: Record<SolanaField, number> = { u8: 1, u16_le: 2, u32_le: 4, u64_le: 8, address: 32 };
+  if (allowance && block.chargeOffset === undefined) throw new Error("a budget needs chargeOffset");
+  return {
+    program: solanaAddress(block.program),
+    discriminator: base64(discriminator),
+    data_len: block.dataLen ?? null,
+    account_count: block.accountCount ?? null,
+    accounts: block.accounts.map(({ index, is }) => ({
+      index,
+      is: is === "vault" ? { is: "vault" }
+        : "address" in is ? { is: "address", value: solanaAddress(is.address) }
+        : "oneOf" in is ? { is: "one_of", value: is.oneOf.map(solanaAddress) }
+        : "vaultTokenAccount" in is ? { is: "vault_token_account", value: solanaAddress(is.vaultTokenAccount) }
+        : { is: "vault_token2022_account", value: solanaAddress(is.vaultToken2022Account) },
+    })),
+    writable: block.writable ?? null,
+    data: block.data.map(({ offset, field, check }) => {
+      if (check === "is_vault") {
+        if (field !== "address") throw new Error("is_vault reads an address field");
+        return { offset, field, check: { op: "is_vault" } };
+      }
+      if ("eq" in check) {
+        const value = toBytes(check.eq);
+        if (value.length !== widths[field]) throw new Error(`eq on ${field}: ${widths[field]} bytes`);
+        return { offset, field, check: { op: "eq", value: base64(value) } };
+      }
+      if (field === "address") throw new Error("a bound reads an integer field");
+      return "lte" in check ? { offset, field, check: { op: "lte", value: check.lte } } : { offset, field, check: { op: "gte", value: check.gte } };
+    }),
+    charge: allowance && block.chargeOffset !== undefined ? { allowance, offset: block.chargeOffset } : null,
+  };
+}
+
+/** Decimal text to 10^-8 units, as Hyperliquid's wire decimals are scaled by the vault. */
+function scaled8(text: string, what: string): string {
+  if (!/^\d+(\.\d{1,8})?$/.test(text)) throw new Error(`${what}: a decimal with at most 8 places`);
+  return parseUnits(text, 8).toString();
+}
+
+function compileHyperliquid(block: Extract<RoleBlock, { kind: "hyperliquid" }>, notional: number[] | null, transfers: number[] | null): HyperliquidPermission {
+  requireNonEmpty(block.assets, "asset");
+  if (block.assets.length > 64) throw new Error("at most 64 assets");
+  if (!Number.isInteger(block.maxLeverage) || block.maxLeverage < 0) throw new Error("leverage: a whole number");
+  return {
+    assets: [...new Set(block.assets)],
+    is_buy: block.side === undefined ? null : block.side === "buy",
+    reduce_only: block.reduceOnly,
+    max_size: scaled8(block.maxSize, "size"),
+    max_notional: scaled8(block.maxNotionalUsd, "notional"),
+    notional_allowance: notional,
+    max_leverage: block.maxLeverage,
+    allow_cross: block.allowCross ?? false,
+    allow_cancel: block.allowCancel ?? true,
+    builders: (block.builders ?? []).map((address) => bytes(getAddress(address))),
+    transfer_allowance: transfers,
+  };
 }
 
 function tokensOutCheck(block: Extract<RoleBlock, { kind: "swap" }>, profile: ChainProfile): void {
@@ -1692,6 +1948,39 @@ export function describeChange(change: RuleChange, context: DescribeContext): { 
     if (!permission) return { title: `Remove euro payouts from role ${change.SetBankPermission.role}`, details: [] };
     return { title: `Let role ${change.SetBankPermission.role} pay voted IBANs in euros`, details: [`Up to ${amountText(BigInt(permission.max_per_payout), context.budgets?.[hexOf(permission.allowance).toLowerCase()]?.token)} per payout, charged to the ${budgetName(hexOf(permission.allowance), context)} budget.`] };
   }
+  if ("SetNearCallPermissions" in change) {
+    const { role, permissions } = change.SetNearCallPermissions;
+    if (permissions.length === 0) return { title: `Remove role ${role}'s calls to NEAR contracts`, details: [] };
+    return {
+      title: `Let role ${role} call ${permissions.length} NEAR contract method${permissions.length > 1 ? "s" : ""} as the vault`,
+      details: permissions.map((p) => `${p.contract}.${p.method}: ${p.conditions.map(conditionText).join("; ") || "any arguments"}; deposit up to ${p.max_deposit} yoctoNEAR, ${p.max_gas_tgas} Tgas${p.charge ? `, charged to the ${budgetName(hexOf(p.charge.allowance), context)} budget` : ""}.`),
+    };
+  }
+  if ("SetSolanaProgramPermissions" in change) {
+    const { role, permissions } = change.SetSolanaProgramPermissions;
+    if (permissions.length === 0) return { title: `Remove role ${role}'s Solana program calls`, details: [] };
+    return {
+      title: `Let role ${role} call ${permissions.length} Solana instruction${permissions.length > 1 ? "s" : ""} from the company wallet`,
+      details: permissions.map((p) => `Program ${base58Encode(Uint8Array.from(p.program))}, instruction ${p.discriminator}: ${p.accounts.length} account rule${p.accounts.length === 1 ? "" : "s"}, ${p.data.length} data rule${p.data.length === 1 ? "" : "s"}${p.charge ? `, charged to the ${budgetName(hexOf(p.charge.allowance), context)} budget` : ""}.`),
+    };
+  }
+  if ("SetHyperliquidPermission" in change) {
+    const { role, permission } = change.SetHyperliquidPermission;
+    if (!permission) return { title: `Remove role ${role}'s Hyperliquid rights`, details: [] };
+    const usd = (v: string) => formatUnits(BigInt(v), 8);
+    return {
+      title: `Let role ${role} trade on Hyperliquid`,
+      details: [
+        `Assets ${permission.assets.join(", ")}${permission.is_buy === null ? "" : permission.is_buy ? ", buy only" : ", sell only"}${permission.reduce_only ? ", reduce-only" : ""}.`,
+        `Up to ${usd(permission.max_size)} per order and ${usd(permission.max_notional)} USD of notional per order; leverage up to ${permission.max_leverage}${permission.allow_cross ? " (cross allowed)" : ""}.`,
+        permission.transfer_allowance ? "Funds move only to the company's own address." : "No fund movements.",
+      ],
+    };
+  }
+  if ("SetAgentCoSigners" in change) {
+    const { role, allowed } = change.SetAgentCoSigners;
+    return { title: allowed ? `Let agents co-sign role ${role}'s operations` : `Only people co-sign role ${role}'s operations`, details: allowed ? ["An agent never co-signs its own operation."] : [] };
+  }
   return { title: `Set policy version ${change.SetVersions.policy_version}, registry version ${change.SetVersions.registry_version}`, details: [] };
 }
 
@@ -1988,4 +2277,16 @@ export function unchangedBudgets(before: RoleDraft, after: RoleDraft, profile: C
     .map((change) => [hexOf(change.SetAllowance.key).toLowerCase(), `${change.SetAllowance.refill}/${change.SetAllowance.period_ns}`]));
   const old = budgets(before);
   return [...budgets(after)].filter(([key, value]) => old.get(key) === value).map(([key]) => key as Hex);
+}
+
+function conditionText(condition: NearArgCondition): string {
+  const path = condition.path.join(".");
+  switch (condition.check.op) {
+    case "eq": return `${path} = ${condition.check.value}`;
+    case "one_of": return `${path} in ${condition.check.value.join(", ")}`;
+    case "lte": return `${path} ≤ ${condition.check.value}`;
+    case "gte": return `${path} ≥ ${condition.check.value}`;
+    case "is_vault": return `${path} = the vault`;
+    case "absent": return `no ${path}`;
+  }
 }

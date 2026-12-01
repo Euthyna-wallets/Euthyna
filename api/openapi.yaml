@@ -2606,7 +2606,7 @@ components:
         A role as the account's vault holds it, field for field. Amounts are
         strings of base units; the token of a budget is the one its permission
         names. Byte strings are 0x hex, Solana addresses base58.
-      required: [name, enabled, members, evm, solana, near, bank, delay, co_sign, velocity, evm_fees, allowances]
+      required: [name, enabled, members, evm, solana, near, bank, near_calls, solana_programs, hyperliquid, agent_co_signers, delay, co_sign, velocity, evm_fees, allowances]
       properties:
         name:
           type: string
@@ -2706,6 +2706,27 @@ components:
               $ref: '#/components/schemas/AllowanceKey'
             max_per_payout:
               type: string
+        near_calls:
+          type: array
+          description: |
+            NEAR contract methods the role calls as the vault, as the vault holds them
+            (`NearCallPermission`): contract, method, conditions, max_deposit, max_gas_tgas,
+            charge. Empty on a vault version before protocol roles.
+          items:
+            type: object
+        solana_programs:
+          type: array
+          description: |
+            Solana instructions the role calls from the company wallet
+            (`SolanaProgramPermission`), addresses in base58.
+          items:
+            type: object
+        hyperliquid:
+          type: [object, 'null']
+          description: The role's Hyperliquid rights (`HyperliquidPermission`), sizes and USD in 10^-8 units.
+        agent_co_signers:
+          type: boolean
+          description: Agents holding the co-signer role may co-sign this role's operations (never their own).
         delay:
           type: [object, 'null']
           description: Operations above this amount wait this long before they are signed.
@@ -2783,7 +2804,28 @@ components:
             properties:
               kind:
                 type: string
-                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer]
+                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, near-call, solana-program, hyperliquid]
+                description: |
+                  `near-call`: a NEAR contract's method called as the vault (`contract`, `method`,
+                  `conditions` on the JSON arguments by `path`, where `@json` reads a string as
+                  JSON such as `ft_transfer_call`'s `msg`; `maxDeposit` in yoctoNEAR,
+                  `maxGasTgas`; optional `budget` in base units charged from `chargeFrom`:
+                  `deposit` or `{arg: path}`). The vault sends its own writing of the arguments
+                  it checked and refuses a duplicate key.
+
+                  `solana-program`: one instruction from the company wallet (`program` base58,
+                  `discriminator` hex, optional `dataLen` and `accountCount`, `accounts` rules by
+                  index: `vault`, `{address}`, `{oneOf}`, `{vaultTokenAccount: mint}`,
+                  `{vaultToken2022Account: mint}`; `writable` positions; `data` rules on
+                  `u8`, `u16_le`, `u32_le`, `u64_le` or `address` fields; optional `budget`
+                  charged from the u64 at `chargeOffset`). The vault builds a legacy message,
+                  pays and signs it alone; address lookup tables are not supported.
+
+                  `hyperliquid`: HyperCore trading (`assets` indexes, optional `side`,
+                  `reduceOnly`, `maxSize` in the asset's units, `maxNotionalUsd` per order,
+                  optional notional `budget` in USD, `maxLeverage`, `allowCross`, `allowCancel`,
+                  `builders`) and, with `transfers`, fund movements to the company's own address
+                  only. One per role. Agent wallets (`approveAgent`) are never approved.
             additionalProperties: true
         keep_budgets:
           type: array
@@ -2816,6 +2858,17 @@ components:
             window_seconds:
               type: integer
               minimum: 60
+        agent_co_signers:
+          type: boolean
+          description: |
+            Whether agents holding the co-signer role may co-sign the role's operations. An
+            agent never co-signs its own operation. Unset: unchanged.
+        clear_protocol_rights:
+          type: boolean
+          default: false
+          description: |
+            The role had NEAR-call, Solana-program or Hyperliquid rights the blocks no longer
+            give: remove them. Implied when a block uses one of them.
 
     RoleWrite:
       type: object
