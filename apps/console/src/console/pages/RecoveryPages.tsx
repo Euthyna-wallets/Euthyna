@@ -107,7 +107,7 @@ export function RecoveryCard({ accountId, recovery, propose, remove, busy }: { a
           </span>
         ) : null}
         {adding === "person" ? <PickPerson people={everyone} onPick={add} onCancel={() => setAdding(null)} /> : null}
-        {adding === "email" ? <EnrollMailbox accountId={accountId} onProved={add} onCancel={() => setAdding(null)} /> : null}
+        {adding === "email" ? <EnrollMailbox accountId={accountId} known={list.flatMap((item) => (item.kind === "email" ? [item.identity.toLowerCase()] : []))} onProved={add} onCancel={() => setAdding(null)} /> : null}
         {adding === "wallet" ? <EnterWallet onAdd={add} onCancel={() => setAdding(null)} /> : null}
         {list.length ? (
           <div className="kl-fields">
@@ -167,16 +167,23 @@ function EnterWallet({ onAdd, onCancel }: { onAdd: (guardian: Guardian) => void;
   );
 }
 
+/** The proof `latest` when it came after `baseline` (the proof there when the form opened), else null. */
+export function freshProof<T extends { proved_at: string }>(latest: T | null, baseline: string | null | undefined): T | null {
+  if (!latest || baseline === undefined) return null;
+  return baseline === null || Date.parse(latest.proved_at) > Date.parse(baseline) ? latest : null;
+}
+
 /** The email a mailbox sends to become a guardian, and following it until it is proved. */
-function EnrollMailbox({ accountId, onProved, onCancel }: { accountId: string; onProved: (guardian: Guardian) => void; onCancel: () => void }) {
+function EnrollMailbox({ accountId, known, onProved, onCancel }: { accountId: string; known: string[]; onProved: (guardian: Guardian) => void; onCancel: () => void }) {
   const [address, setAddress] = useState("");
   const [sent, setSent] = useState(false);
-  // A mailbox proved before this was opened is someone else's earlier attempt: not shown.
-  const [opened] = useState(() => Date.now() - 10 * 60_000);
-  const status = useQuery({ queryKey: ["c-email-guardian", accountId], queryFn: () => consoleApi.emailGuardian(accountId), refetchInterval: sent ? 10_000 : false, retry: false });
+  const status = useQuery({ queryKey: ["c-email-guardian", accountId], queryFn: () => consoleApi.emailGuardian(accountId), refetchInterval: sent ? 10_000 : false, retry: false, gcTime: 0, staleTime: 0 });
+  // The proof already there when this was opened is an earlier mailbox's: only a later one is this one.
+  const [baseline, setBaseline] = useState<string | null | undefined>(undefined);
+  if (baseline === undefined && status.data) setBaseline(status.data.proved?.proved_at ?? null);
   const valid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address.trim());
-  const latest = status.data?.proved ?? null;
-  const proved = sent && latest && Date.parse(latest.proved_at) >= opened ? latest : null;
+  const proved = freshProof(sent ? status.data?.proved ?? null : null, baseline);
+  const already = proved ? known.includes(proved.identity.toLowerCase()) : false;
   const domainMatches = proved ? address.trim().toLowerCase().endsWith(`@${proved.domain.toLowerCase()}`) : false;
   return (
     <div style={{ display: "grid", gap: 10 }}>
@@ -202,8 +209,8 @@ function EnrollMailbox({ accountId, onProved, onCancel }: { accountId: string; o
         <div className="kl-row" style={{ alignItems: "center" }}>
           <Verdict kind="allow">Proved</Verdict>
           <span className="kl-small">{`A mailbox at ${proved.domain}, ${when(proved.proved_at)}`}</span>
-          {!domainMatches ? <span className="kl-small">{`Not from ${address.trim()}'s domain: check who sent it.`}</span> : null}
-          <Button size="small" variant="primary" onClick={() => { rememberMailbox(proved.identity, maskEmail(address)); onProved({ kind: "email", identity: proved.identity }); }}>Add</Button>
+          {already ? <span className="kl-small">This mailbox is already a guardian.</span> : !domainMatches ? <span className="kl-small">{`Not from ${address.trim()}'s domain: check who sent it.`}</span> : null}
+          {already ? <Button size="small" onClick={onCancel}>Close</Button> : <Button size="small" variant="primary" onClick={() => { rememberMailbox(proved.identity, maskEmail(address)); onProved({ kind: "email", identity: proved.identity }); }}>Add</Button>}
         </div>
       ) : (
         <span className="kl-row"><span className="kl-small kl-muted">Waiting for the email… (a minute after it is sent)</span><Button size="small" onClick={onCancel}>Cancel</Button></span>

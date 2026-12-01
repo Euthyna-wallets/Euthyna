@@ -9,7 +9,7 @@ vi.mock("../identity.js", async (importOriginal) => ({
   signRequestWith: vi.fn(async () => ({ signer: "evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb", signature: `0x${"11".repeat(65)}` })),
 }));
 
-import { KeepersPage, RecoverPage, RecoveryCard, maskEmail } from "./RecoveryPages.js";
+import { KeepersPage, RecoverPage, RecoveryCard, freshProof, maskEmail } from "./RecoveryPages.js";
 
 const wrap = (node: React.ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -23,9 +23,11 @@ describe("recovery by email", () => {
   it("shows guardians in words, adds a mailbox once proved, and proposes the whole recovery", async () => {
     localStorage.clear();
     const people = { data: [{ id: "p1", name: "Camille", role: "admin", wallets: [{ kind: "evm", id: "0xAbC0000000000000000000000000000000000001" }], device_keys: 0, signed_in: true, you: true }] };
+    // A mailbox proved earlier is there when the form opens; this one's proof comes after.
+    let proved: { identity: string; domain: string; proved_at: string } | null = { identity: "cd".repeat(32), domain: "acme.com", proved_at: new Date(Date.now() - 60_000).toISOString() };
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (String(url).endsWith("/v1/console/people")) return json(people);
-      return json({ to: "proof@recover.euthyna.io", subject: "euthyna guardian vault:acme.euthyna-accounts.near", contract: "c", proved: { identity: "ab".repeat(32), domain: "acme.com", proved_at: new Date().toISOString() } });
+      return json({ to: "proof@recover.euthyna.io", subject: "euthyna guardian vault:acme.euthyna-accounts.near", contract: "c", proved });
     }));
     const propose = vi.fn();
     wrap(<RecoveryCard accountId="acc" busy={false} propose={propose} remove={vi.fn()} recovery={{ guardians: [{ kind: "key", public_key: "evm:0xabc0000000000000000000000000000000000001" }], threshold: 1, delay_seconds: 7 * 86_400, nonce: 0, pending: null }} />);
@@ -35,14 +37,16 @@ describe("recovery by email", () => {
     fireEvent.change(screen.getByPlaceholderText("name@example.com"), { target: { value: "camille@acme.com" } });
     const sent = (await screen.findByText("The email is sent")) as HTMLButtonElement;
     await waitFor(() => expect(sent.disabled).toBe(false));
+    proved = { identity: "ab".repeat(32), domain: "acme.com", proved_at: new Date().toISOString() };
     fireEvent.click(sent);
-    fireEvent.click(await screen.findByText("Add"));
+    expect(screen.queryByText("Add")).toBeNull();
+    fireEvent.click(await screen.findByText("Add", {}, { timeout: 15_000 }));
     expect(await screen.findByText("c***@acme.com")).toBeTruthy();
     expect(screen.getByText("1 of 2 guardians, then 7 days during which any owner can cancel.")).toBeTruthy();
     fireEvent.click(screen.getByText("Propose this recovery"));
     expect(propose).toHaveBeenCalledWith({ guardians: [{ kind: "key", public_key: "evm:0xabc0000000000000000000000000000000000001" }, { kind: "email", identity: "ab".repeat(32) }], threshold: 1, delay_seconds: 7 * 86_400 });
     expect(JSON.stringify(localStorage)).not.toContain("camille@");
-  });
+  }, 30_000);
 
   it("adds a wallet address as a key, and masks an address to its first letter and domain", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ data: [] })));
@@ -87,5 +91,17 @@ describe("recovery by email", () => {
     await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith("/act"))).toBe(true));
     const act = fetcher.mock.calls.find(([url]) => String(url).endsWith("/act"))!;
     expect(JSON.parse(String(act[1]!.body))).toEqual({ changes: [{ RemoveKey: { domain: "gmail.com", key_hash: "aa".repeat(32) } }], nonce: "0", expires_at: "9", approvals: [{ signer: "evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb", signature: `0x${"11".repeat(65)}` }] });
+  });
+});
+
+describe("freshProof", () => {
+  const proof = { identity: "ab".repeat(32), domain: "gmail.com", proved_at: "2026-12-01T18:00:00.000Z" };
+  it("ignores the proof that was there when the form opened", () => {
+    expect(freshProof(proof, proof.proved_at)).toBeNull();
+    expect(freshProof(proof, undefined)).toBeNull();
+  });
+  it("takes a proof made after the form opened", () => {
+    expect(freshProof(proof, null)).toBe(proof);
+    expect(freshProof(proof, "2026-12-01T17:59:00.000Z")).toBe(proof);
   });
 });
