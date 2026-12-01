@@ -9,6 +9,8 @@ import { verifyMessage } from "viem";
 import type { PrismaClient } from "@euthyna/db";
 
 import type { Env } from "./env.js";
+import { emailSignUp, passkeySignUp } from "./email-signup.js";
+import { noMail, type SendMail } from "./email.js";
 import { nearSignIn, type NearSignInOptions } from "./near-auth.js";
 import { solanaSignIn } from "./solana-auth.js";
 
@@ -56,13 +58,15 @@ export function deviceKeyRpId(consoleOrigin: string): string {
 
 /**
  * People sign in with their wallet (NEAR, NEP-413 in near-auth.ts; EVM, EIP-4361; Solana in
- * solana-auth.ts) or a key on their device they added once signed in; agents use API keys.
+ * solana-auth.ts) or a passkey, made at sign-up with a verified email or added once signed in;
+ * agents use API keys.
  * The console is served from its own origin; the API origin only hosts `/api/auth`.
  */
 export function buildAuthOptions(
   env: AuthEnvironment,
   database: BetterAuthOptions["database"],
   near?: NearSignInOptions,
+  sendMail: SendMail = noMail,
 ): BetterAuthOptions {
   return {
     database,
@@ -71,6 +75,15 @@ export function buildAuthOptions(
     basePath: "/api/auth",
     trustedOrigins: [env.CONSOLE_ORIGIN],
     emailAndPassword: { enabled: false },
+    // Behind Cloudflare: its header is the client's address (the API refuses anything else).
+    advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip", "fly-client-ip", "x-forwarded-for"] } },
+    rateLimit: {
+      customRules: {
+        "/email/send-code": { window: 600, max: 5 },
+        "/email/verify-code": { window: 600, max: 20 },
+        "/passkey/generate-register-options": { window: 600, max: 20 },
+      },
+    },
     plugins: [
       organization(),
       ...(near ? [nearSignIn(near)] : []),
@@ -82,8 +95,15 @@ export function buildAuthOptions(
           verifyMessage({ address: address as `0x${string}`, message, signature: signature as `0x${string}` }).catch(() => false),
       }),
       solanaSignIn({ origin: env.CONSOLE_ORIGIN }),
-      // Added once signed in (Settings, Security): a key never opens a first session by itself.
-      passkey({ rpID: deviceKeyRpId(env.CONSOLE_ORIGIN), rpName: "Euthyna", origin: env.CONSOLE_ORIGIN }),
+      // A passkey is made at sign-up, after the email is verified (email-signup.ts), or added
+      // once signed in from a fresh session (Settings, Security).
+      emailSignUp({ secret: env.BETTER_AUTH_SECRET, send: sendMail, consoleUrl: env.CONSOLE_ORIGIN }),
+      passkey({
+        rpID: deviceKeyRpId(env.CONSOLE_ORIGIN),
+        rpName: "Euthyna",
+        origin: env.CONSOLE_ORIGIN,
+        registration: passkeySignUp({ secret: env.BETTER_AUTH_SECRET }) as never,
+      }),
       apiKey({
         configId: AGENT_API_KEY_CONFIG_ID,
         references: "user",
@@ -94,6 +114,6 @@ export function buildAuthOptions(
   } satisfies BetterAuthOptions;
 }
 
-export function createAuth(env: AuthEnvironment, client: PrismaClient, near?: NearSignInOptions): MandateAuth {
-  return betterAuth(buildAuthOptions(env, prismaAdapter(client, { provider: "postgresql" }), near)) as unknown as MandateAuth;
+export function createAuth(env: AuthEnvironment, client: PrismaClient, near?: NearSignInOptions, sendMail?: SendMail): MandateAuth {
+  return betterAuth(buildAuthOptions(env, prismaAdapter(client, { provider: "postgresql" }), near, sendMail)) as unknown as MandateAuth;
 }

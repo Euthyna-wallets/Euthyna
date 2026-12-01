@@ -160,6 +160,11 @@
 .kl-entry-ink .kl-label { color: var(--ink-accent); }
 .kl-entry-main { flex: 999 1 520px; min-width: 0; display: flex; justify-content: center; align-items: center; padding: 44px; }
 .kl-entry-form { width: 100%; max-width: 520px; display: flex; flex-direction: column; gap: 22px; }
+.kl-entry-first { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 18px; border-top: 1px solid var(--border); }
+.kl-link { padding: 0; border: 0; background: none; font: 500 12px/1.4 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--accent); cursor: pointer; text-align: left; }
+.kl-link:hover { color: var(--accent-2); text-decoration: underline; text-underline-offset: 3px; }
+.kl-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.kl-link[disabled] { opacity: .45; cursor: not-allowed; }
 .kl-methods { display: flex; flex-direction: column; border: 1px solid var(--border); }
 .kl-method { all: unset; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding: 16px 22px; border-bottom: 1px solid var(--border); cursor: pointer; }
 .kl-method:last-child { border-bottom: 0; }

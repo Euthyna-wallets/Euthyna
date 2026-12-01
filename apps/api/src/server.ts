@@ -20,6 +20,7 @@ import { BaseGasEstimator } from "./base-gas.js";
 import { createApp } from "./app.js";
 import { PrismaPairingStore } from "./pairings.js";
 import { createAuth } from "./auth.js";
+import { cloudflareMail } from "./email.js";
 import { hasFullAccessKey } from "./near-auth.js";
 import { BetterAuthGateway } from "./auth-gateway.js";
 import { loadEnv } from "./env.js";
@@ -64,7 +65,9 @@ const auth = new BetterAuthGateway(createAuth(env, prisma, {
     () => true,
     (error: unknown) => !/does not exist|UNKNOWN_ACCOUNT/i.test(error instanceof Error ? error.message : String(error)),
   ),
-}), prisma);
+}, env.CLOUDFLARE_EMAIL_TOKEN && env.CLOUDFLARE_ACCOUNT_ID
+  ? cloudflareMail({ accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_EMAIL_TOKEN, from: env.EMAIL_FROM })
+  : undefined), prisma);
 const agentProvisioning = new AgentProvisioningService(
   prisma,
   near,
