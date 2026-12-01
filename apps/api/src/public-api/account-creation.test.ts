@@ -12,8 +12,9 @@ import type { AccountDirectory } from "./accounts.js";
 import { ApiError } from "./errors.js";
 import { OWNER_PROOF_RECIPIENT } from "./owner-actions.js";
 
-function fixture(options: { hasAccount?: boolean | string; keyPermission?: unknown; makerError?: Error } = {}) {
+function fixture(options: { hasAccount?: boolean | string; keyPermission?: unknown; makerError?: Error; limits?: { perOrganizationPerDay: number; perDay: number }; used?: Array<{ organizationId: string; usedAt: Date }> } = {}) {
   const challenges = new Map<string, { id: string; organizationId: string; expiresAt: Date; usedAt: Date | null }>();
+  (options.used ?? []).forEach((row, index) => challenges.set(`used-${index}`, { id: `used-${index}`, expiresAt: row.usedAt, ...row }));
   const treasuries: { id: string; organizationId: string; status: string }[] = options.hasAccount ? [{ id: "acc-0", organizationId: "acme", status: typeof options.hasAccount === "string" ? options.hasAccount : "active" }] : [];
   const db = {
     treasury: {
@@ -26,6 +27,8 @@ function fixture(options: { hasAccount?: boolean | string; keyPermission?: unkno
         return row && row.organizationId === where.organizationId && !row.usedAt && row.expiresAt > where.expiresAt.gt ? row : null;
       },
       create: async ({ data }: { data: { id: string; organizationId: string; expiresAt: Date } }) => challenges.set(data.id, { ...data, usedAt: null }),
+      count: async ({ where }: { where: { organizationId?: string; usedAt: { gte: Date } } }) =>
+        [...challenges.values()].filter((row) => row.usedAt && row.usedAt >= where.usedAt.gte && (!where.organizationId || row.organizationId === where.organizationId)).length,
       updateMany: async ({ where, data }: { where: { id: string; organizationId: string; expiresAt: { gt: Date } }; data: { usedAt: Date } }) => {
         const row = challenges.get(where.id);
         if (!row || row.organizationId !== where.organizationId || row.usedAt || row.expiresAt <= where.expiresAt.gt) return { count: 0 };
@@ -55,6 +58,8 @@ function fixture(options: { hasAccount?: boolean | string; keyPermission?: unkno
     accounts,
     { prepare: async (input) => { actions.push(input); return input.signed ? "act-setup" : "act-wallets"; }, relaySigned: async (_org, id) => { relayed.push(id); return { hash: "tx", failure: null }; } },
     "testnet",
+    undefined,
+    options.limits,
   );
   return { service, made, actions, relayed };
 }
@@ -308,5 +313,18 @@ describe("an account whose owners sign its setup once", () => {
     if (again.request.kind !== "message") throw new Error("NEP-413");
     const signed = Buffer.from(key.sign(createHash("sha256").update(serializeNep413({ message: again.request.message, recipient: again.request.recipient, nonce: Buffer.from(again.request.nonce, "base64") })).digest()).signature).toString("base64");
     await expect(limited.service.create("acme", "k", { name: "Acme", challenge: fresh, owners: [{ ...proof, signature: signed }], networks: ["base"], proof: "setup" })).rejects.toMatchObject({ code: "invalid_proof" });
+  });
+});
+
+describe("sponsored account creation is bounded (threat model, DoS)", () => {
+  it("refuses a challenge past an organization's accounts of the day, and past everyone's", async () => {
+    const now = new Date();
+    const recent = new Date(now.getTime() - 3_600_000);
+    const old = new Date(now.getTime() - 2 * 86_400_000);
+    const mine = fixture({ limits: { perOrganizationPerDay: 2, perDay: 10 }, used: [{ organizationId: "acme", usedAt: recent }, { organizationId: "acme", usedAt: recent }, { organizationId: "acme", usedAt: old }] });
+    await expect(mine.service.challenge("acme")).rejects.toMatchObject({ status: 429 });
+    await expect(mine.service.challenge("other")).resolves.toHaveProperty("challenge");
+    const everyone = fixture({ limits: { perOrganizationPerDay: 2, perDay: 2 }, used: [{ organizationId: "a", usedAt: recent }, { organizationId: "b", usedAt: recent }] });
+    await expect(everyone.service.challenge("acme")).rejects.toMatchObject({ status: 429 });
   });
 });

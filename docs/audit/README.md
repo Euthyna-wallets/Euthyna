@@ -21,17 +21,26 @@ integration, the hackathon market, Rob the Agent.
 
 ## Threat model
 
-- **A compromised agent** (prompt injection, stolen key): must not move more than its roles allow,
-  nor change a rule, an owner or the code.
-- **A compromised Euthyna** (API, relayer keys, Fly or Cloudflare account): relays and pays, but
-  holds no right on an account. It can withhold service; it must not move funds or forge an
-  owner's approval.
-- **A phishing page or a compromised site near the console**: must not obtain an owner's approval
-  for something the owner did not mean.
-- **Some owners or guardians compromised**, below their threshold: change nothing alone; above it,
-  the owners' delay leaves time to cancel.
-- **Agents as owners** (`agents_alone`): a person among the owners keeps a veto over anything that
-  would remove it.
+One actor per row: what it can do, what it aims at, what stops it in the code (with its test when
+there is one), what is left, and whether that is in Euthyna's hands. **Outside Euthyna's control**
+marks a risk Euthyna can only reduce or tell its clients about.
+
+| Actor | Capability | Aims at | What stops it (where) | Residual risk | In Euthyna's control |
+|---|---|---|---|---|---|
+| Compromised agent | Holds an agent key; sends any request a role might accept | Move more than its roles allow; change a rule, an owner or the code | Roles checked by the vault (`execute_*`, budgets reserved first); owner changes need owners' signatures (`owner_act`); co-signers never itself (`ERR_SELF_COSIGN`) | Everything its roles allow, within their budgets; swaps at a bad price (A-10) | Yes (roles), the amounts are the client's choice |
+| Agents deciding alone (`agents_alone`) | Reach the owners' threshold | Remove the person, its veto, or the code | Owners' delay ≥ 72 h and `human_veto` over owner changes and upgrades (`agents_deciding_alone_cannot_upgrade…`, A-01) | Anything else agents may do as owners (roles, budgets) | Yes |
+| External attacker, not signed in (API, console) | HTTP requests from anywhere | Enumerate accounts, brute-force codes, forge a session, use the API as a proxy (SSRF), drive a signed-in browser (CSRF) | Cloudflare only (`cloudflare.ts`); SIWE domain and nonce (checked in production, A-12); email codes: 5 tries, 5 codes/h, same answer whatever the address (`email-signup.test.ts`); session cookie `__Secure-…; HttpOnly; Secure; SameSite=Lax` (seen in production); the console API refuses another `Origin` (403, seen in production); webhooks only to public https addresses, pinned, no redirect (`assertPublicWebhook`); no ABI or registry URL is fetched from user input | Rate limits are per process and in memory (`MemoryRateLimiter`): they reset on deploy and multiply with machines | Yes |
+| Phishing site or another `*.euthyna.io` site | Serves content under a subdomain of the passkeys' relying party | Obtain an owner's passkey approval | The vault requires the challenge, user verification and an https origin under `euthyna.io`; better-auth checks the console's exact origin for sign-in | Accepted by design (A-03): any content served under `*.euthyna.io` may obtain an owner approval | Partly: DNS and hosting are Euthyna's, users' browsers are not |
+| Console served compromised (modified JS) | Shows anything, asks wallets to sign anything | Get an owner to sign another action than the one shown | Today, nothing in the vault: it checks the challenge, not the text the owner reads (A-04). EIP-712, Solana and NEP-413 wallets show a text; a passkey shows nothing readable (only the site and the biometric prompt) | Until A-04 ships, an owner by passkey approves blind; with A-04 a wallet shows the vault's own text, a passkey still shows nothing | Yes (A-04, decided) for wallets; for passkeys only by mixing owner kinds |
+| Malicious or upgraded protocol, token or counterparty | Changes a protocol's code behind a permitted address (proxies), issues a hostile token, moves prices | Drain what the vault sends to it, or the vault through approvals | Permissions name exact contracts, functions and arguments; recipient is the vault (`EqualToAvatar`); approvals bounded (`maxApproval`); budgets per period | A permitted protocol that upgrades or is exploited; a swap with `amountOutMinimum` 1 and any fee tier can be sandwiched or routed through a pool the attacker made (A-10) | Partly: protocol code and markets are **outside Euthyna's control** |
+| NEAR MPC network | Holds the threshold key that signs for the vault's EVM, Solana and Hyperliquid wallets, and attests EVM transactions for settlement | Sign what the vault did not ask; attest a transaction that did not happen | The vault asks MPC to sign only payloads it built; settlement trusts MPC's attestation (`verify_foreign_transaction`) | Explicit trust assumption: fewer than the MPC threshold of NEAR's MPC participants collude. If they do, every wallet derived from it is theirs | **Outside Euthyna's control** |
+| DKIM keys, mail provider, keeper | A provider signs mail (or its key leaks); the keeper adds or removes DKIM keys | Pass an email guardian's proof to start a recovery | Proofs checked on chain against keys the keeper added (`contracts/email-recovery`); keeper a DAO (`scripts/dkim-keeper-dao.mjs`); the recovery waits its delay and the owners may cancel it (`CancelRecovery`) | A provider or its leaked key can start a recovery; the owners must notice and cancel within the delay | The keeper yes; the providers **outside Euthyna's control** |
+| Lying or inconsistent RPC | Returns false state or drops transactions | Make the API show wrong balances or states; make it relay against a false state | The vault decides from its own state on NEAR; EVM settlement needs MPC's attestation; endpoints fail over (`endpoints.ts`, `docs/rpc.md`) | Wrong displays and refused or delayed relays; reads are not compared across endpoints | Partly: the endpoints are third parties |
+| Build chain and dependencies | A malicious npm or crate version, a compromised CI action | Ship code that signs or relays something else | Lockfiles; Actions pinned by commit; wasm rebuilt reproducibly and compared (#301); the vault holds no key Euthyna's code could use | A dependency of the console is the console compromised (see that row); the reproducible build proves what was built, not that the code is safe | Yes, with the upstream registries **outside Euthyna's control** |
+| Euthyna insider | Deploys the API and console, holds relayer keys, Fly, Cloudflare, Nomos' owner, a DKIM DAO seat | Move funds, change rules, upgrade vaults | No access key on vaults; owners sign every change; Nomos publishes versions but upgrades are the owners' vote | Serve a modified console (see that row); stop relaying (denial of service); publish a malicious version that owners might vote | Yes (process, keys, reviews) |
+| Malicious human member of a client organization | Holds a console account, perhaps a role or an approver seat | Spend, approve its own requests, change rules | Roles and budgets as for agents; never co-signs its own operation; owner changes need owners' signatures | What its roles and seats allow | The client's choice |
+| Denial of service, griefing | Many sign-ups, requests, owner actions, queued changes | Spend the relayer's NEAR, fill storage, block queues | Sponsored account creation bounded per organization and per day (A-11, `account-creation.test.ts`); agent relays capped per day; owner actions need owners' signatures before any relay; API rate limits | Rate limits in memory (see above); queued rule changes are not capped per vault | Yes |
+| Hyperliquid | Its API is off chain; it orders nonces, holds the books, may reject or delay | Fill at bad prices, refuse a withdrawal, replay | The vault builds and checks each action (asset, side, size, leverage, notional budget, transfers only to the company's address), nonces increasing within ±10 min, `approveAgent` refused, sub-accounts unsupported | Hyperliquid's own solvency, liveness and matching | **Outside Euthyna's control** |
 
 ## Invariants the code holds
 
@@ -60,18 +69,23 @@ integration, the hackathon market, Rob the Agent.
 |---|---|---|---|
 | A-01 | High | While agents decided alone, an **upgrade** waited the rule delay only (60 s on testnet) and the person's veto did not cover it: the agents could replace the code, and every guardrail with it. | Fixed on branch `vault-audit-fixes` (next vault version): it waits the owners' delay and `human_veto` covers it. Test `agents_deciding_alone_cannot_upgrade_the_code_before_a_person_can_veto`. |
 | A-02 | Medium | A NEAR call permission without a budget could attach up to its `max_deposit` to every call: no limit on the NEAR an agent sends that way. | Fixed on branch `vault-audit-fixes`: above 0.01 NEAR the deposit is charged to a budget (vault and SDK). Tests `a_deposit_above_storage_needs_a_budget`, SDK `near-call deposits`. |
-| A-03 | Medium | A passkey's assertion was accepted from **any subdomain** of its relying party; console keys were made for `euthyna.io`, so any other `*.euthyna.io` site (docs, Nia, a Pages preview) could obtain an owner's approval. | Fixed on branch `vault-audit-fixes`: the relying party's own origin only, keys made for the console's host. Keys made for `euthyna.io` before must be added again. Test `a_passkey_needs_its_assertion_its_origin…` (case `https://docs.euthyna.xyz`). |
-| A-04 | Medium | **What the owner reads is not checked.** Each kind of approval carries a free text (NEP-413 message, EIP-712 `action`, Solana text) next to the challenge; the vault checks the challenge, not that the text describes the action. A compromised console could show "Pause the agents" while asking for a change of owners. | Open. The console checks `checkOwnerPayload` before asking for a signature, but that is the code under attack. Fix proposed: the vault derives the text from the action (`describe(action)`) and requires it, so a wallet shows what it signs. Needs a design and a new version. |
-| A-05 | Low | Solana program permissions without a budget let an agent repeat an admitted instruction without a total limit (only each instruction's own data checks). | Open, by design for read-only or self-directed instructions. Recommendation: the console requires a budget on any block that moves value; a per-role rate is a later option. |
-| A-06 | Low | Guardian approvals have no expiry: an approval given long ago for a set of owners stays counted until that recovery completes, the guardians change, or the nonce moves. | Open. Recommendation: expire approvals after the recovery delay doubled. |
+| A-03 | Medium | A passkey's assertion is accepted from **any subdomain** of its relying party (`euthyna.io`). | **Accepted by design** (a future `recovery.euthyna.io` must sign too). Residual risk: any content served under `*.euthyna.io` (an XSS, a taken-over subdomain, a dangling CNAME) can obtain an owner's approval. Measures outside the contract: an inventory of `euthyna.io` DNS records reviewed at each change; no third-party content and no user-hosted pages under `euthyna.io`; a strict CSP on every subdomain; monitoring of CNAMEs that point to services no longer held. |
+| A-04 | Medium (High for passkey owners) | **What the owner reads is not checked.** Each kind of approval carries a free text next to the challenge; the vault checks the challenge only. A compromised console could show "Pause the agents" while asking for a change of owners. A passkey shows no text at all. | Decided: the vault derives the readable text from the action, every kind of signature covers it, the API and the console show that text only, the SDK checks it. In progress on `vault-audit-fixes`, with the next vault version. |
+| A-05 | Low | Solana program permissions without a budget let an agent repeat an admitted instruction without a total limit. | Decided: every block that moves value (Solana, NEAR, EVM, Hyperliquid) needs a cumulative budget per period, refused at the role's creation otherwise. In progress on `vault-audit-fixes`. |
+| A-06 | Low | Guardian approvals have no expiry. | Decided: they expire after 30 days. In progress on `vault-audit-fixes`. |
 | A-07 | Info | The email guardian's subject carries 16 hex characters (64 bits) of the recovery challenge. Reusing a real email for another set of owners needs a 64-bit preimage. | Accepted; to widen if the circuit is rebuilt. |
 | A-08 | Info | WebAuthn sign counters are not checked: a cloned authenticator is not detected. Replay is prevented by single-use challenges. | Accepted; most synced passkeys report 0. |
 | A-09 | Info | `create_vault` names are first come: someone could take a name the API would choose. | Accepted: the API retries with another name. |
+| A-10 | High | **Swaps accept any price.** The Uniswap permissions require `amountOutMinimum > 0` only, and V3's fee tier is free: a compromised agent (or one used by a counterparty) can swap at 1 wei out through a pool it seeded at a fee tier nobody uses, or sandwich itself, losing up to the swap budget each period. | Open. Mitigation now: small swap budgets and a co-signer above a threshold. Fix proposed: pin the pool (fee tier) per pair, and require a minimum output from a price the vault reads (an oracle or a TWAP) rather than from the agent. |
+| A-11 | Medium | **Sponsored account creation was unbounded.** Anyone may sign up, create an organization and open accounts, each paid by Euthyna's relayer (about 0.04 to 0.3 NEAR). | Fixed: at most 3 accounts per organization and 100 in all per 24 hours (`ACCOUNTS_PER_ORGANIZATION_PER_DAY`, `ACCOUNTS_PER_DAY`); test `sponsored account creation is bounded`. |
+| A-12 | Info | The API's rate limits live in each process's memory: a deploy resets them and two machines double them. | Open. Recommendation: a shared counter (PostgreSQL or Cloudflare rate limiting) before mainnet. |
 
 API checks made during the review (no finding):
 
 - Sign-In with Ethereum refuses a message for another domain (401, checked against production with
-  a throwaway key, which left one user without organization there) and uses each nonce once.
+  throwaway keys, which left users without organization there) and uses each nonce once. The session
+  cookie is `__Secure-better-auth.session_token; HttpOnly; Secure; SameSite=Lax` (seen in
+  production); the console API answers 403 to another `Origin`.
 - Sign-in with Solana: the server writes the text (domain, address, nonce, times), the nonce is
   consumed once, the signature is checked with ed25519.
 - Email codes: 6 digits, 10 minutes, 5 tries, 5 codes an hour per address, limits per IP; the
@@ -93,6 +107,6 @@ the version an auditor reviews are those in `deployments/` for that commit.
 
 ## Before the external audit
 
-1. Close A-04 (the vault derives what the owner reads).
-2. Decide A-05 and A-06.
+1. Ship A-04, A-05 and A-06 with the next vault version (`vault-audit-fixes`, after #301).
+2. Decide A-10 (pinned pools and a price floor) and A-12 (shared rate limits).
 3. Freeze a commit, build it reproducibly, and hand this file, the threat model and the tests over.
