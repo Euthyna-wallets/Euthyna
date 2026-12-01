@@ -6,7 +6,7 @@ import { createSiweMessage } from "viem/siwe";
 import { describe, expect, it } from "vitest";
 
 import { buildAuthOptions, type AuthEnvironment } from "./auth.js";
-import { cloudflareMail, codeMail, existingAccountMail, type Mail } from "./email.js";
+import { cloudflareMail, codeMail, existingAccountMail, MailRecipientRefusedError, type Mail } from "./email.js";
 import { MAX_SENDS_PER_HOUR, MAX_TRIES, readSignUpToken, signUpToken } from "./email-signup.js";
 
 const authEnv: AuthEnvironment = {
@@ -284,6 +284,11 @@ describe("emails", () => {
     expect(calls[0]!.url).toBe(`https://api.cloudflare.com/client/v4/accounts/${"0".repeat(32)}/email/sending/send`);
     expect((calls[0]!.init.headers as Record<string, string>).authorization).toBe("Bearer t");
     expect(JSON.parse(String(calls[0]!.init.body))).toMatchObject({ to: "a@example.org", from: { address: "no-reply@notify.euthyna.io", name: "Euthyna" } });
+  });
+
+  it("say so when the address is on the suppression list", async () => {
+    const send = cloudflareMail({ accountId: "0".repeat(32), token: "t", from: "x@y.z", fetch: (async () => new Response(JSON.stringify({ success: false, errors: [{ code: 10205, message: "email.sending.error.email.recipient_suppressed" }] }), { status: 400 })) as typeof fetch });
+    await expect(send({ to: "a@example.org", subject: "s", text: "t", html: "t" })).rejects.toBeInstanceOf(MailRecipientRefusedError);
   });
 
   it("fail loudly when Cloudflare refuses", async () => {
