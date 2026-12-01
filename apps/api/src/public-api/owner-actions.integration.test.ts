@@ -152,6 +152,8 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
         return { hash: outcome.transaction.hash, failure: failed ? JSON.stringify(failed).slice(0, 200) : null };
       },
       act: async () => { throw new Error("this account is its DAO's"); },
+      call: async () => { throw new Error("no guardian here"); },
+      emailRecovery: null,
     };
     const treasury = { id: "acc-1", organizationId: "acme", daoAccountId: ids.dao, vaultAccountId: ids.vault };
     const woken: string[] = [];
@@ -403,6 +405,11 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
         acts.push(outcome.transaction.hash);
         return { hash: outcome.transaction.hash, failure: failed ? JSON.stringify(failed).match(/ERR_[A-Z_]+/)?.[0] ?? "failed" : null };
       },
+      async call(receiver, method, args) {
+        const outcome = await relayer.functionCall({ contractId: receiver, methodName: method, args, gas: 300_000_000_000_000n });
+        return { hash: outcome.transaction.hash, failure: null };
+      },
+      emailRecovery: null,
     };
     const treasury = { id: "acc-m", organizationId: "acme", daoAccountId: ids.vault, vaultAccountId: ids.vault };
     const service = new OwnerActions(memoryDb(treasury), chain, () => new Date(), () => {});
@@ -474,5 +481,27 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     }
     await settle();
     expect((await service.ownersOf("acme", "acc-m"))!.threshold).toBe(2);
+
+    // Guardians: a key, one of one, three hours; behind the owners' 3 s delay, run once due.
+    const guardian = KeyPair.fromRandom("ed25519");
+    await expect(service.setRecovery({ ...base, recovery: { guardians: [{ kind: "email", identity: "11".repeat(32) }], threshold: 1, delay_seconds: 3_600 } })).rejects.toMatchObject({ code: "unsupported" });
+    const setting = (await service.setRecovery({ ...base, recovery: { guardians: [{ kind: "key", public_key: pk(guardian) }], threshold: 1, delay_seconds: 10_800 } }))!;
+    expect((await decide(setting, [keys.bob, keys.carol])).status).toBe("executed");
+    await new Promise((done) => setTimeout(done, 4_000));
+    for (const rule of (await chain.view<{ queue_id: number[]; state: string }[]>(ids.vault, "list_rule_changes", { before: null, limit: 50 }, "optimistic")).filter((entry) => entry.state === "Queued")) {
+      await relayer.functionCall({ contractId: ids.vault, methodName: "execute_rule_change", args: { queue_id: rule.queue_id }, gas: 100_000_000_000_000n });
+    }
+    await settle();
+    expect(await service.recoveryOf("acme", "acc-m")).toMatchObject({ guardians: [{ kind: "key", public_key: pk(guardian) }], threshold: 1, delay_seconds: 10_800, pending: null });
+    // The guardian approves new owners (as a wallet signs the message); the vault queues them.
+    const lost = { owners: [pk(keys.alice)], threshold: 1 };
+    const asked = (await service.recoveryChallenge("acme", "acc-m", lost))!;
+    expect(asked.email).toBeNull();
+    const signature = Buffer.from(guardian.sign(createHash("sha256").update(serializeNep413({ message: asked.key.message, recipient: asked.key.recipient, nonce: Buffer.from(asked.key.nonce, "base64") })).digest()).signature).toString("base64");
+    const approved = (await service.approveRecovery({ organizationId: "acme", accountId: "acc-m", owners: lost, approvals: [{ public_key: pk(guardian), message: asked.key.message, signature }] }))!;
+    expect(approved.recovery).toMatchObject({ pending: { state: "queued" }, nonce: 2 });
+    // The owners cancel it, at once.
+    expect((await decide((await service.cancelRecovery(base))!, [keys.bob, keys.carol])).status).toBe("executed");
+    expect((await service.recoveryOf("acme", "acc-m"))!.pending).toMatchObject({ state: "vetoed" });
   }, 600_000);
 });

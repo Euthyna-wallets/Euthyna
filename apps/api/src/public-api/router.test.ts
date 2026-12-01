@@ -181,6 +181,27 @@ class MemoryActions {
   async setOwnerDelay(input: Record<string, unknown>) {
     return this.record("setOwnerDelay", input);
   }
+  async recoveryOf(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? { guardians: [], threshold: 0, delay_seconds: 0, nonce: 0, pending: null } : null;
+  }
+  async setRecovery(input: Record<string, unknown>) {
+    return this.record("setRecovery", input);
+  }
+  async cancelRecovery(input: Record<string, unknown>) {
+    return this.record("cancelRecovery", input);
+  }
+  async recoveryChallenge(organizationId: string, accountId: string, owners: unknown) {
+    this.calls.push({ method: "recoveryChallenge", input: { owners } });
+    return organizationId === "acme" && accountId === "a1" ? ({ challenge: "ab" } as never) : null;
+  }
+  async approveRecovery(input: Record<string, unknown>) {
+    this.calls.push({ method: "approveRecovery", input });
+    return input.accountId === "a1" ? ({ transaction: "tx" } as never) : null;
+  }
+  async emailGuardian(input: Record<string, unknown>) {
+    this.calls.push({ method: "emailGuardian", input });
+    return input.accountId === "a1" ? { identity: "11", salt: "22", domain: "gmail.com" } : null;
+  }
   async moveToMultisig(input: Record<string, unknown>) {
     const action = this.record("moveToMultisig", input);
     return action && { stage: "adopt" as const, action };
@@ -389,6 +410,28 @@ describe("public API v1", () => {
     expect((await put(admin, { seconds: 3600 }, "delay-0002")).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "setOwnerDelay", input: { seconds: 3600 } });
     expect((await put(admin, { seconds: 91 * 86_400 }, "delay-0003")).status).toBe(400);
+  });
+
+  it("names guardians, cancels a recovery and relays guardians' approvals", async () => {
+    const { call, admin, reader, actions } = await setup();
+    const key = "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp";
+    expect((await call("/accounts/a1/recovery", { key: reader })).status).toBe(200);
+    expect((await call("/accounts/a9/recovery", { key: reader })).status).toBe(404);
+    const put = (body: unknown, idem: string) => call("/accounts/a1/recovery", { method: "PUT", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    expect((await put({ guardians: [{ kind: "key", public_key: key }, { kind: "email", identity: "1".repeat(64) }], threshold: 2, delay_seconds: 259_200 }, "rec-00001")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "setRecovery", input: { recovery: { threshold: 2 } } });
+    // Less than an hour, or more guardians than allowed: refused before anything is asked.
+    expect((await put({ guardians: [{ kind: "key", public_key: key }], threshold: 1, delay_seconds: 60 }, "rec-00002")).status).toBe(400);
+    expect((await call("/accounts/a1/recovery", { method: "DELETE", key: admin, headers: { "idempotency-key": "rec-00003" } })).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "setRecovery", input: { recovery: null } });
+    expect((await call("/accounts/a1/recovery/cancel", { method: "POST", key: admin, headers: { "idempotency-key": "rec-00004" } })).status).toBe(202);
+    const owners = { owners: [key], threshold: 1 };
+    expect((await call("/accounts/a1/recovery/challenge", { method: "POST", key: admin, body: JSON.stringify(owners) })).status).toBe(200);
+    const approvals = await call("/accounts/a1/recovery/approvals", { method: "POST", key: admin, body: JSON.stringify({ owners, approvals: [{ public_key: key, message: "m", signature: "c2ln" }] }) });
+    expect(approvals.status).toBe(200);
+    expect((await call("/accounts/a1/recovery/approvals", { method: "POST", key: admin, body: JSON.stringify({ owners, email: { proof: "cA==", public_inputs: "cA==" } }) })).status).toBe(200);
+    expect((await call("/accounts/a1/recovery/approvals", { method: "POST", key: reader, body: JSON.stringify({ owners, email: { proof: "cA==", public_inputs: "cA==" } }) })).status).toBe(403);
+    expect((await call("/accounts/a1/recovery/email-guardian", { method: "POST", key: admin, body: JSON.stringify({ proof: "cA==", public_inputs: "cA==" }) })).status).toBe(200);
   });
 
   it("asks a DAO to hand its vault over to the owners' keys", async () => {

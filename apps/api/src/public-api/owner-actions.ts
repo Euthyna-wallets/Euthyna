@@ -227,6 +227,10 @@ export interface OwnerChain {
   relay(senderId: string, signedDelegate: string): Promise<{ hash: string; failure: string | null }>;
   /** Sends the owners' approvals to a multisig vault (`owner_act`), Euthyna paying the gas. */
   act(vault: string, args: Record<string, unknown>): Promise<{ hash: string; failure: string | null }>;
+  /** Any call Euthyna relays and pays for (guardians' approvals). */
+  call(receiver: string, method: string, args: Record<string, unknown>): Promise<{ hash: string; failure: string | null }>;
+  /** The email-recovery contract that approves for mailbox guardians, if any. */
+  emailRecovery: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +241,11 @@ export interface OwnerChain {
 export type MultisigAction =
   | { Calls: { calls: { method: string; args: string; gas_tgas: number }[] } }
   | { SetOwners: { owners: { owners: string[]; threshold: number } } }
-  | { SetOwnerDelay: { seconds: string } };
+  | { SetOwnerDelay: { seconds: string } }
+  | { SetRecovery: { recovery: RecoverySettings | null } }
+  | "CancelRecovery";
+export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
+export type RecoverySettings = { guardians: Guardian[]; threshold: number; delay_seconds: string };
 type MultisigProposal = {
   multisig: { action_id: string; expires_at_ns: string; action: MultisigAction; approvals: { public_key: string; signature: string }[] };
 };
@@ -616,7 +624,11 @@ export class OwnerActions {
   /** The vault's entry for the first change the action queued (proposed by the vault itself). */
   private async multisigRuleChange(treasury: Treasury, row: ActionRow, action: MultisigAction): Promise<ActionView["rule_change"]> {
     let change: unknown;
-    if ("Calls" in action) {
+    if (typeof action === "string" || "SetRecovery" in action) {
+      // A cancellation applies at once; guardians wait behind the owners' delay as an owner change.
+      if (typeof action === "string") return null;
+      change = action;
+    } else if ("Calls" in action) {
       const first = action.Calls.calls[0];
       if (!first || first.method !== "queue_rule_change") return null;
       change = (JSON.parse(Buffer.from(first.args, "base64").toString("utf8")) as { change: unknown }).change;
@@ -1019,6 +1031,112 @@ export class OwnerActions {
         calls: [...(upgrade ? [{ method: "queue_rule_change" as const, change: upgrade }] : []), { method: "adopt_owners", owners }],
       }),
     };
+  }
+
+  // ---- Recovery by guardians (contracts/vault/src/recovery.rs) ----
+
+  /** The guardians, the recovery waiting if any, and the nonce approvals are counted at. */
+  async recoveryOf(organizationId: string, accountId: string) {
+    const vault = await this.multisigOf(organizationId, accountId);
+    if (!vault) return null;
+    const id = vault.treasury.vaultAccountId;
+    const [settings, state] = await this.read(() => Promise.all([
+      this.chain.view<RecoverySettings | null>(id, "get_recovery", {}, "optimistic"),
+      this.chain.view<{ nonce: string; pending: number[] | null }>(id, "recovery_state", {}, "optimistic"),
+    ]));
+    let pending: { execute_after: string; state: string } | null = null;
+    if (state.pending) {
+      const rules = await this.read(() => this.chain.view<QueuedRule[]>(id, "list_rule_changes", { before: null, limit: 50 }, "optimistic"));
+      const entry = rules.find((rule) => JSON.stringify((rule as unknown as { queue_id: number[] }).queue_id) === JSON.stringify(state.pending));
+      if (entry) pending = { state: entry.state.toLowerCase(), execute_after: new Date(Number(BigInt(entry.execute_after_ns) / 1_000_000n)).toISOString() };
+    }
+    return {
+      guardians: (settings?.guardians ?? []).map((guardian) => ("Key" in guardian ? { kind: "key" as const, public_key: guardian.Key.public_key } : { kind: "email" as const, identity: guardian.Email.identity, contract: guardian.Email.contract })),
+      threshold: settings?.threshold ?? 0,
+      delay_seconds: settings ? Number(settings.delay_seconds) : 0,
+      nonce: Number(state.nonce),
+      pending,
+    };
+  }
+
+  /** The owners set (or, with null, remove) the guardians; behind the owners' delay. */
+  async setRecovery(input: { organizationId: string; accountId: string; keyId: string; recovery: { guardians: Array<{ kind: "key"; public_key: string } | { kind: "email"; identity: string }>; threshold: number; delay_seconds: number } | null }) {
+    const vault = await this.multisigOf(input.organizationId, input.accountId);
+    if (!vault) return this.notMultisig(input);
+    let recovery: RecoverySettings | null = null;
+    if (input.recovery) {
+      const contract = this.chain.emailRecovery;
+      if (input.recovery.guardians.some((guardian) => guardian.kind === "email") && !contract) throw new ApiError(409, "unsupported", "Mailbox guardians are not offered on this server");
+      if (input.recovery.threshold > input.recovery.guardians.length) throw new ApiError(400, "invalid_request", `threshold: at most ${input.recovery.guardians.length}`);
+      recovery = {
+        guardians: input.recovery.guardians.map((guardian): Guardian => (guardian.kind === "key" ? { Key: { public_key: guardian.public_key } } : { Email: { contract: contract!, identity: guardian.identity.toLowerCase() } })),
+        threshold: input.recovery.threshold,
+        delay_seconds: String(input.recovery.delay_seconds),
+      };
+    }
+    const summary = recovery ? `${recovery.threshold} of ${recovery.guardians.length} guardians may replace the owners after ${input.recovery!.delay_seconds} s` : "Remove the guardians";
+    return this.create({ ...input, kind: "recovery.set", summary, multisig: { SetRecovery: { recovery } } });
+  }
+
+  /** The owners cancel the recovery waiting for its delay, at once. */
+  async cancelRecovery(input: { organizationId: string; accountId: string; keyId: string }) {
+    const vault = await this.multisigOf(input.organizationId, input.accountId);
+    if (!vault) return this.notMultisig(input);
+    return this.create({ ...input, kind: "recovery.cancel", summary: "Cancel the recovery waiting for its delay", multisig: "CancelRecovery" });
+  }
+
+  /** What guardians approve to make `owners` the owners: a key signs it (NEP-413), a mailbox sends it as its subject. */
+  async recoveryChallenge(organizationId: string, accountId: string, owners: VaultOwners) {
+    const vault = await this.multisigOf(organizationId, accountId);
+    if (!vault) return null;
+    const id = vault.treasury.vaultAccountId;
+    const challenge = await this.read(() => this.chain.view<string>(id, "recovery_challenge", { owners }, "optimistic"));
+    return {
+      challenge,
+      key: { message: `Euthyna: recover the account ${accountId} (${challenge.slice(0, 16)})`, recipient: id, nonce: Buffer.from(challenge, "hex").toString("base64") },
+      email: this.chain.emailRecovery ? { subject: `Euthyna recovery vault:${id} ${challenge.slice(0, 16)}`, contract: this.chain.emailRecovery } : null,
+    };
+  }
+
+  /**
+   * Relays guardians' approvals, Euthyna paying the gas: keys' NEP-413 signatures to the vault,
+   * or a mailbox's ZK Email proof to the email-recovery contract, which approves for it. The vault
+   * counts them and queues the new owners once a threshold approved.
+   */
+  async approveRecovery(input: { organizationId: string; accountId: string; owners: VaultOwners; approvals?: Array<{ public_key: string; message: string; signature: string }>; email?: { proof: string; public_inputs: string } }) {
+    const vault = await this.multisigOf(input.organizationId, input.accountId);
+    if (!vault) return null;
+    if (!this.allowRelay(input.organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
+    const id = vault.treasury.vaultAccountId;
+    let outcome: { hash: string; failure: string | null };
+    if (input.email) {
+      const contract = this.chain.emailRecovery;
+      if (!contract) throw new ApiError(409, "unsupported", "Mailbox guardians are not offered on this server");
+      const challenge = (await this.read(() => this.chain.view<string>(id, "recovery_challenge", { owners: input.owners }, "optimistic"))).slice(0, 16);
+      outcome = await this.chain.call(contract, "approve_vault_recovery", { vault: id, owners: input.owners, challenge, proof: input.email.proof, public_inputs: input.email.public_inputs });
+    } else {
+      outcome = await this.chain.call(id, "approve_recovery", { owners: input.owners, approvals: input.approvals ?? [] });
+    }
+    if (outcome.failure) throw new ApiError(422, "relay_refused", `Refused on chain (${outcome.failure}); nothing was approved.`);
+    return { transaction: outcome.hash, recovery: await this.recoveryOf(input.organizationId, input.accountId) };
+  }
+
+  /** The mailbox a ZK Email proof is from (subject `Euthyna guardian vault:<vault>`), to name it a guardian. */
+  async emailGuardian(input: { organizationId: string; accountId: string; proof: string; public_inputs: string }) {
+    const vault = await this.multisigOf(input.organizationId, input.accountId);
+    if (!vault) return null;
+    const contract = this.chain.emailRecovery;
+    if (!contract) throw new ApiError(409, "unsupported", "Mailbox guardians are not offered on this server");
+    try {
+      return await this.chain.view<{ identity: string; salt: string; domain: string }>(contract, "vault_guardian", { vault: vault.treasury.vaultAccountId, proof: input.proof, public_inputs: input.public_inputs });
+    } catch (error) {
+      throw new ApiError(400, "invalid_proof", `The proof was refused: ${String(error).match(/ERR_[A-Z_]+/)?.[0] ?? "see the email-recovery contract"}`);
+    }
+  }
+
+  private async notMultisig(input: { organizationId: string; accountId: string }) {
+    if (!(await this.treasury(input.organizationId, input.accountId))) return null;
+    throw new ApiError(409, "owners_unsupported", "This account's owners are a DAO: move it to its vault's multisig first");
   }
 
   /** How long owner changes wait from now on (0: at once), under the council's veto; itself behind the current delay. */

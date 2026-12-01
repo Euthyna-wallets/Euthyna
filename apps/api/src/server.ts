@@ -239,6 +239,10 @@ const ownerActions = new OwnerActions(prisma, {
   async act(vault, args) {
     return relayOutcome(await near.relayCall(vault, "owner_act", args, 300_000_000_000_000n));
   },
+  async call(receiver, method, args) {
+    return relayOutcome(await near.relayCall(receiver, method, args, 300_000_000_000_000n));
+  },
+  emailRecovery: env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "euthyna-recovery-v7.testnet" : null),
 }, () => new Date(), (vault) => omniroles.notice(vault, "vote"));
 
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
