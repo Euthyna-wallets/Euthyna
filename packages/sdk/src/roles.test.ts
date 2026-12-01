@@ -426,3 +426,15 @@ describe("Wrap ETH role", () => {
     expect(Object.values(budgetsOf(changes(), BASE_SEPOLIA))[0]).toMatchObject({ token: { symbol: "ETH" }, label: "treasury wraps" });
   });
 });
+
+describe("bank payout block", () => {
+  it("gives the role a euro budget (EURC, 6 decimals) and a ceiling, after the role", async () => {
+    const { compileRole: compile, euroPayoutBudgetKey: key, BASE_SEPOLIA: profile } = await import("./roles.js");
+    const changes = compile({ name: "ap", blocks: [{ kind: "bank-payout", budget: { amount: "250.5", periodDays: 7 }, maxPerPayout: "100" }], members: [] }, profile);
+    expect(changes.map((change) => Object.keys(change)[0])).toEqual(["SetAllowance", "SetRole", "SetBankPermission"]);
+    expect(changes[0]).toMatchObject({ SetAllowance: { key: key("ap"), balance: "250500000" } });
+    expect(changes[2]).toEqual({ SetBankPermission: { role: "ap", permission: { allowance: key("ap"), max_per_payout: "100000000" } } });
+    expect(() => compile({ name: "ap", blocks: [{ kind: "bank-payout", budget: { amount: "10", periodDays: 7 }, maxPerPayout: "11" }], members: [] }, profile)).toThrow(/at most its budget/);
+    expect(() => compile({ name: "ap", blocks: [{ kind: "bank-payout", budget: { amount: "10", periodDays: 7 }, maxPerPayout: "1" }, { kind: "bank-payout", budget: { amount: "10", periodDays: 7 }, maxPerPayout: "1" }], members: [] }, profile)).toThrow(/one bank payout block/);
+  });
+});

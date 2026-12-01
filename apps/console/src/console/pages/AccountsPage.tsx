@@ -6,6 +6,7 @@ import { useAccounts } from "../account-context.js";
 import { consoleApi, type Account, type VaultVersion } from "../api.js";
 import { PersonName } from "../people.js";
 import { Address, Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, networkName, when } from "../ui.js";
+import { BankCard } from "./BankCard.js";
 
 function status(account: Account) {
   return account.status === "active" ? <Verdict kind="pass">Active</Verdict> : account.status === "paused" ? <Verdict kind="deny">Paused</Verdict> : <Verdict kind="outline">{account.status}</Verdict>;
@@ -159,6 +160,7 @@ export function AccountPage() {
             </div>
           ))}
         </Card>
+        <BankCard account={data} />
         <Card title={`Roles · ${roles.data?.data.length ?? "…"}`}>
           {roles.data?.data.length ? roles.data.data.map((role) => (
             <div key={role.name} className="kl-kv"><span>{role.name}</span><b>{`${role.members.filter((member) => member.active).length} holder(s)${role.enabled ? "" : " · disabled"}`}</b></div>
