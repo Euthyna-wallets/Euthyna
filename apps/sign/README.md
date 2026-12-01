@@ -13,12 +13,13 @@ says beyond which action to look at.
    tells its opener it is ready, and takes one message: the owner action in clear, the passkey
    signer and the WebAuthn request. Messages from any other origin or window are ignored; the
    console likewise only listens to this window, at this origin.
-2. It computes the challenge from the action itself and refuses a request for any other challenge.
-3. It asks the vault, on NEAR, for the same challenge (`owner_challenge`) and refuses if the vault
-   computes another; for the text the owner reads (`owner_action_text`, audit A-04), falling back
-   to its own reading of the action for a vault older than that view; and for its owners
-   (`get_owners`), refusing a passkey that is not one. For an account not created yet (its first
-   action, at onboarding), there is no vault to ask: the text is read from the action.
+2. It asks the vault, on NEAR, for the text the owner reads (`owner_action_text`, audit A-04).
+   For an account not created yet (its first action, at onboarding), there is no vault to ask: the
+   new vault runs the current version, so the text is derived from the action by the vault's
+   rules. For a vault older than that view, there is no text.
+3. It computes the challenge from the action itself (covering that text, after checking the text is
+   the action's), refuses a request for any other challenge, refuses if the vault computes another
+   (`owner_challenge`), and refuses a passkey that is not one of its owners (`get_owners`).
 4. It shows the vault's account and that text, then asks the passkey (relying party `euthyna.io`,
    which the vault accepts from any https origin under it, audit A-03), hands the assertion back
    to the console, which relays it, and closes.
