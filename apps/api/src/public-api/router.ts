@@ -28,7 +28,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create" | "creationRequest"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "emailGuardianStatus" | "list">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "ruleChanges" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "emailGuardianStatus" | "list">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   /** The account's bank account at the partner (bank.ts); absent: no partner on this server. */
   bank?: Pick<AccountBank, "view" | "startOnboarding" | "openIban" | "rails" | "enableChanges" | "beneficiaryChanges" | "simulateDeposit">;
@@ -241,6 +241,17 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
     if (!account) throw new ApiError(404, "not_found", "No such account");
     return context.json(account);
+  });
+
+  app.get("/accounts/:account_id/wallets", right("read"), async (context) => {
+    const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such account");
+    return context.json({ data: account.wallets });
+  });
+  app.get("/accounts/:account_id/rule-changes", right("read"), async (context) => {
+    const page = await actions().ruleChanges(context.get("integrator").organizationId, context.req.param("account_id") ?? "", limit(context.req.query("limit")), context.req.query("cursor") ?? null);
+    if (!page) throw new ApiError(404, "not_found", "No such account");
+    return context.json(page);
   });
 
   const roles = () => {

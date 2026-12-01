@@ -114,3 +114,34 @@ describe("a signed delegate", () => {
     expect(delegateMismatch(delegate({ actions: [{ other: "transfer" }, delegate().actions[1]!] }), "dao", "alice", calls)).toMatch(/function call/);
   });
 });
+
+describe("rule changes, as the vault lists them", () => {
+  it("reads them newest first, by the vault's sequence, with a cursor to the older ones", async () => {
+    const { OwnerActions } = await import("./owner-actions.js");
+    const asked: unknown[] = [];
+    const db = { treasury: { findFirst: async ({ where }: { where: { id: string } }) => (where.id === "a1" ? { id: "a1", daoAccountId: "d", vaultAccountId: "v.testnet", ownedByVault: true } : null) } };
+    const chain = {
+      view: async (_account: string, method: string, args: Record<string, unknown>) => {
+        asked.push({ method, args });
+        if (method === "rule_sequence") return 5;
+        return [
+          { queue_id: [1, 2], change: { Upgrade: { code_hash: "x" } }, state: "Queued", proposed_by: "v.testnet", queued_at_ns: "1", execute_after_ns: "1764547200000000000", expires_at_ns: "2" },
+          { queue_id: [3], change: "CancelRecovery", state: "Executed", proposed_by: "v.testnet", queued_at_ns: "1", execute_after_ns: "1764547200000000000", expires_at_ns: "2" },
+        ];
+      },
+    };
+    const actions = new OwnerActions(db as never, chain as never);
+    const page = await actions.ruleChanges("acme", "a1", 2, null);
+    expect(asked).toEqual([{ method: "rule_sequence", args: {} }, { method: "list_rule_changes", args: { before: 6, limit: 2 } }]);
+    expect(page).toEqual({
+      data: [
+        { id: "0102", kind: "Upgrade", state: "queued", execute_after: "2025-12-01T00:00:00.000Z", action_id: null },
+        { id: "03", kind: "CancelRecovery", state: "executed", execute_after: "2025-12-01T00:00:00.000Z", action_id: null },
+      ],
+      next_cursor: "4",
+    });
+    expect((await actions.ruleChanges("acme", "a1", 2, "3"))!.next_cursor).toBeNull();
+    expect(await actions.ruleChanges("acme", "zz", 2, null)).toBeNull();
+    await expect(actions.ruleChanges("acme", "a1", 2, "abc")).rejects.toMatchObject({ code: "invalid_cursor" });
+  });
+});
