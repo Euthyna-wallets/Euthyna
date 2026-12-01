@@ -1487,7 +1487,31 @@ export class OwnerActions {
     return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}`, suspend: { member: input.member, roles } });
   }
 
-  /** The payees the owners put on the account's vault: agents may pay them (the vault's "suppliers" list). */
+  /**
+   * The vault's rule changes, newest first, as the vault keeps them (`list_rule_changes`): queued,
+   * executed, vetoed or expired. The cursor is the vault's sequence number to read before.
+   */
+  async ruleChanges(organizationId: string, accountId: string, limit: number, cursor: string | null) {
+    const treasury = await this.treasury(organizationId, accountId);
+    if (!treasury) return null;
+    const id = treasury.vaultAccountId;
+    if (cursor !== null && !/^[1-9][0-9]{0,15}$/.test(cursor)) throw new ApiError(400, "invalid_cursor", "cursor: from a previous page's next_cursor");
+    const take = Math.min(Math.max(1, limit), 50);
+    const start = cursor !== null ? Number(cursor) : Number(await this.read(() => this.chain.view<number | string>(id, "rule_sequence", {}, "optimistic"))) + 1;
+    const rules = await this.read(() => this.chain.view<Array<QueuedRule & { queue_id: number[]; expires_at_ns: string }>>(id, "list_rule_changes", { before: start, limit: take }, "optimistic"));
+    const states = { Queued: "queued", Executed: "executed", Vetoed: "vetoed", Expired: "expired" } as const;
+    return {
+      data: rules.map((rule) => ({
+        id: Buffer.from(rule.queue_id).toString("hex"),
+        kind: typeof rule.change === "string" ? rule.change : Object.keys(rule.change as object)[0] ?? "unknown",
+        state: states[rule.state as keyof typeof states] ?? "expired",
+        execute_after: new Date(Number(BigInt(rule.execute_after_ns) / 1_000_000n)).toISOString(),
+        action_id: null,
+      })),
+      next_cursor: start - take > 1 ? String(start - take) : null,
+    };
+  }
+
   /** The account's roles, those queued included (null: no such account). */
   async roleNames(organizationId: string, accountId: string): Promise<Set<string> | null> {
     const treasury = await this.treasury(organizationId, accountId);

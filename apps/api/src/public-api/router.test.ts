@@ -162,6 +162,10 @@ class MemoryActions {
   async list(organizationId: string, accountId: string) {
     return organizationId === "acme" && accountId === "a1" ? { data: [{ id: "act-1", status: "awaiting_signatures" } as never], unreadable: 0 } : null;
   }
+  async ruleChanges(organizationId: string, accountId: string, limit: number) {
+    if (organizationId !== "acme" || accountId !== "a1") return null;
+    return { data: [{ id: "0102", kind: "Upgrade", state: "queued" as const, execute_after: "2026-12-01T00:00:00.000Z", action_id: null }].slice(0, limit), next_cursor: "3" };
+  }
   signed: unknown[] = [];
   async sign(organizationId: string, id: string, ownerId: string, signed: unknown) {
     this.signed.push(signed);
@@ -362,6 +366,19 @@ describe("public API v1", () => {
     expect(all.data.find((entry) => entry.id === "jito")!.chains).toEqual(["solana:mainnet"]);
     expect((await call("/protocols?network=mainnet", { key: reader })).status).toBe(400);
     expect((await call("/protocols")).status).toBe(401);
+  });
+
+  it("reads an account's wallets and its rule changes", async () => {
+    const { call, reader } = await setup();
+    const wallets = await call("/accounts/a1/wallets", { key: reader });
+    expect(wallets.status).toBe(200);
+    const whole = (await (await call("/accounts/a1", { key: reader })).json()) as { wallets: unknown[] };
+    expect(await wallets.json()).toEqual({ data: whole.wallets });
+    expect((await call("/accounts/zz/wallets", { key: reader })).status).toBe(404);
+    const rules = await call("/accounts/a1/rule-changes?limit=2", { key: reader });
+    expect(rules.status).toBe(200);
+    expect(await rules.json()).toEqual({ data: [{ id: "0102", kind: "Upgrade", state: "queued", execute_after: "2026-12-01T00:00:00.000Z", action_id: null }], next_cursor: "3" });
+    expect((await call("/accounts/zz/rule-changes", { key: reader })).status).toBe(404);
   });
 
   it("asks the owners to move the vault to a published version, and only to one", async () => {

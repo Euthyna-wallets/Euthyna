@@ -76,9 +76,6 @@ tags:
   - name: Bank
     summary: The account's bank account, bank payees and payouts
     description: The account's bank account at Noah (a trusted third party for the fiat side), its bank payees and payouts.
-  - name: Gas
-    summary: What Euthyna pays, and what it quotes
-    description: What Euthyna pays, and what it quotes.
   - name: Webhooks
     summary: Signed events
     description: Signed events.
@@ -2044,57 +2041,6 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
-  /v1/gas/quotes:
-    post:
-      tags: [Gas]
-      operationId: quoteGas
-      summary: What an operation would cost, and who pays it
-      security:
-        - agentKey: []
-        - integratorKey: []
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/OperationRequest'
-      responses:
-        '200':
-          description: The quote
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GasQuote'
-        4XX:
-          $ref: '#/components/responses/Error'
-        5XX:
-          $ref: '#/components/responses/Error'
-
-  /v1/gas/usage:
-    get:
-      tags: [Gas]
-      operationId: gasUsage
-      summary: Gas Euthyna paid for the tenant, by network and period, against its caps (#248)
-      x-rights: [read]
-      parameters:
-        - name: period
-          in: query
-          schema:
-            type: string
-            enum: [day, month]
-            default: month
-      responses:
-        '200':
-          description: The usage
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GasUsage'
-        4XX:
-          $ref: '#/components/responses/Error'
-        5XX:
-          $ref: '#/components/responses/Error'
-
   /v1/webhooks:
     get:
       tags: [Webhooks]
@@ -3867,41 +3813,6 @@ components:
                   reference: { type: string }
                   state: { type: string, enum: [Requested, Transferring, Failed] }
                   error: { type: [string, 'null'] }
-
-    GasQuote:
-      type: object
-      required: [network, estimate, paid_by]
-      properties:
-        network:
-          $ref: '#/components/schemas/Network'
-        estimate:
-          $ref: '#/components/schemas/Amount'
-        paid_by:
-          type: string
-          enum: [euthyna, account]
-          description: Euthyna pays except on Ethereum L1, where it pays for subscribers only, and within the tenant's caps (#248).
-
-    GasUsage:
-      type: object
-      required: [period, data]
-      properties:
-        period:
-          type: string
-        data:
-          type: array
-          items:
-            type: object
-            required: [network, spent, cap]
-            properties:
-              network:
-                $ref: '#/components/schemas/Network'
-              spent:
-                $ref: '#/components/schemas/Amount'
-              cap:
-                description: Null when the tenant has no cap on this network.
-                oneOf:
-                  - $ref: '#/components/schemas/Amount'
-                  - type: 'null'
 
     EventType:
       type: string
