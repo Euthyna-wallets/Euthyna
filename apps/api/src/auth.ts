@@ -10,6 +10,8 @@ import type { PrismaClient } from "@euthyna/db";
 
 import type { Env } from "./env.js";
 import { emailSignUp, passkeySignUp } from "./email-signup.js";
+import { inviteLinks } from "./invite-link.js";
+import type { Invitations } from "./invitations.js";
 import { noMail, type SendMail } from "./email.js";
 import { nearSignIn, type NearSignInOptions } from "./near-auth.js";
 import { solanaSignIn } from "./solana-auth.js";
@@ -67,6 +69,7 @@ export function buildAuthOptions(
   database: BetterAuthOptions["database"],
   near?: NearSignInOptions,
   sendMail: SendMail = noMail,
+  invitations?: Pick<Invitations, "preview" | "accept">,
 ): BetterAuthOptions {
   return {
     database,
@@ -75,6 +78,17 @@ export function buildAuthOptions(
     basePath: "/api/auth",
     trustedOrigins: [env.CONSOLE_ORIGIN],
     emailAndPassword: { enabled: false },
+    // Invitations are links sent by email (invitations.ts, invite-link.ts): the organization
+    // plugin's own, accepted by id, would be a second way in.
+    disabledPaths: [
+      "/organization/invite-member",
+      "/organization/accept-invitation",
+      "/organization/reject-invitation",
+      "/organization/cancel-invitation",
+      "/organization/get-invitation",
+      "/organization/list-invitations",
+      "/organization/list-user-invitations",
+    ],
     // Behind Cloudflare: its header is the client's address (the API refuses anything else).
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip", "fly-client-ip", "x-forwarded-for"] } },
     rateLimit: {
@@ -85,6 +99,8 @@ export function buildAuthOptions(
         "/email/send-code": { window: 600, max: 5 },
         "/email/verify-code": { window: 600, max: 20 },
         "/passkey/generate-register-options": { window: 600, max: 20 },
+        "/invitation/preview": { window: 600, max: 30 },
+        "/invitation/accept-link": { window: 600, max: 10 },
       },
     },
     plugins: [
@@ -100,6 +116,7 @@ export function buildAuthOptions(
       solanaSignIn({ origin: env.CONSOLE_ORIGIN }),
       // A passkey is made at sign-up, after the email is verified (email-signup.ts), or added
       // once signed in from a fresh session (Settings, Security).
+      ...(invitations ? [inviteLinks(invitations)] : []),
       emailSignUp({ secret: env.BETTER_AUTH_SECRET, send: sendMail, consoleUrl: env.CONSOLE_ORIGIN }),
       passkey({
         rpID: deviceKeyRpId(env.CONSOLE_ORIGIN),
@@ -117,6 +134,6 @@ export function buildAuthOptions(
   } satisfies BetterAuthOptions;
 }
 
-export function createAuth(env: AuthEnvironment, client: PrismaClient, near?: NearSignInOptions, sendMail?: SendMail): MandateAuth {
-  return betterAuth(buildAuthOptions(env, prismaAdapter(client, { provider: "postgresql" }), near, sendMail)) as unknown as MandateAuth;
+export function createAuth(env: AuthEnvironment, client: PrismaClient, near?: NearSignInOptions, sendMail?: SendMail, invitations?: Pick<Invitations, "preview" | "accept">): MandateAuth {
+  return betterAuth(buildAuthOptions(env, prismaAdapter(client, { provider: "postgresql" }), near, sendMail, invitations)) as unknown as MandateAuth;
 }

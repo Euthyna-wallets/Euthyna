@@ -65,7 +65,7 @@ export function cloudflareMail(options: CloudflareMailOptions): SendMail {
 const escape = (text: string) => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 
 /** The page every Euthyna email shares: white, one hairline, the brand word, no image, no tracking. */
-function page(title: string, lines: string[], code?: string): string {
+function page(title: string, lines: string[], code?: string, button?: { href: string; label: string }): string {
   const body = lines.map((line) => `<p style="margin:0 0 14px;font:15px/22px -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1a1f2b">${escape(line)}</p>`).join("");
   const codeBlock = code
     ? `<p style="margin:6px 0 22px;padding:14px 18px;border:1px solid #dce3ed;font:500 30px/1 'SF Mono',Menlo,Consolas,monospace;letter-spacing:.3em;color:#0f1115">${escape(code)}</p>`
@@ -76,6 +76,10 @@ function page(title: string, lines: string[], code?: string): string {
     + `<p style="margin:0 0 22px;font:500 18px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;letter-spacing:-.02em;color:#0f1115">Euthyna</p>`
     + `<p style="margin:0 0 18px;font:500 20px/26px -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0f1115">${escape(title)}</p>`
     + codeBlock + body
+    + (button
+      ? `<p style="margin:8px 0 14px"><a href="${escape(button.href)}" style="display:inline-block;padding:12px 18px;background:#2563eb;color:#ffffff;text-decoration:none;font:500 15px/1 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">${escape(button.label)}</a></p>`
+        + `<p style="margin:0 0 14px;font:13px/19px 'SF Mono',Menlo,Consolas,monospace;color:#5b6475;word-break:break-all">${escape(button.href)}</p>`
+      : "")
     + `</td></tr></table></td></tr></table></body></html>`;
 }
 
@@ -106,5 +110,22 @@ export function existingAccountMail(input: { to: string; consoleUrl: string }): 
     subject: "Your Euthyna account",
     text: `${lines.join("\n\n")}\n\nEuthyna\n`,
     html: page("You already have an account", lines),
+  };
+}
+
+/** An invitation to an organization's console: a link that works once, for a few days. */
+export function invitationMail(input: { to: string; link: string; organization: string; inviter: string | null; role: "admin" | "member"; days: number }): Mail {
+  const who = input.inviter ? `${input.inviter} invites you` : "You are invited";
+  const lines = [
+    `${who} to join ${input.organization} on Euthyna, as ${input.role === "admin" ? "an admin" : "a member"} of its console.`,
+    "Open the link, then sign in or create your account, with this email and a passkey or with your wallet.",
+    "The console role gives no right over the organization's accounts: what each account allows is its owners' decision.",
+    `The link works once and expires in ${input.days} days. If you were not expecting it, ignore this email.`,
+  ];
+  return {
+    to: input.to,
+    subject: `Join ${input.organization} on Euthyna`,
+    text: `${lines[0]}\n\n${input.link}\n\n${lines.slice(1).join("\n\n")}\n\nEuthyna\n`,
+    html: page(`Join ${input.organization}`, lines, undefined, { href: input.link, label: "Accept the invitation" }),
   };
 }

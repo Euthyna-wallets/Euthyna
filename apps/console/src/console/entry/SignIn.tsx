@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 
 import { createAccountWithPasskey, sendEmailCode, signInDevice, signInWith, verifyEmailCode, type ChosenWallet } from "../identity.js";
 import type { WalletOption } from "../wallet-discovery.js";
+import { afterSignUp } from "../invite.js";
 import { WalletPicker } from "./WalletPicker.js";
 
 /** The ink band of the entry screens. */
@@ -35,11 +36,14 @@ export function SignIn({
   wallet = signInWith,
   loadWallets,
   signUp = SIGN_UP,
+  invitation,
 }: {
   passkey?: () => Promise<void>;
   wallet?: (chosen: ChosenWallet) => Promise<void>;
   loadWallets?: () => Promise<WalletOption[]>;
   signUp?: SignUpSteps;
+  /** Opened from an invitation link: what it invites to, said instead of the usual lead. */
+  invitation?: string;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -69,7 +73,7 @@ export function SignIn({
           <div>
             <span className="kl-eyebrow">Console</span>
             <h1 style={{ margin: 0, font: "500 40px/1 var(--font-sans)", letterSpacing: "-0.04em", color: "var(--text)" }}>Sign in</h1>
-            <p className="kl-muted" style={{ margin: "12px 0 0" }}>You sign a message: nothing is sent and nothing is paid.</p>
+            <p className="kl-muted" style={{ margin: "12px 0 0" }}>{invitation ?? "You sign a message: nothing is sent and nothing is paid."}</p>
           </div>
           <div className="kl-stack">
             <button type="button" className="kl-btn kl-btn-primary" style={{ minHeight: 48 }} disabled={busy !== null} onClick={() => void run("passkey", passkey)}>
@@ -86,7 +90,7 @@ export function SignIn({
           ) : null}
           <div className="kl-entry-first">
             <p className="kl-muted kl-small" style={{ margin: 0 }}>
-              First time here? You then name your organization and open its first account.
+              {invitation ? "New to Euthyna? Create your account, then accept the invitation." : "First time here? You then name your organization and open its first account."}
             </p>
             <button type="button" className="kl-link" disabled={busy !== null} onClick={() => setCreating(true)}>
               Create an account with your email
@@ -142,7 +146,7 @@ export function EmailSignUp({ steps, onBack }: { steps: SignUpSteps; onBack: () 
     try {
       const token = await steps.verifyCode(sentTo, code);
       await steps.createPasskey(token);
-      window.location.assign("/onboarding");
+      window.location.assign(afterSignUp());
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {

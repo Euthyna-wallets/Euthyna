@@ -38,6 +38,7 @@ import { checkSetupRequest, kitParameters, Onboarding, setupActionId, slugOf, ST
 import { NO_PASSKEY } from "../identity.js";
 import { discoverEvm, missingRegistryIds, registryLogos, safeIcon, walletOptions, withRegistryLogos, type WalletOption } from "../wallet-discovery.js";
 import { SignIn } from "./SignIn.js";
+import { afterSignUp, forgetInvitation, pendingInvitation, rememberInvitation } from "../invite.js";
 import { WalletPicker } from "./WalletPicker.js";
 
 afterEach(() => {
@@ -299,26 +300,33 @@ describe("first setup", () => {
 });
 
 describe("settings", () => {
-  it("lists the people by their wallets and adds one", async () => {
+  it("keeps the organization, the profile and the security; people are in Members", async () => {
     const calls = stubApi({
       "GET /v1/console/people": { data: [{ id: "m1", name: "Ana", role: "owner", wallets: [{ kind: "evm", id: "0xAbC0000000000000000000000000000000000001" }], device_keys: 1, signed_in: true, you: true }] },
-      "POST /v1/console/people": { data: [] },
     });
     wrap(<SettingsPage />, "/settings");
-    // Ana by her name; a click shows her wallets, each short, with a button that copies the whole.
-    await waitFor(() => expect(screen.getByRole("button", { name: "Ana" })).toBeTruthy());
-    expect(screen.queryByText("0xAbC0…0001")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Ana" }));
-    expect(screen.getAllByText("0xAbC000…0001")).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Copy 0xAbC0000000000000000000000000000000000001" })).toBeTruthy();
-    expect(screen.getAllByText("You").length).toBeGreaterThan(0);
     // Her name is hers to change, from Settings.
-    expect((screen.getByPlaceholderText("Ana Ruiz") as HTMLInputElement).value).toBe("Ana");
+    await waitFor(() => expect((screen.getByPlaceholderText("Ana Ruiz") as HTMLInputElement).value).toBe("Ana"));
     expect(screen.getByText("MacBook")).toBeTruthy();
-    fireEvent.change(screen.getByPlaceholderText("0x… · name.near · Solana address"), { target: { value: "lina.near" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add person" }));
-    await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.path === "/v1/console/people")).toBe(true));
-    expect(calls.find((call) => call.method === "POST")!.body).toEqual({ wallet: "lina.near", role: "member" });
+    expect(screen.queryByText("People")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add person" })).toBeNull();
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+  });
+});
+
+describe("invitation links", () => {
+  it("names the invitation on the sign-in page and resumes it after an email sign-up", () => {
+    const token = "A".repeat(43);
+    rememberInvitation("not a token");
+    expect(pendingInvitation()).toBeNull();
+    expect(afterSignUp()).toBe("/onboarding");
+    rememberInvitation(token);
+    expect(afterSignUp()).toBe(`/invite/${token}`);
+    forgetInvitation();
+    expect(pendingInvitation()).toBeNull();
+    wrap(<SignIn invitation="You are invited to join Acme as a member of its console." />);
+    expect(screen.getByText("You are invited to join Acme as a member of its console.")).toBeTruthy();
+    expect(screen.getByText("New to Euthyna? Create your account, then accept the invitation.")).toBeTruthy();
   });
 });
 

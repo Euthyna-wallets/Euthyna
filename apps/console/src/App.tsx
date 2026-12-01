@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { authClient } from "./auth.js";
+import { InvitePage, InviteSignIn } from "./console/entry/InvitePage.js";
 import { Onboarding } from "./console/entry/Onboarding.js";
 import { SignIn } from "./console/entry/SignIn.js";
 import { Shell } from "./console/Shell.js";
@@ -37,10 +38,11 @@ function Gate() {
     enabled: Boolean(session.data),
   });
   if (session.isPending) return <Splash />;
-  if (!session.data) return <SignIn />;
+  const invitation = /^\/invite\/([^/]+)$/.exec(location.pathname)?.[1];
+  if (!session.data) return invitation ? <InviteSignIn token={invitation} /> : <SignIn />;
   if (organizations.isLoading) return <Splash />;
   if (organizations.error) return <Splash error={organizations.error.message} />;
-  if (!organizations.data?.length && location.pathname !== "/onboarding") return <Navigate to="/onboarding" replace />;
+  if (!organizations.data?.length && location.pathname !== "/onboarding" && !invitation) return <Navigate to="/onboarding" replace />;
   return <Outlet />;
 }
 
@@ -73,6 +75,7 @@ export function AppRoutes() {
     <Routes>
       <Route element={<Gate />}>
         <Route path="/onboarding" element={<Onboarding />} />
+        <Route path="/invite/:token" element={<InvitePage />} />
         <Route element={<Shell />}>
           {/* Work: every day. */}
           <Route path="/requests" element={<RequestsPage />} />
