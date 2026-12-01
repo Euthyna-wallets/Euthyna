@@ -9,7 +9,8 @@ import { checkOwnerPayload, describeOwnerAction, ownerChallenge, signRequest, to
 
 import { signNearMessage } from "../wallets.js";
 import { consoleApi, type Action } from "./api.js";
-import { currentSigner, lastKind, signRequestWith, type SignerKind } from "./identity.js";
+import { currentSigner, deviceCredential, lastKind, signRequestWith, type SignerKind } from "./identity.js";
+import { signInWindow } from "./sign-window.js";
 
 /** The action in words, from the action itself rather than from Euthyna's summary. */
 export function actionInClear(action: Action): string[] {
@@ -51,7 +52,12 @@ export async function signOwnerAction(action: Action, sign = signNearMessage, re
     if (!found || found.kind === "delegate") throw new Error(`${owner} is not an owner of this account, or it has signed already.`);
     const { owner_id: _owner, ...request } = found;
     checkRequest(action, owner, request as SignRequest);
-    const { signer: _signer, ...signed } = await signRequestWith(request as SignRequest, owner);
+    const asked = request as SignRequest;
+    // A passkey shows nothing: it signs in the separate window, which shows the action from the vault.
+    const { signer: _signer, ...signed } =
+      asked.kind === "webauthn"
+        ? await signInWindow({ owner_action: action.owner_action, signer: owner, request: asked, credential: deviceCredential(owner) })
+        : await signRequestWith(asked, owner);
     return relay(action.id, owner, signed);
   }
   const payload = action.payloads.find((item) => item.kind === "message");

@@ -226,6 +226,12 @@ export function deviceRpId(hostname = window.location.hostname): string {
 }
 
 type DeviceKey = { signer: string; credential: string };
+
+/** The credential id (base64url) this browser keeps for a device key, if it made it. */
+export function deviceCredential(signer: string): string | undefined {
+  return deviceKeys().find((key) => key.signer === signer)?.credential;
+}
+
 function deviceKeys(): DeviceKey[] {
   try {
     return JSON.parse(storage()?.getItem(DEVICE_KEYS) ?? "[]") as DeviceKey[];

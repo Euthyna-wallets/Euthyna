@@ -12,7 +12,8 @@ import { signNearMessage } from "../../wallets.js";
 import { checkOwnerPayload, ownerChallenge, signRequest, toHex, type OwnerActionInClear, type SignRequest } from "@euthyna/sdk/owner-actions";
 
 import { consoleApi, type Account, type AccountOwnerProof, type AccountSetup, type Kit } from "../api.js";
-import { chooseWallet, chosenWallet, createDeviceKey, currentSigner, signRequestWith, type SignerKind } from "../identity.js";
+import { chooseWallet, chosenWallet, createDeviceKey, currentSigner, deviceCredential, signRequestWith, type SignerKind } from "../identity.js";
+import { signInWindow } from "../sign-window.js";
 import { AgentCredentialsView, NewAgentForm, type AgentCredentials } from "../pages/NewAgentPage.js";
 import { Button, Field } from "../ui.js";
 import { EntryInk } from "./SignIn.js";
@@ -90,7 +91,11 @@ export async function ownerProof(kind: SignerKind, name: string, challenge: stri
   const signer = kind === "device" ? await createDeviceKey(label) : await currentSigner(kind);
   const answer = await consoleApi.creationRequest(name, challenge, signer, setup);
   if (setup) await checkSetupRequest(answer, signer, challenge, setup);
-  const signed = await signRequestWith(answer.request, signer);
+  // The account's first action (wallets and kit) is signed by a passkey in the separate window.
+  const signed =
+    answer.request.kind === "webauthn" && answer.owner_action
+      ? await signInWindow({ owner_action: answer.owner_action, signer, request: answer.request, credential: deviceCredential(signer) })
+      : await signRequestWith(answer.request, signer);
   if (kind !== "device" && signed.signer !== signer) throw new Error(`The wallet signed as ${signed.signer}, not ${signer}`);
   const { signer: _signer, ...rest } = signed;
   return { kind: "signer", signer, ...rest };
