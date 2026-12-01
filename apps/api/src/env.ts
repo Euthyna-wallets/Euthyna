@@ -105,6 +105,9 @@ const schema = z.object({
   DAO_FACTORY_ID: z.string().min(1).default("sputnikv2.testnet"),
   /** Nomos factory: creates company vaults from published versions. */
   NOMOS_ID: z.string().min(1).default("euthyna-accounts.testnet"),
+  /** Accounts Euthyna pays to open over 24 hours: per organization, and in all. */
+  ACCOUNTS_PER_ORGANIZATION_PER_DAY: z.coerce.number().int().min(1).max(1_000).default(3),
+  ACCOUNTS_PER_DAY: z.coerce.number().int().min(1).max(100_000).default(100),
   /** Solana RPC for the company's Solana wallet (devnet on testnet). */
   /** Comma separated, best first; on testnet the public devnet endpoints follow. */
   SOLANA_RPC_URL: z.string().min(1).default("https://api.devnet.solana.com"),

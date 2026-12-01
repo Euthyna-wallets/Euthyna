@@ -278,7 +278,7 @@ const app = createApp({
     idempotency: new PrismaIdempotency(prisma),
     accounts: publicAccounts,
     creation: Object.assign(
-      new AccountCreation(prisma, omniroles, ownerReads, publicAccounts, ownerActions, publicApiNetwork),
+      new AccountCreation(prisma, omniroles, ownerReads, publicAccounts, ownerActions, publicApiNetwork, undefined, { perOrganizationPerDay: env.ACCOUNTS_PER_ORGANIZATION_PER_DAY, perDay: env.ACCOUNTS_PER_DAY }),
       { network: publicApiNetwork, evmChains: omniroles.walletChains() },
     ),
     operations: new PrismaOperations(prisma, publicApiNetwork),

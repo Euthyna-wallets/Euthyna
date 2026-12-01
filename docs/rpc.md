@@ -29,19 +29,21 @@ The API does not call Hyperliquid's API itself: the vault signs actions, and the
 
 ## Free endpoints (checked 2026-12-01)
 
-The official public endpoints all say they are not meant for production. Free tiers that need a
-free account give a key, which goes in the URL: keep those URLs in Fly secrets, never in the repository.
+For now Euthyna uses only free endpoints that need no account. The official public endpoints all
+say they are not meant for production: each chain gets several, of different operators, so that
+one refusing or failing moves the call to the next.
 
-| Chain | No account | Free account (key) |
-|---|---|---|
-| NEAR | FastNEAR `rpc.mainnet.fastnear.com` (500K credits, once), dRPC `near.drpc.org` (about 2,100 CU/s), Intear `rpc.intea.rs`, ZAN `api.zan.top/near-mainnet` (about 20 req/s), NEAR `archival-rpc.mainnet.near.org` (severely rate limited) [1] | BlockPI, GetBlock, NodeReal, NOWNodes (key in the URL) [1] |
-| Ethereum, Arbitrum, Base | Base `mainnet.base.org` and Arbitrum `arb1.arbitrum.io/rpc`: rate limited, no guarantee, not for production [2][3]; dRPC public nodes; PublicNode | Alchemy: 30M compute units a month, 300 CU/s per app [4]; dRPC: 50M CU per 30 days [5] |
-| Solana | `api.mainnet.solana.com`: 100 requests / 10 s per IP, 40 per method, not for production [6] | Helius: 1M credits a month, 10 RPC requests/s [7]; Alchemy [4] |
-| Hyperliquid | API: 1,200 weight a minute per IP; HyperEVM `rpc.hyperliquid.xyz/evm`: 100 requests a minute [8] | |
+| Chain | Endpoints without account |
+|---|---|
+| NEAR | FastNEAR `rpc.mainnet.fastnear.com` (500K credits, once), dRPC `near.drpc.org` (about 2,100 CU/s), Intear `rpc.intea.rs`, ZAN `api.zan.top/near-mainnet` (about 20 req/s), NEAR `archival-rpc.mainnet.near.org` (severely rate limited) [1] |
+| Ethereum, Arbitrum, Base | Base `mainnet.base.org` and Arbitrum `arb1.arbitrum.io/rpc`: rate limited, no guarantee, not for production [2][3]; dRPC public nodes (free plan: public nodes only, rate limited) [5]; PublicNode |
+| Solana | `api.mainnet.solana.com`: 100 requests / 10 s per IP, 40 per method, not for production [6] |
+| Hyperliquid | API: 1,200 weight a minute per IP; HyperEVM `rpc.hyperliquid.xyz/evm`: 100 requests a minute [8] |
 
-To set up before mainnet (each a free account, made by a person): **Alchemy** (EVM, Solana),
-**Helius** (Solana), **dRPC** (EVM, NEAR). With them and the endpoints without account above,
-each chain has at least three endpoints of different providers.
+Not used for now, because they need an account (even a free one): Alchemy (30M compute units a
+month, 300 CU/s per app) [4], Helius (1M credits a month, 10 RPC requests/s) [7], dRPC keys, and the
+NEAR providers whose URL carries a key (BlockPI, GetBlock, NodeReal, NOWNodes) [1]. Adding one
+later is a URL in the chain's list (a Fly secret).
 
 Sources:
 1. [NEAR, RPC providers](https://docs.near.org/api/rpc/providers)
