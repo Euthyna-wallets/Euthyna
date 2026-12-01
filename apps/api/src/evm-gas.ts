@@ -1,10 +1,9 @@
+import { evmTransport, urlList } from "./endpoints.js";
 import {
   AbiDecodingZeroDataError,
   BaseError,
   createPublicClient,
   ExecutionRevertedError,
-  fallback,
-  http,
   type Hex,
   type PublicClient,
 } from "viem";
@@ -19,15 +18,14 @@ export const PUBLIC_RPCS: Record<number, string[]> = {
 };
 
 export function rpcUrls(chainId: number, configured: Array<string | undefined> = []): string[] {
-  return [...new Set([...configured.filter((url): url is string => Boolean(url)), ...(PUBLIC_RPCS[chainId] ?? [])])];
+  // A configured entry may itself be a comma separated list (endpoints.ts).
+  return [...new Set([...configured.flatMap((value) => urlList(value)), ...(PUBLIC_RPCS[chainId] ?? [])])];
 }
 
 /** One client per chain that moves to the next RPC on network errors, never on a revert. */
 export function chainClient(urls: string[]): PublicClient {
   if (urls.length === 0) throw new Error("no RPC configured");
-  return createPublicClient({
-    transport: fallback(urls.map((url) => http(url, { timeout: 10_000, retryCount: 1 })), { retryCount: 0 }),
-  }) as PublicClient;
+  return createPublicClient({ transport: evmTransport(urls) }) as PublicClient;
 }
 
 export type GasCall = { to: Hex; value: bigint; data: Hex; gas?: bigint | undefined };

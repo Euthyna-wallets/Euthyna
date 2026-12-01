@@ -69,6 +69,33 @@ Gmail and Googlemail (`20251104`, `20260707`), Outlook (`selector1`, `selector2`
 testnet only, `yopmail.com` and the end-to-end runs' test domains. `euthyna-recovery-v6.testnet` keeps the
 founders' seats of DAO-owned accounts.
 
+**The keeper as a DAO (2026-12-01).** `euthyna-recovery-v7.testnet` has no way to change its keeper
+(no method, no key), so its replacement is a new deployment whose keeper is a Sputnik DAO
+(`scripts/dkim-keeper-dao.mjs`): the DAO `euthyna-dkim.sputnikv2.testnet` (council
+`euthyna-vaults-owner.testnet` and `euthyna-dkim-b.testnet`, 2 of 2), and
+`recovery.euthyna-vaults-owner.testnet` (no access key, keeper the DAO, 60 s). A DKIM key reaches it
+only through a voted proposal: proposal 0 added the end-to-end test domain's key
+(`ad4a59de…5c07`) once both members approved.
+
+| Step | Account | Transaction |
+|---|---|---|
+| DAO created by `sputnikv2.testnet` | `euthyna-dkim.sputnikv2.testnet` | `FksfX5YaCknm7jYnQmkYCbsVTdt58qpqe81vNUefp1EW` |
+| Recovery contract: create, deploy, `new(keeper = the DAO)`, delete the key, in one transaction | `recovery.euthyna-vaults-owner.testnet` | `6fTa9t5Bg8iAr3HevKzdeGe4zReB4ZNtqqm17ZpsfjAi` |
+| Proposal 0, `add_dkim_key`; approved by the second vote | the DAO | `5huY35gQgpAGcaxPBGjorQ9fKU7NzdFeca5nZcE1skoZ`, `BHbKasiRuBc8d2cSHWjnjyvZwJzrT7xnDiBU9BLD6mKP`, `DLn619rF2wSktRjV7x2w2ZAGPC32sibwuPB5Ryvs8QBK` |
+
+The API still names `euthyna-recovery-v7.testnet` (`VAULT_RECOVERY_CONTRACT_ID`): moving it means
+voting the providers' keys into the new contract first. On mainnet the same script makes the DAO on
+`sputnik-dao.near` with the team's own accounts (each person's, 2 of 3 or more) and deploys the
+recovery contract from the reproducible build, keeper the DAO from the start:
+
+```
+NETWORK=mainnet SIGNER=<team account> NEAR_RPC_URL=<mainnet endpoint> \
+  node scripts/dkim-keeper-dao.mjs create-dao euthyna-dkim <a.near,b.near,c.near> 2
+NETWORK=mainnet SIGNER=<team account> NEAR_RPC_URL=<mainnet endpoint> \
+  node scripts/dkim-keeper-dao.mjs deploy recovery.<team account> euthyna-dkim.sputnik-dao.near 86400 contracts/res/email_recovery.wasm
+# then, for each provider's key: propose-key, and each member: vote
+```
+
 The earlier factory `euthyna-vaults.testnet` keeps serving its versions' code to
 the vaults it created (`contracts/res/nomos_v1_CpT2v3ir.wasm`, the build deployed
 there); they upgrade by fetching it, as before.

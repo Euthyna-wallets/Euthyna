@@ -22,6 +22,16 @@ export function isRateRefusal(status: number | undefined, text: string): RestRea
   return null;
 }
 
+/**
+ * An endpoint that did not reach the chain: refused the connection, failed with a 5xx or a proxy
+ * error. Only for reads: a transaction whose send failed may still have reached the chain, and
+ * resending it elsewhere is left to the caller, which knows its hash.
+ */
+export function isDown(method: string, text: string): boolean {
+  if (method.startsWith("broadcast_tx") || method === "send_tx") return false;
+  return /fetch failed|ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|socket hang up|\b50[0234]\b|Bad Gateway|Service Unavailable|Gateway Time-?out/i.test(text);
+}
+
 /** The host only: a paid endpoint's URL carries its key in the path or the query. */
 export const hostOf = (url: string) => {
   try {
@@ -53,6 +63,7 @@ export class RpcPool {
   rest(url: string, reason: RestReason): void {
     const strikes = (this.state.get(url)?.strikes ?? 0) + 1;
     const ms = reason === "quota" ? REST_MAX_MS : Math.min(RATE_REST_FIRST_MS * 2 ** (strikes - 1), REST_MAX_MS);
+    // A down endpoint rests as a rate refusal does: 30 s, then twice longer each time.
     this.state.set(url, { until: this.now() + ms, strikes });
     console.warn(JSON.stringify({ event: "near.rpc_rest", endpoint: this.urls.indexOf(url), host: hostOf(url), reason, seconds: ms / 1_000 }));
   }
@@ -100,7 +111,8 @@ export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
         return result;
       } catch (error) {
         const cause = (error as { cause?: unknown }).cause;
-        const reason = isRateRefusal(typeof cause === "number" ? cause : undefined, `${String((error as Error).message ?? error)} ${JSON.stringify(cause ?? "")}`);
+        const text = `${String((error as Error).message ?? error)} ${JSON.stringify(cause ?? "")}`;
+        const reason = isRateRefusal(typeof cause === "number" ? cause : undefined, text) ?? (isDown(method, text) ? "down" : null);
         if (!reason) throw error;
         this.pool.rest(url, reason);
       }

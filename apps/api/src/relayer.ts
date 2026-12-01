@@ -1,4 +1,5 @@
-import { bytesToHex, createPublicClient, http, keccak256, TransactionReceiptNotFoundError, type Address, type Hex } from "viem";
+import { bytesToHex, createPublicClient, keccak256, TransactionReceiptNotFoundError, type Address, type Hex } from "viem";
+import { endpointsFor, evmTransport } from "./endpoints.js";
 import type { Env } from "./env.js";
 import { GasTank, type WalletAuthorization } from "./gas-tank.js";
 import { NearClient } from "./near.js";
@@ -11,14 +12,14 @@ export class BaseRelayer {
   private readonly client;
 
   constructor(
-    rpcUrl: string,
+    rpcUrl: string | string[],
     private readonly near: NearClient,
     private readonly gasTank: GasTank | null = null,
     /** The block tag the vault's attestation asks for: `safe` on testnet, `finalized` on mainnet. */
     private readonly settleAt: "safe" | "finalized" = "finalized",
   ) {
     // Chain-agnostic JSON-RPC: the same relayer serves Base and the other EVM chains.
-    this.client = createPublicClient({ transport: http(rpcUrl) });
+    this.client = createPublicClient({ transport: evmTransport(rpcUrl) });
   }
 
   transactionHash(operation: VaultOperation): Hex {
@@ -116,14 +117,18 @@ export class BaseRelayer {
 
 export function createBaseRelayer(env: Env, near: NearClient): BaseRelayer {
   const tank = env.BASE_GAS_TANK_PRIVATE_KEY && env.NEAR_NETWORK_ID === "testnet"
-    ? new GasTank(env.BASE_GAS_TANK_PRIVATE_KEY as `0x${string}`, env.BASE_SEPOLIA_RPC_URL, 84532, BigInt(env.BASE_GAS_TANK_PER_WALLET_DAY_WEI))
+    ? new GasTank(env.BASE_GAS_TANK_PRIVATE_KEY as `0x${string}`, baseSepolia(env), 84532, BigInt(env.BASE_GAS_TANK_PER_WALLET_DAY_WEI))
     : null;
   if (tank) console.info(JSON.stringify({ event: "gas_tank.on", address: tank.address }));
-  return new BaseRelayer(env.BASE_SEPOLIA_RPC_URL, near, tank, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized");
+  return new BaseRelayer(baseSepolia(env), near, tank, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized");
 }
 
 /** Relayers for the other EVM chains a company wallet can act on, by chain id. */
 export function createChainRelayers(env: Env, near: NearClient): Record<number, BaseRelayer> {
-  return { 11155111: new BaseRelayer(env.ETHEREUM_SEPOLIA_RPC_URL, near, null, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized") };
+  return { 11155111: new BaseRelayer(endpointsFor("eip155:11155111", [env.ETHEREUM_SEPOLIA_RPC_URL], network(env)), near, null, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized") };
 }
 
+
+const network = (env: Pick<Env, "NEAR_NETWORK_ID">) => (env.NEAR_NETWORK_ID === "mainnet" ? "mainnet" : "testnet");
+/** Base Sepolia's endpoints: the configured ones, then the public ones. */
+export const baseSepolia = (env: Pick<Env, "NEAR_NETWORK_ID" | "BASE_SEPOLIA_RPC_URL">) => endpointsFor("eip155:84532", [env.BASE_SEPOLIA_RPC_URL], network(env));

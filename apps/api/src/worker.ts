@@ -1,3 +1,4 @@
+import { solanaEndpoints } from "./endpoints.js";
 import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -56,7 +57,7 @@ const notices = vaultNotices(env, prisma);
 // Solana transfers followed to the end, agent online or not: settled when final, freed when lost.
 const solana = new SolanaFollower(
   near,
-  solanaRpc(env.SOLANA_RPC_URL),
+  solanaRpc(solanaEndpoints(env)),
   env.NEAR_TX_INDEXER_URL ?? (env.NEAR_NETWORK_ID === "mainnet" ? "https://tx.main.fastnear.com" : "https://tx.test.fastnear.com"),
 );
 const SOLANA_SWEEP_MS = 60 * 60_000;
