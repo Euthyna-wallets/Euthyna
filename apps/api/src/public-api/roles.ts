@@ -32,6 +32,12 @@ export interface RoleView {
   solana: { asset: string; recipients: string[]; allowance: string }[];
   near: { token: string; receivers: string[]; allowance: string; min_per_transfer: string; max_per_transfer: string }[];
   bank: { allowance: string; max_per_payout: string } | null;
+  /** NEAR contract calls, as the vault holds them (charge allowances in hex). Empty on vaults before protocol roles. */
+  near_calls: unknown[];
+  /** Solana program instructions (addresses base58). */
+  solana_programs: unknown[];
+  hyperliquid: unknown | null;
+  agent_co_signers: boolean;
   delay: { above: string; seconds: number } | null;
   co_sign: { above: string; role: string } | null;
   velocity: { limit: string; window_seconds: number } | null;
@@ -82,6 +88,30 @@ type ChainAllowance = { balance: string; refill: string; max_refill: string; per
 type ChainSolana = { asset: "Sol" | { Spl: { mint: Bytes } }; recipients: Bytes[]; allowance: Bytes };
 type ChainNear = { token: string; receivers: string[]; allowance: Bytes; min_per_transfer: string; max_per_transfer: string };
 type ChainBank = { allowance: Bytes; max_per_payout: string };
+type ChainNearCall = { contract: string; method: string; conditions: unknown[]; max_deposit: string; max_gas_tgas: number; charge: { allowance: Bytes; from: unknown } | null };
+type ChainSolanaProgram = {
+  program: Bytes;
+  discriminator: string;
+  data_len: number | null;
+  account_count: number | null;
+  accounts: { index: number; is: { is: string; value?: Bytes | Bytes[] } }[];
+  writable: number[] | null;
+  data: unknown[];
+  charge: { allowance: Bytes; offset: number } | null;
+};
+type ChainHyperliquid = {
+  assets: number[];
+  is_buy: boolean | null;
+  reduce_only: boolean;
+  max_size: string;
+  max_notional: string;
+  notional_allowance: Bytes | null;
+  max_leverage: number;
+  allow_cross: boolean;
+  allow_cancel: boolean;
+  builders: Bytes[];
+  transfer_allowance: Bytes | null;
+};
 type RuleChange = Record<string, { role?: string; member?: string }>;
 type QueuedRule = { state: string; change: RuleChange };
 
@@ -162,11 +192,17 @@ export function candidates(changes: RuleChange[]): Map<string, Set<string>> {
 export async function readRole(view: VaultView, vault: string, name: string, members: Iterable<string>): Promise<RoleView | null> {
   const role = await view<ChainRole | null>(vault, "get_role", { role: name });
   if (!role) return null;
-  const [memberships, solana, near, bank] = await Promise.all([
+  // A vault before protocol roles has none of these views: read as none.
+  const optional = <T>(method: string, none: T) => view<T>(vault, method, { role: name }).catch(() => none);
+  const [memberships, solana, near, bank, nearCalls, solanaPrograms, hyperliquid, agentCoSigners] = await Promise.all([
     Promise.all([...members].sort().map((member) => view<ChainMembership | null>(vault, "get_membership", { role: name, member }))),
     view<ChainSolana[]>(vault, "get_solana_permissions", { role: name }),
     view<ChainNear[]>(vault, "get_near_permissions", { role: name }),
     view<ChainBank | null>(vault, "get_bank_permission", { role: name }),
+    optional<ChainNearCall[]>("get_near_call_permissions", []),
+    optional<ChainSolanaProgram[]>("get_solana_program_permissions", []),
+    optional<ChainHyperliquid | null>("get_hyperliquid_permission", null),
+    optional<boolean>("get_agent_cosigners", false),
   ]);
   const config = role.config;
 
@@ -177,6 +213,8 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
     }
   }
   for (const permission of [...solana, ...near]) keys.add(hex(permission.allowance));
+  for (const permission of [...nearCalls, ...solanaPrograms]) if (permission.charge) keys.add(hex(permission.charge.allowance));
+  for (const key of [hyperliquid?.notional_allowance, hyperliquid?.transfer_allowance]) if (key) keys.add(hex(key));
   if (bank) keys.add(hex(bank.allowance));
   const allowances = await Promise.all(
     [...keys].sort().map(async (key) => {
@@ -222,6 +260,27 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
       max_per_transfer: permission.max_per_transfer,
     })),
     bank: bank ? { allowance: hex(bank.allowance), max_per_payout: bank.max_per_payout } : null,
+    near_calls: nearCalls.map((p) => ({ ...p, charge: p.charge ? { ...p.charge, allowance: hex(p.charge.allowance) } : null })),
+    solana_programs: solanaPrograms.map((p) => ({
+      ...p,
+      program: base58(p.program),
+      accounts: p.accounts.map((rule) => ({
+        index: rule.index,
+        is: Array.isArray(rule.is.value)
+          ? { ...rule.is, value: typeof rule.is.value[0] === "number" ? base58(rule.is.value as Bytes) : (rule.is.value as Bytes[]).map(base58) }
+          : rule.is,
+      })),
+      charge: p.charge ? { ...p.charge, allowance: hex(p.charge.allowance) } : null,
+    })),
+    hyperliquid: hyperliquid
+      ? {
+          ...hyperliquid,
+          builders: hyperliquid.builders.map(hex),
+          notional_allowance: hyperliquid.notional_allowance ? hex(hyperliquid.notional_allowance) : null,
+          transfer_allowance: hyperliquid.transfer_allowance ? hex(hyperliquid.transfer_allowance) : null,
+        }
+      : null,
+    agent_co_signers: agentCoSigners,
     delay: config.operation_delay_threshold === null ? null : { above: config.operation_delay_threshold, seconds: seconds(config.operation_delay_ns) },
     co_sign: config.co_sign_threshold === null || config.co_signer_role === null ? null : { above: config.co_sign_threshold, role: config.co_signer_role },
     velocity: config.velocity ? { limit: config.velocity.limit, window_seconds: seconds(config.velocity.window_ns) } : null,

@@ -13,6 +13,7 @@ import { useAccounts } from "../account-context.js";
 import { consoleApi, proposed, type Account, type Action, type Kit, type Role, type RoleBlocksInput } from "../api.js";
 import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, duration, short } from "../ui.js";
 import { TryCall } from "./MembersPage.js";
+import { PROTOCOL_TITLES, ProtocolBlockFields, newProtocolBlock, protocolBlockInput, type ProtocolDraft } from "./protocol-blocks.js";
 
 const TOKENS = BASE_SEPOLIA.tokens;
 const tokenName = (address: string) => TOKENS.find((token) => token.address.toLowerCase() === address.toLowerCase())?.symbol ?? short(address, 8);
@@ -120,13 +121,18 @@ export type BlockDraft =
   | { kind: "lending"; protocol: "aave-v3"; token: string; budget: Budget; maxApproval: string }
   | { kind: "wrap"; budget: Budget }
   | { kind: "solana-transfer"; token: string | null; recipients: Array<{ address: string; label: string }>; budget: Budget }
-  | { kind: "near-transfer"; token: string; receivers: Array<{ accountId: string; label: string }>; budget: Budget; maxPerTransfer: string };
+  | { kind: "near-transfer"; token: string; receivers: Array<{ accountId: string; label: string }>; budget: Budget; maxPerTransfer: string }
+  | ProtocolDraft;
 
 const byKind = (symbol: string) => TOKENS.find((token) => token.symbol === symbol)?.address ?? TOKENS[0]!.address;
 
 export function newBlock(kind: BlockDraft["kind"]): BlockDraft {
   const budget = { amount: "100", periodDays: 1 };
   switch (kind) {
+    case "near-call":
+    case "solana-program":
+    case "hyperliquid":
+      return newProtocolBlock(kind);
     case "payments":
       return { kind, token: byKind("USDC"), recipients: [], budget };
     case "swap":
@@ -149,7 +155,15 @@ const BLOCK_TITLES: Record<BlockDraft["kind"], string> = {
   wrap: "Wrap",
   "solana-transfer": "Pay on Solana",
   "near-transfer": "Pay on NEAR",
+  ...PROTOCOL_TITLES,
 };
+
+const isProtocol = (block: BlockDraft): block is ProtocolDraft => block.kind === "near-call" || block.kind === "solana-program" || block.kind === "hyperliquid";
+
+/** The API's block: protocol drafts are read from their text, the others are sent as they are. */
+export function blockInput(block: BlockDraft): unknown {
+  return isProtocol(block) ? protocolBlockInput(block) : block;
+}
 
 /** Lines of "address, label" into a list; a line without a label takes its address as one. */
 function parseList(text: string): Array<{ address: string; label: string }> {
@@ -197,7 +211,8 @@ export function BlockEditor({ block, onChange, onRemove, payees }: { block: Bloc
         <Button size="small" variant="danger" onClick={onRemove}>Remove</Button>
       </div>
       <div className="kl-card-body">
-        <div className="kl-fields">
+        {isProtocol(block) ? <ProtocolBlockFields block={block} onChange={onChange} /> : null}
+        {isProtocol(block) ? null : <div className="kl-fields">
           {block.kind === "payments" ? (
             <>
               <TokenSelect label="Token" value={block.token} onChange={(token) => onChange({ ...block, token })} only={["USDC", "EURC", "TestUSDC"]} />
@@ -231,7 +246,7 @@ export function BlockEditor({ block, onChange, onRemove, payees }: { block: Bloc
               </Field>
               <BudgetFields budget={block.budget} unit={SOLANA_DEVNET.tokens.find((token) => token.mint === block.token)?.symbol ?? "SOL"} onChange={(budget) => onChange({ ...block, budget })} />
             </>
-          ) : (
+          ) : block.kind === "near-transfer" ? (
             <>
               <Field label="Token">
                 <select value={block.token} onChange={(event) => onChange({ ...block, token: event.target.value })}>
@@ -243,8 +258,8 @@ export function BlockEditor({ block, onChange, onRemove, payees }: { block: Bloc
                 <input value={block.maxPerTransfer} inputMode="decimal" onChange={(event) => onChange({ ...block, maxPerTransfer: event.target.value })} />
               </Field>
             </>
-          )}
-        </div>
+          ) : null}
+        </div>}
         {block.kind === "payments" ? (
           <>
             <span className="kl-label">Payees it may pay</span>
@@ -286,12 +301,13 @@ export function BlockEditor({ block, onChange, onRemove, payees }: { block: Bloc
   );
 }
 
-type Safeguards = { delayAbove: string; delayHours: string; coSignAbove: string; coSignRole: string; velocityLimit: string; velocityHours: string };
+type Safeguards = { delayAbove: string; delayHours: string; coSignAbove: string; coSignRole: string; velocityLimit: string; velocityHours: string; agentCoSigners?: boolean };
 
 /** The editor's safeguards as the API takes them; blank fields mean none. */
-export function safeguardsInput(value: Safeguards): Pick<RoleBlocksInput, "delay" | "co_sign" | "velocity"> {
+export function safeguardsInput(value: Safeguards): Pick<RoleBlocksInput, "delay" | "co_sign" | "velocity" | "agent_co_signers"> {
   const hours = (text: string) => Math.round(Number(text) * 3_600);
   return {
+    ...(value.agentCoSigners === undefined ? {} : { agent_co_signers: value.agentCoSigners }),
     delay: value.delayAbove && value.delayHours ? { above: value.delayAbove, seconds: hours(value.delayHours) } : null,
     co_sign: value.coSignAbove && value.coSignRole ? { above: value.coSignAbove, role: value.coSignRole } : null,
     velocity: value.velocityLimit && value.velocityHours ? { limit: value.velocityLimit, window_seconds: hours(value.velocityHours) } : null,
@@ -313,7 +329,12 @@ export function RoleEditorPage() {
   const [safeguards, setSafeguards] = useState<Safeguards>({ delayAbove: "", delayHours: "", coSignAbove: "", coSignRole: "", velocityLimit: "", velocityHours: "" });
   const [tryAgent, setTryAgent] = useState("");
   const propose = useMutation<Action>({
-    mutationFn: () => (raw !== null ? consoleApi.putRoleRaw(account!.id, name, JSON.parse(raw)) : consoleApi.putRoleBlocks(account!.id, name, { blocks, ...safeguardsInput(safeguards) })),
+    mutationFn: async () => {
+      if (raw !== null) return consoleApi.putRoleRaw(account!.id, name, JSON.parse(raw));
+      // Protocol rights the role holds and the new blocks drop are removed, not left behind.
+      const held = role.data ? (role.data.near_calls?.length ?? 0) + (role.data.solana_programs?.length ?? 0) + (role.data.hyperliquid ? 1 : 0) > 0 : false;
+      return consoleApi.putRoleBlocks(account!.id, name, { blocks: blocks.map(blockInput), ...safeguardsInput(safeguards), ...(held ? { clear_protocol_rights: true } : {}) });
+    },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["c-actions", account!.id] }),
   });
   const remove = useMutation<Action>({ mutationFn: () => consoleApi.deleteRole(account!.id, name), onSuccess: () => queryClient.invalidateQueries({ queryKey: ["c-actions", account!.id] }) });
@@ -343,6 +364,9 @@ export function RoleEditorPage() {
                 return <div key={index} className="kl-kv"><span>{lines.title}</span><b className="kl-small">{lines.rules.join(" · ") || "—"}</b></div>;
               })}
               {role.data.evm.length === 0 ? <Empty>No EVM permission.</Empty> : null}
+              {(role.data.near_calls ?? []).map((call, index) => <div key={`nc${index}`} className="kl-kv"><span>NEAR · {call.contract}.{call.method}</span><b className="kl-small">{`${call.conditions.length} condition(s) · ${call.max_gas_tgas} Tgas${call.charge ? " · budget" : ""}`}</b></div>)}
+              {(role.data.solana_programs ?? []).map((program, index) => <div key={`sp${index}`} className="kl-kv"><span>Solana · {short(program.program, 8)}</span><b className="kl-small">{`${program.accounts.length} account rule(s) · ${program.data.length} data rule(s)`}</b></div>)}
+              {role.data.hyperliquid ? <div className="kl-kv"><span>Hyperliquid · assets {role.data.hyperliquid.assets.join(", ")}</span><b className="kl-small">{`${role.data.hyperliquid.reduce_only ? "reduce-only · " : ""}leverage ≤ ${role.data.hyperliquid.max_leverage}`}</b></div> : null}
             </Card>
           ) : null}
           <ErrorLine error={role.error} />
@@ -395,6 +419,10 @@ export function RoleEditorPage() {
                     </select>
                   </Field>
                 </div>
+                <label className="kl-row kl-small">
+                  <input type="checkbox" checked={safeguards.agentCoSigners ?? role.data?.agent_co_signers ?? false} onChange={(event) => setSafeguards({ ...safeguards, agentCoSigners: event.target.checked })} />
+                  Agents holding that role may co-sign (never their own operations)
+                </label>
                 <div className="kl-fields">
                   <Field label="At most"><input value={safeguards.velocityLimit} inputMode="numeric" onChange={(event) => setSafeguards({ ...safeguards, velocityLimit: event.target.value })} /></Field>
                   <Field label="Per hours"><input value={safeguards.velocityHours} inputMode="decimal" onChange={(event) => setSafeguards({ ...safeguards, velocityHours: event.target.value })} /></Field>

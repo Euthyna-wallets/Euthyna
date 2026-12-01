@@ -510,7 +510,10 @@ fn vectors_for_the_sdk() {
             }
         )
     );
-    println!("VECTOR veto {}", v.owner_veto_challenge([5; 32], U64(1_800_000_000_000_000_000)));
+    println!(
+        "VECTOR veto {}",
+        v.owner_veto_challenge([5; 32], U64(1_800_000_000_000_000_000))
+    );
     println!(
         "VECTOR recovery {}",
         v.recovery_challenge(Owners {
