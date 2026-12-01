@@ -1,0 +1,50 @@
+name: Sandbox debug (temporary)
+on:
+  push:
+    branches: [sandbox-debug]
+permissions:
+  contents: read
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    container:
+      image: sourcescan/cargo-near:0.23.0-rust-1.100.0@sha256:265b662a03642196c8a1b97cb8e1bff9156488b584a9e040e9ef1f264e1049f1
+      options: --user 0 --ulimit nofile=65535:65535
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_BUILD_JOBS: '2'
+      RUSTUP_TOOLCHAIN: 1.100.0
+      NEAR_SANDBOX_BIN_PATH: /tmp/mandateos-near-2.14.0/Linux-x86_64/near-sandbox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain and build dependencies
+        run: |
+          apt-get update
+          apt-get install -y pkg-config libssl-dev clang cmake python3 curl
+          rustup component add rustfmt clippy --toolchain 1.100.0
+          rustup target add wasm32-unknown-unknown --toolchain 1.100.0
+          cargo near --version
+          rustc --version
+      - name: Install and verify nearcore 2.14.0 sandbox
+        run: |
+          mkdir -p /tmp/mandateos-near-2.14.0
+          curl --fail --location --silent --show-error https://s3-us-west-1.amazonaws.com/build.nearprotocol.com/nearcore/Linux-x86_64/2.14.0/near-sandbox.tar.gz -o /tmp/near-sandbox.tar.gz
+          echo 'a0ba004218b218bd74351795e7ce2eda4a2b6af5cd3e252bd5e8bfe3c8f2e691  /tmp/near-sandbox.tar.gz' | sha256sum --check
+          tar --no-same-owner -xzf /tmp/near-sandbox.tar.gz -C /tmp/mandateos-near-2.14.0
+          ulimit -n 65535
+          "$NEAR_SANDBOX_BIN_PATH" --version
+      # The wasm under contracts/res are checked by contracts-wasm.yml (reproducible builds);
+      # the sandbox suite below runs those exact bytes.
+      - name: Sandbox logs of the registry test
+        working-directory: contracts
+        env:
+          NEAR_ENABLE_SANDBOX_LOG: "1"
+        run: |
+          ulimit -n 65535
+          cargo test -p tests --test registry -- --test-threads=1 2>&1 | tail -400
+          df -h /tmp . ; free -m
