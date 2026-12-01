@@ -197,6 +197,26 @@ new seed generated in the keystore's TEE, a new Noah key. The earlier project
 | API env | `BANK_SIGNER_URL`, `BANK_SIGNER_HASH`, `BANK_SIGNER_BOX_KEY`, `BANK_SIGNER_PROJECT=euthyna-bank.testnet/bank-signer`, `BANK_SIGNER_SECRETS_OWNER=euthyna-bank.testnet`, `BANK_SIGNER_SECRETS_PROFILE=noah`, `BANK_SIGNER_OUTLAYER_ID=outlayer.testnet` |
 | Vault version | the accounts' vaults run the published vault (`docs/registry.md`), whose bank module is the first version's |
 
+**Setup state (2026-12-01).** Done:
+
+| Step | Reference |
+| --- | --- |
+| Noah sandbox API key created in the Business Dashboard with the enclave's P-256 key attached, so only the enclave can use it (every request is signed) | key kept in the operator's `~/.ops.env` only |
+| `ops.mjs partner-key`: the key stored in profile `noah` of `euthyna-bank.testnet/bank-signer` | NEAR receipt `GUHbrAjkiFbV1bCw4uDt8JdFo1a4zd7XDQAPHw7ENyzr` |
+| `ops.mjs lock`: the row opens for the vaults and build `917d2ce9…` only; the setup reader no longer reads it | NEAR `2tnkHhFmfz4JXGykPaVVoEeT3RUoaMnuCdmPVMRJs6YT` (receipts `Af8vq7Hn…FfM`, `HRYvmTS9…QTm`) |
+| A V2 account made through the API (SIWE owner, `proof: "setup"`), its Base and Solana wallets active | vault `bank-e2e-mx50stqz.euthyna-accounts.testnet`, Base Sepolia `0xC243D89B52699392629da5120eECef08a71780e1` |
+| Its holder onboarding started (`POST …/bank/onboarding`): Noah's hosted page, then Sumsub's | customer `eut-` + sha256(vault) |
+
+Not done: the holder's verification. Noah documents no automatic approval in sandbox for hosted
+onboarding (`POST /sandbox/verification-model` only switches between `Standard` and
+`RegulatedReliance`), and Sumsub's sandbox, though it runs "no real checks", still reads the
+identity document: a made-up image is refused ("difficult to read"). Two ways forward, both outside
+the code: a person finishes the hosted page with a real or Sumsub-provided test document, or the
+operator switches the sandbox business to `RegulatedReliance` and creates the customer with
+`PUT /customers/{id}` (business data, `upsertBusiness`) using the API's own Noah key, then back to
+`Standard`. Until then IBAN, simulated deposit, payouts, sealed payee, `bank-payout` role and the
+refusals are not exercised on a V2 account (the first version's run above covers them).
+
 ## Limits
 
 - Sandbox only. Production needs Noah's production keys, a signed Noah key for the enclave, and the
