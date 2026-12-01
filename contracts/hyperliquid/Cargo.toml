@@ -1,0 +1,22 @@
+[package]
+name = "hyperliquid"
+description = "HyperCore actions as the vault signs them: strict parsing, msgpack and EIP-712 exactly as Hyperliquid's official SDK computes them."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# no_std with alloc: the crate builds into the vault's wasm.
+serde = { version = "1.0", default-features = false, features = ["alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["alloc"] }
+sha3 = { workspace = true, default-features = false }
+
+[dev-dependencies]
+hex.workspace = true
+k256.workspace = true
+sha3.workspace = true
+serde_json.workspace = true
