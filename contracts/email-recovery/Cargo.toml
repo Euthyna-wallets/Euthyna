@@ -30,3 +30,4 @@ num-bigint = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 near-sdk = { workspace = true, features = ["unit-testing"] }
+k256.workspace = true

@@ -11,8 +11,9 @@
 //! cancel it; after that the other founders vote, as for any member change. Nothing here
 //! changes a seat: the DAO's vote does.
 //!
-//! The account is deployed without access keys. The keeper (a DAO on mainnet) can only add and
-//! remove DKIM keys; it cannot touch enrollments or recoveries.
+//! The account is deployed without access keys. Its keepers (EVM wallets with a threshold, see
+//! `keepers.rs`) can only add and remove DKIM keys, an added key waiting 7 days before a proof may
+//! use it; they cannot touch enrollments or recoveries.
 
 use near_sdk::json_types::{Base64VecU8, U64};
 use near_sdk::store::IterableMap;
@@ -23,6 +24,11 @@ use num_bigint::BigUint;
 use ultrahonk_no_std::{ProofType, verify};
 
 mod hooks;
+mod keepers;
+
+pub use keepers::{
+    KEY_DELAY_NS, KeeperApproval, KeeperChange, KeeperRequest, KeepersView, PendingKey,
+};
 
 /// The verification key of `circuits/email-recovery` (zero-knowledge, Keccak transcript).
 /// Written by `circuits/email-recovery/build.mjs`; a new circuit means a new contract.
@@ -101,7 +107,9 @@ struct Stated {
 #[near(contract_state)]
 #[derive(PanicOnDefault)]
 pub struct EmailRecovery {
-    keeper_id: AccountId,
+    keepers: Vec<[u8; 20]>,
+    keeper_threshold: u8,
+    keeper_nonce: u64,
     delay_ns: u64,
     /// Domain → sha256 of the DKIM key as the circuit takes it (modulus and redc limbs).
     dkim: IterableMap<String, Vec<[u8; 32]>>,
@@ -109,63 +117,75 @@ pub struct EmailRecovery {
     enrollments: IterableMap<AccountId, Vec<Enrollment>>,
     /// DAO → its recoveries, newest last.
     recoveries: IterableMap<AccountId, Vec<Recovery>>,
+    /// Keys added by the keepers, usable once their wait is over.
+    pending: Vec<PendingKey>,
+}
+
+/// A DKIM key set at init: usable at once.
+#[near(serializers = [json])]
+pub struct InitialKey {
+    pub domain: String,
+    pub modulus_hex: String,
 }
 
 #[near]
 impl EmailRecovery {
     #[init]
-    pub fn new(keeper_id: AccountId, delay_seconds: U64) -> Self {
+    pub fn new(
+        keepers: Vec<String>,
+        threshold: u8,
+        delay_seconds: U64,
+        keys: Vec<InitialKey>,
+    ) -> Self {
         require!(delay_seconds.0 >= 60, "ERR_DELAY_TOO_SHORT");
-        Self {
-            keeper_id,
+        let mut this = Self {
+            keepers: keepers::checked_keepers(&keepers, threshold),
+            keeper_threshold: threshold,
+            keeper_nonce: 0,
             delay_ns: delay_seconds.0 * 1_000_000_000,
             dkim: IterableMap::new(Key::Dkim),
             enrollments: IterableMap::new(Key::Enrollments),
             recoveries: IterableMap::new(Key::Recoveries),
+            pending: Vec::new(),
+        };
+        for key in keys {
+            let domain = keepers::checked_domain(&key.domain);
+            let hash = key_hash_of_modulus(&key.modulus_hex);
+            let list = this.dkim.entry(domain.clone()).or_default();
+            if !list.contains(&hash) {
+                list.push(hash);
+            }
+            event(
+                "dkim_key_added",
+                &serde_json::json!({ "domain": domain, "key_hash": hex::encode(hash), "usable_at_ns": U64(env::block_timestamp()) }),
+            );
         }
+        this
     }
 
-    // ---- DKIM keys (keeper) -------------------------------------------------------------
+    // ---- DKIM keys ----------------------------------------------------------------------
 
-    /// Adds a 2048-bit RSA DKIM key (hex modulus) for a domain. Keeper only.
-    pub fn add_dkim_key(&mut self, domain: String, modulus_hex: String) -> String {
-        self.only_keeper();
-        let domain = domain.to_ascii_lowercase();
-        require!(
-            !domain.is_empty() && domain.len() <= MAX_DOMAIN,
-            "ERR_DOMAIN"
-        );
-        let hash = key_hash_of_modulus(&modulus_hex);
-        let keys = self.dkim.entry(domain.clone()).or_default();
-        if !keys.contains(&hash) {
-            keys.push(hash);
-        }
-        let hash = hex::encode(hash);
-        event(
-            "dkim_key_added",
-            &serde_json::json!({ "domain": domain, "key_hash": hash }),
-        );
-        hash
-    }
-
-    /// Removes a DKIM key (for instance one the provider revoked). Keeper only.
-    pub fn remove_dkim_key(&mut self, domain: String, key_hash: String) {
-        self.only_keeper();
-        let domain = domain.to_ascii_lowercase();
-        if let Some(keys) = self.dkim.get_mut(&domain) {
-            keys.retain(|key| hex::encode(key) != key_hash);
-        }
-        event(
-            "dkim_key_removed",
-            &serde_json::json!({ "domain": domain, "key_hash": key_hash }),
-        );
-    }
-
+    /// The keys a proof may use now for `domain`: set at init, or added and past their wait.
     pub fn dkim_keys(&self, domain: String) -> Vec<String> {
-        self.dkim
-            .get(&domain.to_ascii_lowercase())
+        let domain = domain.to_ascii_lowercase();
+        let now = env::block_timestamp();
+        let mut keys: Vec<String> = self
+            .dkim
+            .get(&domain)
             .map(|keys| keys.iter().map(hex::encode).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        keys.extend(
+            self.pending
+                .iter()
+                .filter(|key| key.domain == domain && now >= key.usable_at_ns.0)
+                .map(|key| key.key_hash.clone()),
+        );
+        keys
+    }
+
+    /// Every domain with a key set at init (added keys are in `pending_dkim_keys`).
+    pub fn dkim_domains(&self) -> Vec<String> {
+        self.dkim.keys().cloned().collect()
     }
 
     // ---- Enrollment --------------------------------------------------------------------
@@ -401,10 +421,6 @@ impl EmailRecovery {
         )
     }
 
-    pub fn keeper_id(&self) -> AccountId {
-        self.keeper_id.clone()
-    }
-
     pub fn delay_seconds(&self) -> U64 {
         U64(self.delay_ns / 1_000_000_000)
     }
@@ -422,13 +438,6 @@ impl EmailRecovery {
 }
 
 impl EmailRecovery {
-    fn only_keeper(&self) {
-        require!(
-            env::predecessor_account_id() == self.keeper_id,
-            "ERR_KEEPER_ONLY"
-        );
-    }
-
     /// Cheap checks first (subject, key), then the proof.
     fn check(&self, proof: &[u8], public_inputs: &[u8], expected_subject: &str) -> Stated {
         require!(proof.len() <= MAX_PROOF_BYTES, "ERR_PROOF_SIZE");
@@ -438,11 +447,10 @@ impl EmailRecovery {
             stated.subject.trim().to_ascii_lowercase() == expected_subject,
             "ERR_WRONG_SUBJECT"
         );
-        let known = self
-            .dkim
-            .get(&stated.domain)
-            .is_some_and(|keys| keys.contains(&stated.key_hash));
-        require!(known, "ERR_DKIM_KEY_UNKNOWN");
+        require!(
+            self.key_usable(&stated.domain, &stated.key_hash),
+            "ERR_DKIM_KEY_UNKNOWN"
+        );
         if verify::<hooks::NearHooks>(VK, &ProofType::ZK(proof.to_vec().into_boxed_slice()), &pubs)
             .is_err()
         {

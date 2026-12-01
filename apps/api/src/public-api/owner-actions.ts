@@ -437,6 +437,9 @@ const PROPOSAL_STATES: Record<string, ActionView["status"]> = {
 };
 
 export class OwnerActions {
+  /** Mailbox guardians proved by email (recovery/inbound.ts), when this server receives them. */
+  mailboxes: { guardianOf(vault: string): { identity: string; domain: string; proved_at: string } | null; guardianInstructions(vault: string): { to: string; subject: string } } | null = null;
+
   constructor(
     private readonly db: PrismaClient,
     private readonly chain: OwnerChain,
@@ -1362,6 +1365,18 @@ export class OwnerActions {
     } catch (error) {
       throw new ApiError(400, "invalid_proof", `The proof was refused: ${String(error).match(/ERR_[A-Z_]+/)?.[0] ?? "see the email-recovery contract"}`);
     }
+  }
+
+  /**
+   * How a mailbox becomes one of the account's guardians: the email it sends, and the mailbox
+   * last proved that way (its salted hash and domain, never its address), for the owners to name.
+   */
+  async emailGuardianStatus(organizationId: string, accountId: string) {
+    const vault = await this.multisigOf(organizationId, accountId);
+    if (!vault) return null;
+    if (!this.mailboxes || !this.chain.emailRecovery) throw new ApiError(409, "unsupported", "Mailbox guardians are not offered on this server");
+    const id = vault.treasury.vaultAccountId;
+    return { ...this.mailboxes.guardianInstructions(id), contract: this.chain.emailRecovery, proved: this.mailboxes.guardianOf(id) };
   }
 
   private async notMultisig(input: { organizationId: string; accountId: string }) {

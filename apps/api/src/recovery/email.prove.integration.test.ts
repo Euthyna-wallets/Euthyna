@@ -45,3 +45,18 @@ describe.skipIf(!prove)("ZK Email proofs, proved and verified for real", () => {
     }
   }, 400_000);
 });
+
+describe.skipIf(!prove)("an email received at the recovery address, proved by the server", () => {
+  it("proves with the vault's salt and the key the contract accepts, and nothing else", async () => {
+    const { proveEmail: proveReceived } = await import("./prover.js");
+    const { guardianSalt, guardianSubject, dkimKeyHash, modulusFromDkimRecord } = await import("@euthyna/sdk/email-proof");
+    const mail = testMailDomain();
+    const vault = "acme.euthyna-accounts.testnet";
+    const eml = await signedEmail(mail, "guardian@mail.euthyna-test.dev", guardianSubject(vault));
+    const keyHash = await dkimKeyHash(modulusFromDkimRecord(mail.record));
+    const keys = async () => [mail.record];
+    const proved = await proveReceived(eml, await guardianSalt(vault), keys, async (_domain, hash) => hash === keyHash);
+    expect(proved).toMatchObject({ domain: "mail.euthyna-test.dev", subject: guardianSubject(vault) });
+    await expect(proveReceived(eml, await guardianSalt(vault), keys, async () => false)).rejects.toMatchObject({ code: "unknown_key" });
+  }, 400_000);
+});

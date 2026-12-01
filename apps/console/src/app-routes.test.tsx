@@ -41,4 +41,15 @@ describe("app.euthyna.io", () => {
       cleanup();
     }
   });
+
+  it("opens the recovery pages without signing in: whoever lost the keys cannot sign in", () => {
+    session.current = { isPending: false, data: null };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+    at("/recover");
+    expect(screen.getByRole("heading", { name: "Recover an account" })).toBeTruthy();
+    cleanup();
+    at("/recovery/keys");
+    expect(screen.getByRole("heading", { name: "DKIM keys" })).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
 });
