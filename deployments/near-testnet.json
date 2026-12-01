@@ -250,5 +250,19 @@
       "from": "Dn5dCJYunFJVzuwUknEAgZ5XV29wt4z6mZTRAPFFVkP",
       "txs": ["nje9z6KhfqFvXzbxdCkUyq9nvVhqa5trPqWgdayzdD5", "HioVBghVAVekdNEFt9uRWWMw4qyGk5B6VowsdhX56wYy", "8QFGkxoDgUvVszCLCzjuuyHbW6fP2usUnBkfkUbG3VUU"]
     }
+  },
+  "reproducible_vault_protocol_roles": {
+    "observed_at": "2026-12-01T12:20:00+01:00",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "6HBBi1kxYAkQSvbdgzBpGyJWEWTe1Juf3CbMMAQQyfBX",
+    "wasm_size": 1148180,
+    "sha256_hex": "4e6f3e4c00079731ca620797cc799d2ebdc311f20227b76da1aa7ec10badfa8a",
+    "source_commit": "0239018476428a959732296a363e410bb048ae30",
+    "publish_tx": "CRtP4mCkuvWHNdJKa7YJCnSnwvK5ETy118DXyUzyHBiB",
+    "upgrade_check": {
+      "vault": "repro2e1acd.euthyna-accounts.testnet",
+      "from": "54n3Tt1xPnPn4voY3aRTgwcmF1MD1qQx762Cm97m2iRD",
+      "txs": ["DvhFosbRJ7cchVfBB8oMj2aFcsMFrRkdsYztGbJpWkMh", "CSyFnfBJ2v3gfHYbwADUu2Auk1W421craf7duHdkqr6z", "Y9D6RGTYZjBxpwNi5dxDLZaD8snSHBxPUCyQwM1XqGG"]
+    }
   }
 }
