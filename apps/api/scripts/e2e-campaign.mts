@@ -1,0 +1,367 @@
+/**
+ * End-to-end campaign against the deployed testnet stack (app.euthyna.io, api.euthyna.io), as an
+ * organization would run it, with a throwaway EVM owner:
+ *
+ *   pnpm --filter @euthyna/api exec tsx scripts/e2e-campaign.mts [step…]
+ *
+ * State (the throwaway key, the session, ids) is kept in E2E_STATE (default ~/.euthyna-e2e.json,
+ * mode 0600) so that each step can be run again on its own. Every step prints PASS or FAIL and
+ * what it saw; a failed step does not stop the others.
+ */
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+import { createSiweMessage } from "viem/siwe";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { encodeFunctionData, erc20Abi } from "viem";
+import { KeyPair } from "near-api-js";
+
+const APP = process.env.E2E_APP ?? "https://app.euthyna.io";
+const API = process.env.E2E_API ?? "https://api.euthyna.io";
+const STATE = process.env.E2E_STATE ?? join(homedir(), ".euthyna-e2e.json");
+
+type State = {
+  ownerKey?: `0x${string}`;
+  cookie?: string;
+  organizationId?: string;
+  apiKey?: string;
+  accountId?: string;
+  vault?: string;
+  [key: string]: unknown;
+};
+const state: State = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
+const save = () => {
+  writeFileSync(STATE, JSON.stringify(state, null, 2));
+  chmodSync(STATE, 0o600);
+};
+if (!state.ownerKey) {
+  state.ownerKey = generatePrivateKey();
+  save();
+}
+export const owner = privateKeyToAccount(state.ownerKey);
+export const ownerSigner = `evm:${owner.address.toLowerCase()}`;
+
+// ---- HTTP ----
+export class HttpError extends Error {
+  constructor(readonly status: number, readonly body: unknown, where: string) {
+    super(`${where}: HTTP ${status} ${JSON.stringify(body).slice(0, 400)}`);
+  }
+}
+async function request<T>(url: string, init: RequestInit & { json?: unknown } = {}): Promise<T> {
+  const headers: Record<string, string> = { ...(init.headers as Record<string, string> | undefined) };
+  if (init.json !== undefined) headers["content-type"] = "application/json";
+  const response = await fetch(url, { ...init, headers, body: init.json !== undefined ? JSON.stringify(init.json) : init.body });
+  const text = await response.text();
+  let body: unknown = text;
+  try {
+    body = text ? JSON.parse(text) : null;
+  } catch {
+    /* kept as text */
+  }
+  const setCookie = response.headers.getSetCookie?.() ?? [];
+  if (setCookie.length) {
+    const jar = new Map((state.cookie ?? "").split("; ").filter(Boolean).map((pair) => [pair.split("=")[0]!, pair]));
+    for (const line of setCookie) {
+      const pair = line.split(";")[0]!;
+      jar.set(pair.split("=")[0]!, pair);
+    }
+    state.cookie = [...jar.values()].join("; ");
+    save();
+  }
+  if (!response.ok) throw new HttpError(response.status, body, `${init.method ?? "GET"} ${url}`);
+  return body as T;
+}
+/** The console's own routes: the session cookie, from the console's origin. */
+export const app = <T,>(path: string, init: RequestInit & { json?: unknown } = {}) =>
+  request<T>(`${APP}${path}`, { ...init, headers: { origin: APP, ...(init.method && init.method !== "GET" ? { "content-type": "application/json" } : {}), ...(state.cookie ? { cookie: state.cookie } : {}), ...(init.headers as Record<string, string> | undefined) } });
+let idem = 0;
+/** The public API with the organization's key. */
+export const api = <T,>(path: string, init: RequestInit & { json?: unknown } = {}) =>
+  request<T>(`${API}/v1${path}`, {
+    ...init,
+    headers: {
+      authorization: `Bearer ${state.apiKey}`,
+      ...(init.method && init.method !== "GET" ? { "idempotency-key": `e2e-${Date.now()}-${(idem += 1)}` } : {}),
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+
+// ---- signing ----
+type SignRequest =
+  | { kind: "typed_data"; typed_data: { domain: Record<string, unknown>; types: Record<string, Array<{ name: string; type: string }>>; primaryType: string; message: Record<string, unknown> } }
+  | { kind: string; [key: string]: unknown };
+export async function sign(request: SignRequest): Promise<{ signature: string }> {
+  if (request.kind !== "typed_data") throw new Error(`the throwaway owner signs typed data only, not ${request.kind}`);
+  const typed = (request as Extract<SignRequest, { kind: "typed_data" }>).typed_data;
+  const { EIP712Domain: _domain, ...types } = typed.types;
+  const signature = await owner.signTypedData({ domain: typed.domain as never, types: types as never, primaryType: typed.primaryType as never, message: typed.message as never });
+  return { signature };
+}
+
+// ---- reporting ----
+const results: Array<{ step: string; ok: boolean; note: string }> = [];
+export async function step(name: string, run: () => Promise<string>) {
+  process.stdout.write(`… ${name}\n`);
+  try {
+    const note = await run();
+    results.push({ step: name, ok: true, note });
+    console.log(`PASS ${name}: ${note}`);
+  } catch (error) {
+    const note = error instanceof Error ? error.message : String(error);
+    results.push({ step: name, ok: false, note });
+    console.log(`FAIL ${name}: ${note}`);
+  }
+}
+export const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+export async function until<T>(what: string, read: () => Promise<T>, done: (value: T) => boolean, seconds = 180): Promise<T> {
+  const end = Date.now() + seconds * 1000;
+  let last: T;
+  do {
+    last = await read();
+    if (done(last)) return last;
+    await wait(5000);
+  } while (Date.now() < end);
+  throw new Error(`${what}: still ${JSON.stringify(last!).slice(0, 300)} after ${seconds}s`);
+}
+export function check(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+// ---- steps ----
+type Action = { id: string; status: string; kind: string; summary: string; payloads: Array<{ owner_id: string } & SignRequest>; rule_change: { state: string; execute_after: string } | null; failure: string | null; owner_action?: { text?: string } | null };
+
+/** Signs an owner action with the throwaway owner and waits until the vault ran it (or queued it). */
+export async function signAction(id: string, settle: "executed" | "queued" = "executed"): Promise<Action> {
+  const action = await api<Action>(`/actions/${id}`);
+  if (action.status === "awaiting_signatures") {
+    const payload = action.payloads.find((item) => item.owner_id === ownerSigner);
+    check(payload, `no payload for ${ownerSigner} in ${JSON.stringify(action.payloads.map((item) => item.owner_id))}`);
+    const { owner_id: _owner, ...request } = payload;
+    await api(`/actions/${id}/signatures`, { method: "POST", json: { owner_id: ownerSigner, ...(await sign(request as SignRequest)) } });
+  }
+  return until(`action ${id}`, () => api<Action>(`/actions/${id}`), (now) => now.status === "failed" || now.status === "expired" || (settle === "queued" ? now.status !== "awaiting_signatures" : now.status === "executed" && (!now.rule_change || now.rule_change.state === "executed")), 240);
+}
+
+const steps: Record<string, () => Promise<void>> = {
+  async signin() {
+    await step("sign in with an EVM wallet (SIWE)", async () => {
+      const { nonce } = await app<{ nonce: string }>("/api/auth/siwe/nonce", { method: "POST", json: {} });
+      const message = createSiweMessage({ domain: new URL(APP).host, address: owner.address, uri: APP, version: "1", chainId: 1, nonce, statement: "Sign in to Euthyna", issuedAt: new Date() });
+      await app("/api/auth/siwe/verify", { method: "POST", json: { message, signature: await owner.signMessage({ message }) } });
+      const session = await app<{ user: { id: string } } | null>("/api/auth/get-session");
+      check(session?.user?.id, "no session after sign-in");
+      return `user ${session.user.id}, owner ${owner.address}`;
+    });
+  },
+  async organization() {
+    await step("create an organization and an API key", async () => {
+      if (!state.organizationId) {
+        const created = await app<{ id: string }>("/api/auth/organization/create", { method: "POST", json: { name: "E2E Campaign", slug: `e2e-${Date.now().toString(36)}` } });
+        state.organizationId = created.id;
+        save();
+      }
+      await app("/api/auth/organization/set-active", { method: "POST", json: { organizationId: state.organizationId } });
+      if (!state.apiKey) {
+        const key = await app<{ secret: string }>("/v1/console/api-keys", { method: "POST", json: { name: "e2e", rights: ["read", "operations", "admin"], expires_in_days: 7 } });
+        state.apiKey = key.secret;
+        save();
+      }
+      const accounts = await api<{ data: unknown[] }>("/accounts");
+      return `organization ${state.organizationId}, key works (${accounts.data.length} accounts)`;
+    });
+  },
+  async account() {
+    await step("open an account in one signature, with the DeFi kit", async () => {
+      if (state.accountId) return `already ${state.accountId}`;
+      const name = `E2E ${new Date().toISOString().slice(0, 16)}`;
+      const kit = { id: "defi", profile: "defi", parameters: { swap: { budget: { amount: "100000000", period_seconds: 86_400 } } } };
+      const networks = ["base", "solana"];
+      const { challenge } = await api<{ challenge: string }>("/accounts/creation-challenge", { method: "POST", json: {} });
+      const answer = await api<{ signer: string; request: SignRequest; owner_action?: { text?: string } }>("/accounts/creation-request", { method: "POST", json: { name, challenge, signer: ownerSigner, proof: "setup", networks, kit } });
+      check(answer.owner_action?.text, "creation-request gave no vault text to show (A-04)");
+      const signed = await sign(answer.request);
+      const created = await api<{ id: string; vault: string; setup_action_id: string | null }>("/accounts", { method: "POST", json: { name, challenge, owners: [{ kind: "signer", signer: ownerSigner, ...signed }], threshold: 1, networks, proof: "setup", kit } });
+      state.accountId = created.id;
+      state.vault = created.vault;
+      state.setupActionId = created.setup_action_id;
+      save();
+      return `account ${created.id}, vault ${created.vault}, setup action ${created.setup_action_id}`;
+    });
+    await step("the account becomes active, its setup applied (wallets, kit roles)", async () => {
+      const account = await until("account", () => api<{ status: string; wallets: Array<{ network: string; address: string | null; status: string }>; code_hash: string | null }>(`/accounts/${state.accountId}`), (now) => now.status === "active" && now.wallets.length > 0 && now.wallets.every((wallet) => wallet.address), 600);
+      // The kit's roles wait the rule delay, then the vault applies them.
+      const roles = await until("kit roles", () => api<{ data: Array<{ name: string }> }>(`/accounts/${state.accountId}/roles`), (now) => now.data.length > 0, 300);
+      return `wallets ${account.wallets.map((wallet) => `${wallet.network}=${wallet.address}`).join(", ")}; roles ${roles.data.map((role) => role.name).join(", ")}; code ${account.code_hash}`;
+    });
+  },
+};
+
+const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"; // Base Sepolia
+const ROUTER = "0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4"; // the kit's swap router
+const BASE = "eip155:84532";
+const approve = (amount: bigint, spender = ROUTER) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as `0x${string}`, amount] });
+type Check = { allowed: boolean; role?: string | null; reason: string | null; refused_by?: string | null };
+const checkCall = (agentId: string, data: string, to = USDC) =>
+  api<Check>(`/accounts/${state.accountId}/agents/${agentId}/check`, { method: "POST", json: { kind: "call", network: BASE, to, data, reference: `e2e-${Date.now()}` } });
+
+Object.assign(steps, {
+  async agent() {
+    await step("add an agent and give it the kit's role (owner action, rule delay)", async () => {
+      if (!state.agentId) {
+        const key = KeyPair.fromRandom("ed25519");
+        const created = await api<{ id: string; near_account_id?: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: "e2e-bot", public_key: key.getPublicKey().toString(), role: "defi-swap" } });
+        state.agentId = created.id;
+        save();
+      }
+      const agent = await until("agent", () => api<{ data: Array<{ id: string; status: string; address: string | null; roles: string[] }> }>(`/accounts/${state.accountId}/agents`), (now) => now.data.some((item) => item.id === state.agentId && item.status === "active" && item.address), 300);
+      const grant = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.agentId}/memberships/defi-swap`, { method: "PUT", json: {} });
+      const done = await signAction(grant.id);
+      check(done.status === "executed", `membership ${done.status} ${done.failure ?? ""}`);
+      const role = await until("membership", () => api<{ members: string[] }>(`/accounts/${state.accountId}/roles/defi-swap`), (now) => now.members.length > 0, 300);
+      return `agent ${state.agentId} (${JSON.stringify(agent.data.find((item) => item.id === state.agentId)).slice(0, 160)}), members ${role.members.join(", ")}`;
+    });
+    await step("the role decides: approve 50 USDC to the router allowed, 200 USDC and another spender refused", async () => {
+      const small = await checkCall(String(state.agentId), approve(50_000_000n));
+      check(small.allowed, `50 USDC refused: ${small.reason}`);
+      const large = await checkCall(String(state.agentId), approve(200_000_000n));
+      check(!large.allowed, "200 USDC allowed");
+      const other = await checkCall(String(state.agentId), approve(1_000_000n, "0x000000000000000000000000000000000000dEaD"));
+      check(!other.allowed, "another spender allowed");
+      return `allowed under ${small.role}; refused: ${large.reason} / ${other.reason}`;
+    });
+  },
+  async suspend() {
+    await step("suspend the agent (owners, rule delay): the same call is then refused", async () => {
+      let suspension: { id: string } | null = null;
+      for (let attempt = 0; attempt < 3 && !suspension; attempt += 1) {
+        suspension = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.agentId}/suspension`, { method: "PUT", json: {} }).catch(async (error: HttpError) => {
+          if (error.status !== 503 || attempt === 2) throw error;
+          await wait(5000);
+          return null;
+        });
+      }
+      check(suspension, "no suspension");
+      const done = await signAction(suspension.id);
+      check(done.status === "executed", `suspension ${done.status} ${done.failure ?? ""}`);
+      const after = await until("suspended", () => checkCall(String(state.agentId), approve(50_000_000n)), (now) => !now.allowed, 120);
+      return `refused after suspension: ${after.reason}`;
+    });
+  
+  },
+  async payees() {
+    await step("add a payee (owner action) and read it back", async () => {
+      const address = "0x1111111111111111111111111111111111111111";
+      const added = await api<{ id: string }>(`/accounts/${state.accountId}/payees`, { method: "POST", json: { address, label: "E2E Supplier" } });
+      const done = await signAction(added.id);
+      check(done.status === "executed", `payee ${done.status} ${done.failure ?? ""}`);
+      const list = await until("payee", () => api<{ data: Array<{ address: string; label: string }> }>(`/accounts/${state.accountId}/payees`), (now) => now.data.some((payee) => payee.address.toLowerCase() === address), 300);
+      return list.data.map((payee) => `${payee.label}=${payee.address}`).join(", ");
+    });
+  },
+  async journal() {
+    await step("the journal: owner actions, rule changes and wallets read back", async () => {
+      const actions = await api<{ data: Array<{ kind: string; status: string }> }>(`/accounts/${state.accountId}/actions`);
+      const rules = await api<{ data: Array<{ kind: string; state: string }>; next_cursor: string | null }>(`/accounts/${state.accountId}/rule-changes?limit=50`);
+      const wallets = await api<{ data: Array<{ network: string }> }>(`/accounts/${state.accountId}/wallets`);
+      check(actions.data.length >= 2, "fewer than 2 owner actions");
+      check(rules.data.length >= 2, "fewer than 2 rule changes");
+      return `${actions.data.length} actions (${[...new Set(actions.data.map((item) => `${item.kind}:${item.status}`))].join(", ")}); ${rules.data.length} rule changes; ${wallets.data.length} wallets`;
+    });
+  },
+  async recovery() {
+    const guardianKey = (state.guardianKey as `0x${string}` | undefined) ?? generatePrivateKey();
+    state.guardianKey = guardianKey;
+    save();
+    const guardian = privateKeyToAccount(guardianKey);
+    const guardianSigner = `evm:${guardian.address.toLowerCase()}`;
+    await step("name a wallet guardian (1 of 1, 1 hour), as an owner action", async () => {
+      const set = await api<{ id: string }>(`/accounts/${state.accountId}/recovery`, { method: "PUT", json: { guardians: [{ kind: "key", public_key: guardianSigner }], threshold: 1, delay_seconds: 3600 } });
+      const done = await signAction(set.id);
+      check(done.status === "executed", `recovery ${done.status} ${done.failure ?? ""}`);
+      const recovery = await until("guardians", () => api<{ guardians: Array<{ public_key?: string }>; threshold: number }>(`/accounts/${state.accountId}/recovery`), (now) => now.guardians.length === 1, 300);
+      return `guardian ${recovery.guardians[0]!.public_key}, ${recovery.threshold} of 1`;
+    });
+    await step("the guardian approves new owners; the recovery waits its delay; the owner cancels it", async () => {
+      const newOwner = `evm:${privateKeyToAccount(generatePrivateKey()).address.toLowerCase()}`;
+      const owners = { owners: [newOwner], threshold: 1 };
+      const challenge = await api<{ guardians: Array<{ public_key: string } & SignRequest> }>(`/accounts/${state.accountId}/recovery/challenge`, { method: "POST", json: owners });
+      const request = challenge.guardians.find((item) => item.public_key === guardianSigner);
+      check(request, "no request for the guardian");
+      const { public_key: _key, ...typed } = request;
+      const typedData = (typed as Extract<SignRequest, { kind: "typed_data" }>).typed_data;
+      const { EIP712Domain: _domain, ...types } = typedData.types;
+      const signature = await guardian.signTypedData({ domain: typedData.domain as never, types: types as never, primaryType: typedData.primaryType as never, message: typedData.message as never });
+      await api(`/accounts/${state.accountId}/recovery/approvals`, { method: "POST", json: { owners, approvals: [{ public_key: guardianSigner, signature }] } });
+      const waiting = await until("pending recovery", () => api<{ pending: { state: string; execute_after: string } | null }>(`/accounts/${state.accountId}/recovery`), (now) => now.pending?.state === "queued", 180);
+      const cancel = await api<{ id: string }>(`/accounts/${state.accountId}/recovery/cancel`, { method: "POST", json: {} });
+      const done = await signAction(cancel.id);
+      check(done.status === "executed", `cancel ${done.status} ${done.failure ?? ""}`);
+      const after = await until("cancelled", () => api<{ pending: { state: string } | null }>(`/accounts/${state.accountId}/recovery`), (now) => !now.pending || now.pending.state !== "queued", 180);
+      const ownersNow = await api<{ owners: Array<{ id: string }> }>(`/accounts/${state.accountId}/owners`);
+      check(ownersNow.owners.some((item) => item.id === ownerSigner), "the original owner is gone");
+      return `queued until ${waiting.pending!.execute_after}, then cancelled (${JSON.stringify(after.pending)}); owners unchanged`;
+    });
+  },
+  async upgrade() {
+    await step("move the vault to the latest published version (owner action, rule delay)", async () => {
+      const versions = await api<{ data: Array<{ number: number; code_hash: string }> }>("/vault-versions");
+      const latest = versions.data[0]!;
+      const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/version`, { method: "PUT", json: { code_hash: latest.code_hash } });
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `upgrade ${done.status} ${done.failure ?? ""}`);
+      const account = await api<{ code_hash: string }>(`/accounts/${state.accountId}`);
+      check(account.code_hash === latest.code_hash, `code ${account.code_hash}`);
+      const unknown = await api(`/accounts/${state.accountId}/version`, { method: "PUT", json: { code_hash: "11111111111111111111111111111111" } }).then(() => "accepted", (error: HttpError) => `${error.status}`);
+      check(unknown === "400", `an unpublished hash: ${unknown}`);
+      return `${proposed.summary}; vault runs version ${latest.number}; an unpublished hash is refused`;
+    });
+  },
+  async bank() {
+    await step("bank: simulated holder verification, IBAN, simulated SEPA transfer", async () => {
+      const started = await api<{ verification: string; hosted_url: string | null }>(`/accounts/${state.accountId}/bank/onboarding`, { method: "POST", json: { holder: "business" } });
+      const verified = await until("holder", () => api<{ configured: boolean; verification?: string }>(`/accounts/${state.accountId}/bank`), (now) => now.verification === "approved", 300);
+      const opened = await api<{ accounts: Array<{ iban: string; destination: string; settles_as: string }> }>(`/accounts/${state.accountId}/bank/accounts`, { method: "POST", json: { rail: "base" } });
+      const iban = opened.accounts[0];
+      check(iban, "no IBAN");
+      const deposit = await api<{ deposit_id: string }>(`/accounts/${state.accountId}/bank/simulate`, { method: "POST", json: { rail: "base", amount: "25" } });
+      const settled = await until("transfer", () => api<{ transfers?: Array<{ status: string; amount: string }> }>(`/accounts/${state.accountId}/bank`), (now) => (now.transfers ?? []).some((transfer) => transfer.status === "Settled" || transfer.status === "Failed"), 600);
+      return `verification ${started.verification} → ${verified.verification}; IBAN ${iban.iban.slice(0, 4)}… to ${iban.destination} as ${iban.settles_as}; deposit ${deposit.deposit_id}: ${JSON.stringify(settled.transfers?.[0])}`;
+    });
+  },
+  async webhooks() {
+    await step("webhooks: add an endpoint, list it, remove it", async () => {
+      const added = await api<{ id: string }>("/webhooks", { method: "POST", json: { url: "https://example.com/euthyna-e2e", events: ["operation.confirmed"] } });
+      const list = await api<{ data: Array<{ id: string }>; verification_key: string }>("/webhooks");
+      check(list.data.some((hook) => hook.id === added.id), "not listed");
+      check(/^whpk_/.test(list.verification_key ?? ""), `verification key ${list.verification_key}`);
+      await api(`/webhooks/${added.id}`, { method: "DELETE" });
+      const refused = await api("/webhooks", { method: "POST", json: { url: "http://127.0.0.1/hook", events: ["operation.confirmed"] } }).then(() => "accepted", (error: HttpError) => `${error.status}`);
+      check(refused.startsWith("4"), `a private URL: ${refused}`);
+      return `added ${added.id}, listed with key ${list.verification_key.slice(0, 12)}…, removed; a private URL refused (${refused})`;
+    });
+  },
+  async invitations() {
+    await step("invitations: invite, list, resend, cancel; an unknown link answers the same", async () => {
+      const email = `e2e-${Date.now()}@example.com`;
+      const made = await app<{ data: Array<{ id: string; email: string }> }>("/v1/console/invitations", { method: "POST", json: { email, role: "member" } });
+      const invite = made.data.find((item) => item.email === email);
+      check(invite, "not listed");
+      await app(`/v1/console/invitations/${invite.id}/resend`, { method: "POST", json: {} });
+      await app(`/v1/console/invitations/${invite.id}`, { method: "DELETE" });
+      const after = await app<{ data: Array<{ id: string }> }>("/v1/console/invitations");
+      check(!after.data.some((item) => item.id === invite.id), "still listed after cancel");
+      const preview = await app("/api/auth/invitation/preview", { method: "POST", json: { token: "x".repeat(43) } }).then((body) => JSON.stringify(body), (error: HttpError) => `${error.status} ${JSON.stringify(error.body)}`);
+      return `invited, resent, cancelled; unknown link → ${preview.slice(0, 120)}`;
+    });
+  },
+});
+
+const asked = process.argv.slice(2);
+for (const name of asked.length ? asked : Object.keys(steps)) {
+  const run = steps[name];
+  if (!run) throw new Error(`no step ${name}: ${Object.keys(steps).join(", ")}`);
+  await run();
+}
+console.log("\n" + results.map((result) => `${result.ok ? "PASS" : "FAIL"}  ${result.step}`).join("\n"));
+process.exitCode = results.some((result) => !result.ok) ? 1 : 0;

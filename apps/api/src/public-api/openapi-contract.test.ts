@@ -50,6 +50,15 @@ describe("api/openapi.yaml", () => {
     expect([...spec].filter((route) => !known.has(normalize(route)))).toEqual([]);
   });
 
+  it("serves every public API route to API keys (mounted by the server)", () => {
+    const source = readFileSync(here("../app.ts"), "utf8");
+    const list = /for \(const path of (\[[^\]]+\])\) app\.use\(path, onlyPublicApi\)/.exec(source);
+    expect(list).not.toBeNull();
+    const mounts = [...(JSON.parse(list![1]!) as string[]), "/v1/operations", "/v1/operations/*"];
+    const reached = (path: string) => mounts.some((mount) => (mount.endsWith("/*") ? path.startsWith(mount.slice(0, -1)) : path === mount));
+    expect([...publicApi].map((route) => route.split(" ")[1]!).filter((path) => !reached(path))).toEqual([]);
+  });
+
   it("documents every route of the public API", () => {
     const documentedRoutes = new Set([...spec].map(normalize));
     expect([...publicApi].filter((route) => !documentedRoutes.has(normalize(route)))).toEqual([]);

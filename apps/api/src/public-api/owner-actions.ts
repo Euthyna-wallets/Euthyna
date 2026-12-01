@@ -304,6 +304,8 @@ const PROPOSE_GAS = 20_000_000_000_000n;
 const VOTE_GAS = 250_000_000_000_000n;
 const SUSPEND_GAS = 20_000_000_000_000n;
 export const SUSPEND = "agent.suspend";
+/** A suspension the DAO-era council signs (`suspend_member`); a multisig vault's is an owner action like any. */
+const councilSuspension = (row: { kind: string; proposal: unknown }) => row.kind === SUSPEND && typeof row.proposal === "object" && row.proposal !== null && "suspend" in row.proposal;
 /** At most this many roles in one suspension: one relayed transaction. */
 const MAX_SUSPEND_ROLES = 10;
 const MAX_OWNERS = 20;
@@ -599,6 +601,8 @@ export class OwnerActions {
       return await work();
     } catch (error) {
       if (error instanceof ApiError) throw error;
+      // The cause stays in the server's log (a chain read's error: no key, no personal data).
+      console.error(JSON.stringify({ event: "owner_actions.read_failed", error: String(error).slice(0, 500) }));
       throw new ApiError(503, "unavailable", "The account's owners could not be read on chain; retry");
     }
   }
@@ -607,7 +611,7 @@ export class OwnerActions {
     const state = await this.db.treasury.findFirst({ where: { id: treasury.id }, select: { status: true } });
     if (state?.status === "creating") throw new ApiError(409, "account_creating", "The account is still being created; retry in a minute");
     if (state?.status === "failed") throw new ApiError(409, "account_failed", "The account could not be created");
-    if (row.kind === SUSPEND) return this.suspensionView(row, treasury);
+    if (councilSuspension(row)) return this.suspensionView(row, treasury);
     // By how it was made: an action the DAO decided stays the DAO's after a move to the multisig.
     if (isMultisigRow(row)) return this.multisigView(row, treasury);
     return this.read(async () => {
@@ -944,7 +948,7 @@ export class OwnerActions {
     });
     if (!(await this.allowRelay(organizationId))) throw new ApiError(429, "rate_limited", "Too many relayed signatures for this organization today");
 
-    const proposing = row.kind !== SUSPEND && row.proposalId === null;
+    const proposing = !councilSuspension(row) && row.proposalId === null;
     if (proposing) {
       // One proposer: a second owner signing at the same time waits for the proposal and votes.
       const claimed = await this.db.ownerAction.updateMany({
@@ -972,7 +976,7 @@ export class OwnerActions {
     });
     if (!outcome.failure) this.onRelayed(treasury.vaultAccountId);
     if (outcome.failure) {
-      throw new ApiError(422, "relay_refused", `${row.kind === SUSPEND ? "The vault" : "The owners' multisig"} refused the call (${outcome.failure}); nothing was decided. Fetch the action and sign again.`);
+      throw new ApiError(422, "relay_refused", `${councilSuspension(row) ? "The vault" : "The owners' multisig"} refused the call (${outcome.failure}); nothing was decided. Fetch the action and sign again.`);
     }
     // The signature is on chain now: a failed read must not answer as if it were not.
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -1484,6 +1488,12 @@ export class OwnerActions {
     const roles = await this.read(() => heldRoles((account, method, args) => this.chain.view(account, method, args, "optimistic"), treasury.vaultAccountId, input.member));
     if (roles.length === 0) throw new ApiError(409, "nothing_to_suspend", "The agent holds no active role on this account");
     if (roles.length > MAX_SUSPEND_ROLES) throw new ApiError(409, "too_many_roles", `More than ${MAX_SUSPEND_ROLES} roles: suspend them from the console`);
+    // A vault that is its own multisig takes no call from the council; its owners may not call
+    // `suspend_member` either (not one of the vault's owner methods): they take the roles away, as
+    // a rule change, after the rule delay.
+    if (isMultisig(treasury)) {
+      return this.create({ ...input, kind: SUSPEND, summary: `Take ${roles.join(", ")} from ${input.member} (after the rule delay)`, changes: roles.map((role) => ({ RevokeMembership: { role, member: input.member } }) as RuleChange) });
+    }
     return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}`, suspend: { member: input.member, roles } });
   }
 

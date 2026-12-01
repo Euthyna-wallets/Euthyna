@@ -1586,12 +1586,14 @@ paths:
     put:
       tags: [Agents]
       operationId: suspendAgent
-      summary: Stop the agent at once, in every role (`suspend_member`, no delay)
+      summary: Stop the agent in every role it holds
       description: |
-        A suspension is signed by one member of the vault's security council,
-        not by the owners: it takes effect as soon as it is relayed, in every
-        role the agent holds then. Giving a role back is a membership grant,
-        decided by the owners.
+        On an account whose vault is its own multisig (every account made
+        today), the owners sign it: the agent's roles are taken away as a rule
+        change, after the account's rule delay. On an account governed by a
+        DAO, one member of its security council signs and it takes effect as
+        soon as it is relayed (`suspend_member`). Giving a role back is a
+        membership grant, decided by the owners.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
