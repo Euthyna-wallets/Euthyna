@@ -13,13 +13,17 @@
 use crate::owners::{Owners, validate_owners};
 use crate::signers::{Approval, Signer};
 use crate::*;
-use near_sdk::borsh::BorshSerialize;
+use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
 
 const DOMAIN: &str = "euthyna:vault-recovery:v1";
 const KEY_SETTINGS: &[u8] = b"rec:s";
 const KEY_NONCE: &[u8] = b"rec:n";
 const KEY_PENDING: &[u8] = b"rec:p";
 const KEY_APPROVALS: &[u8] = b"rec:a:";
+/// Each approval with the time it was given: `Vec<(guardian index, ns)>` (audit A-06).
+const KEY_APPROVALS_AT: &[u8] = b"rec:t:";
+/// A guardian's approval counts for 90 days, then it must be given again (audit A-06).
+pub const APPROVAL_TTL_NS: u64 = 90 * 86_400 * 1_000_000_000;
 const MAX_GUARDIANS: usize = 10;
 /// Candide's default is 3 days; at least an hour, at most 90 days.
 const MIN_DELAY_SECONDS: u64 = 3_600;
@@ -101,6 +105,22 @@ fn settings() -> Option<RecoverySettings> {
 
 fn approvals_key(challenge: &[u8; 32]) -> Vec<u8> {
     [KEY_APPROVALS, challenge.as_slice()].concat()
+}
+
+fn approvals_at_key(challenge: &[u8; 32]) -> Vec<u8> {
+    [KEY_APPROVALS_AT, challenge.as_slice()].concat()
+}
+
+/// The approvals of `challenge` still valid now, with when each was given. Approvals kept before
+/// they carried a time (`rec:a:`) count as expired.
+fn approvals_at(challenge: &[u8; 32]) -> Vec<(u8, u64)> {
+    let now = env::block_timestamp();
+    env::storage_read(&approvals_at_key(challenge))
+        .and_then(|bytes| Vec::<(u8, u64)>::try_from_slice(&bytes).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|(_, at)| now.saturating_sub(*at) <= APPROVAL_TTL_NS)
+        .collect()
 }
 
 pub(crate) fn validate_settings(value: &RecoverySettings) {
@@ -263,7 +283,7 @@ impl Vault {
     }
 
     fn approved(&self, challenge: &[u8; 32]) -> Vec<u8> {
-        env::storage_read(&approvals_key(challenge)).unwrap_or_default()
+        approvals_at(challenge).into_iter().map(|(index, _)| index).collect()
     }
 
     /// Keeps the approvals; at the threshold, queues the owners behind the recovery delay and
@@ -276,7 +296,17 @@ impl Vault {
         approved: Vec<u8>,
     ) -> Option<QueuedRuleChange> {
         if (approved.len() as u32) < settings.threshold {
-            env::storage_write(&approvals_key(challenge), &approved);
+            let kept = approvals_at(challenge);
+            let now = env::block_timestamp();
+            let with_times: Vec<(u8, u64)> = approved
+                .iter()
+                .map(|index| {
+                    let at = kept.iter().find(|(i, _)| i == index).map_or(now, |(_, at)| *at);
+                    (*index, at)
+                })
+                .collect();
+            env::storage_write(&approvals_at_key(challenge), &borsh::to_vec(&with_times).unwrap());
+            env::storage_remove(&approvals_key(challenge));
             env::log_str(&format!(
                 "OMNIROLES_RECOVERY_APPROVED:{}:{}",
                 hex::encode(challenge),
@@ -291,6 +321,7 @@ impl Vault {
             crate::owners::owner_delay_seconds(),
         );
         env::storage_remove(&approvals_key(challenge));
+        env::storage_remove(&approvals_at_key(challenge));
         env::storage_write(KEY_NONCE, &(read_u64(KEY_NONCE) + 1).to_le_bytes());
         let queued = self.enqueue_rule_change_after(
             RuleChange::SetOwners { owners },
@@ -451,6 +482,26 @@ mod tests {
             .or_else(|| message.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_default();
         assert!(text.contains(error), "{text} does not say {error}");
+    }
+
+    #[test]
+    fn an_approval_older_than_90_days_no_longer_counts() {
+        // Audit A-06: a guardian's approval expires; the guardians must approve again.
+        let (lost, new) = (key(1), key(2));
+        let mut v = vault(&lost);
+        let target = owners(&[&new], 1);
+        context("anyone.testnet", 10);
+        assert!(v.approve_recovery(target.clone(), vec![approval(&v, &key(7), &target)]).is_none());
+        assert_eq!(v.recovery_approvals(target.clone()), 1);
+        context("anyone.testnet", 10 + APPROVAL_TTL_NS);
+        assert_eq!(v.recovery_approvals(target.clone()), 1, "still valid on its last day");
+        context("anyone.testnet", 11 + APPROVAL_TTL_NS);
+        assert_eq!(v.recovery_approvals(target.clone()), 0, "expired");
+        // The email guardian alone is then not enough: nothing is queued.
+        context(EMAIL, 12 + APPROVAL_TTL_NS);
+        let challenge = v.recovery_challenge(target.clone())[..16].to_string();
+        assert!(v.approve_recovery_by_email(IDENTITY.into(), target.clone(), challenge).is_none());
+        assert_eq!(v.recovery_approvals(target.clone()), 1);
     }
 
     #[test]
