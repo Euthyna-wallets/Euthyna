@@ -36,15 +36,12 @@ function deps(overrides: Partial<InboundDeps> = {}): InboundDeps & { calls: unkn
   };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-
 describe("mailbox guardians by email", () => {
   it("proves a mailbox offered as a guardian and keeps only its hash and domain", async () => {
     const d = deps();
     const inbound = new InboundRecovery(d);
     expect(await inbound.receive(email(`euthyna guardian vault:${VAULT}`))).toEqual({ accepted: true, kind: "guardian" });
-    await settle();
-    expect(inbound.guardianOf(VAULT)).toMatchObject({ identity: "ab".repeat(32), domain: "gmail.com" });
+    await vi.waitFor(() => expect(inbound.guardianOf(VAULT)).toMatchObject({ identity: "ab".repeat(32), domain: "gmail.com" }));
     expect(JSON.stringify(inbound.guardianOf(VAULT))).not.toContain("someone");
     // The salt is the vault's own (guardianSalt), never a random one: a later recovery proof uses it again.
     const salt = (d.prove as ReturnType<typeof vi.fn>).mock.calls[0]![1];
@@ -65,8 +62,8 @@ describe("mailbox guardians by email", () => {
     const asked = await inbound.ask(VAULT, owners);
     expect(asked).toEqual({ to: "proof@recover.euthyna.io", subject: `euthyna recovery vault:${VAULT} 0123456789abcdef`, code: "0123456789abcdef" });
     expect(await inbound.receive(email(asked.subject.toUpperCase()))).toEqual({ accepted: true, kind: "recovery" });
-    await settle();
-    expect(d.calls).toContainEqual({ call: "approve_vault_recovery", account: "recovery.testnet", args: { vault: VAULT, owners, challenge: "0123456789abcdef", proof: "cHJvb2Y=", public_inputs: "aW5wdXRz" } });
+    await vi.waitFor(() => expect(d.calls).toContainEqual({ call: "approve_vault_recovery", account: "recovery.testnet", args: { vault: VAULT, owners, challenge: "0123456789abcdef", proof: "cHJvb2Y=", public_inputs: "aW5wdXRz" } }));
+    await vi.waitFor(async () => expect(await inbound.status(VAULT, "0123456789abcdef")).toMatchObject({ state: "approved" }));
     expect(await inbound.status(VAULT, "0123456789abcdef")).toMatchObject({ state: "approved", transaction: "tx1" });
   });
 
@@ -82,9 +79,7 @@ describe("mailbox guardians by email", () => {
     const inbound = new InboundRecovery(d);
     const asked = await inbound.ask(VAULT, owners);
     await inbound.receive(email(asked.subject));
-    await settle();
-    await settle();
-    expect(await inbound.status(VAULT, asked.code)).toMatchObject({ state: "refused", error: expect.stringContaining("ERR_NOT_A_GUARDIAN") });
+    await vi.waitFor(async () => expect(await inbound.status(VAULT, asked.code)).toMatchObject({ state: "refused", error: expect.stringContaining("ERR_NOT_A_GUARDIAN") }));
   });
 
   it("refuses to ask for an account without a mailbox guardian", async () => {
