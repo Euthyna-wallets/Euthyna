@@ -179,10 +179,14 @@ export interface OmniRolesChain {
   receipt(chainId: number, hash: Hex): Promise<{ status: "success" | "reverted"; blockNumber: string } | null>;
 }
 
-/** NEAR storage: 1e19 yocto per byte; top the vault up below 0.5 NEAR free. */
+/**
+ * NEAR storage: 1e19 yocto per byte. A vault runs a global contract and pays for its own state
+ * only (4 KB new, 0.04 NEAR): topped up by 0.2 NEAR (20 KB) once less than 0.1 NEAR (10 KB, some
+ * fifty operations or a few roles) is free, checked every 10 minutes and before each rule is run.
+ */
 const STORAGE_PRICE_PER_BYTE = 10_000_000_000_000_000_000n;
-const STORAGE_LOW_YOCTO = 500_000_000_000_000_000_000_000n;
-const STORAGE_TOP_UP_YOCTO = 1_000_000_000_000_000_000_000_000n;
+const STORAGE_LOW_YOCTO = 100_000_000_000_000_000_000_000n;
+const STORAGE_TOP_UP_YOCTO = 200_000_000_000_000_000_000_000n;
 /** The activation job: how often an idle vault is read, how long after a veto window ends, and backoffs. */
 // An idle vault costs two reads (its rules, its voted transactions): every 5 minutes. A member's
 // vote in the console wakes the vault at once (`refresh`); known dates (a veto window's end, a
