@@ -25,8 +25,10 @@ describe("protocol role blocks", () => {
           discriminator: "0x03",
           accounts: [{ index: 2, is: "vault" }],
           data: [{ offset: 1, field: "u64_le", check: { lte: "5000000" } }],
+          budget: { amount: "20000000", periodDays: 1 },
+          chargeOffset: 1,
         },
-        { kind: "hyperliquid", assets: [0], reduceOnly: true, maxSize: "0.5", maxNotionalUsd: "5000", maxLeverage: 2 },
+        { kind: "hyperliquid", assets: [0], reduceOnly: true, maxSize: "0.5", maxNotionalUsd: "5000", maxLeverage: 2, budget: { amount: "20000", periodDays: 1 } },
       ],
       agent_co_signers: true,
     });
@@ -43,7 +45,13 @@ describe("protocol role blocks", () => {
   it("refuse malformed blocks", () => {
     expect(() => roleBlocksSchema.parse({ blocks: [{ kind: "near-call", contract: "Bad Account", method: "x", conditions: [], maxDeposit: "0", maxGasTgas: 10 }] })).toThrow();
     expect(() => roleBlocksSchema.parse({ blocks: [{ kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "0.123456789", maxNotionalUsd: "1", maxLeverage: 1 }] })).toThrow();
-    expect(() => changes({ blocks: [{ kind: "near-call", contract: "a.testnet", method: "add_key", conditions: [], maxDeposit: "0", maxGasTgas: 10 }] })).toThrow(/never permitted/);
+    expect(() => changes({ blocks: [{ kind: "near-call", contract: "a.testnet", method: "add_key", conditions: [], maxDeposit: "0", maxGasTgas: 10, budget: { amount: "1", periodDays: 1 }, chargeFrom: "deposit" }] })).toThrow(/never permitted/);
+  });
+
+  it("refuse a block that can move value without a budget per period (audit A-05)", () => {
+    const transfer = { kind: "solana-program", program: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", discriminator: "0x03", accounts: [{ index: 2, is: "vault" }], data: [] };
+    expect(() => changes({ blocks: [transfer] })).toThrow(/needs a budget per period/);
+    expect(() => changes({ blocks: [{ kind: "hyperliquid", assets: [0], reduceOnly: true, maxSize: "0.5", maxNotionalUsd: "5000", maxLeverage: 2 }] })).toThrow(/notional budget/);
   });
 });
 

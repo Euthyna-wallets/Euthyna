@@ -198,7 +198,7 @@ export function ProtocolBlockFields({ block, onChange }: { block: ProtocolDraft;
         </div>
         {text("conditions", "Conditions on the arguments, one a line", 'e.g. receiver_id = "v2.ref-finance.near" · amount <= 5000000 · msg.@json.actions.0.token_out in "wrap.near" · memo absent', 4)}
         <div className="kl-fields">
-          {text("budget", "Budget (base units, optional)")}
+          {text("budget", "Budget per period (base units, required)")}
           {text("periodDays", "Refills every (days)")}
           {text("chargeFrom", "Charged from", "deposit, or the argument's path (amount)")}
         </div>
@@ -219,7 +219,7 @@ export function ProtocolBlockFields({ block, onChange }: { block: ProtocolDraft;
         {text("writable", "Writable positions (optional)", "e.g. 0, 1")}
         {text("data", "Data fields, one rule a line", "e.g. 1 u64_le <= 5000000 · 9 address is vault", 3)}
         <div className="kl-fields">
-          {text("budget", "Budget (base units, optional)")}
+          {text("budget", "Budget per period (base units, required)")}
           {text("periodDays", "Refills every (days)")}
           {text("chargeOffset", "Charged from the u64 at offset")}
         </div>
@@ -246,7 +246,7 @@ export function ProtocolBlockFields({ block, onChange }: { block: ProtocolDraft;
         </Field>
         {text("maxSize", "Largest order (asset units)")}
         {text("maxNotionalUsd", "Largest order (USD)")}
-        {text("budget", "Traded per period (USD, optional)")}
+        {text("budget", "Traded per period (USD, required)")}
         {text("periodDays", "Refills every (days)")}
         {text("maxLeverage", "Highest leverage")}
         {text("transfers", "Moved per period (USDC, optional)")}

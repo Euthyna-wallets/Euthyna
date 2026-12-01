@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { compileRegistryAction, returnsToAccount } from "./protocols.js";
 import { BASE_SEPOLIA, compileRole, describeVaultCall, type RoleBlock, type RuleChange } from "./roles.js";
 
 const compile = (blocks: RoleBlock[], extra: { agentCoSigners?: boolean } = {}) =>
@@ -109,8 +110,49 @@ describe("Hyperliquid", () => {
 
 describe("agent co-signers", () => {
   it("are set only when the draft says so", () => {
-    const block: RoleBlock = { kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "1", maxNotionalUsd: "1", maxLeverage: 1 };
+    const block: RoleBlock = { kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "1", maxNotionalUsd: "1", maxLeverage: 1, budget: { amount: "1", periodDays: 1 } };
     expect(find(compile([block]), "SetAgentCoSigners")).toBeUndefined();
     expect(find(compile([block], { agentCoSigners: true }), "SetAgentCoSigners")!.SetAgentCoSigners).toEqual({ role: "defi", allowed: true });
+  });
+});
+
+describe("budgets on every block that moves value (audit A-05)", () => {
+  const near = { kind: "near-call" as const, contract: "wrap.testnet", method: "ft_transfer", conditions: [], maxDeposit: "1", maxGasTgas: 10 };
+  const solana: RoleBlock = {
+    kind: "solana-program", program: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", discriminator: "0x03",
+    accounts: [{ index: 0, is: "vault" }], data: [],
+  };
+  const evm: RoleBlock = {
+    kind: "evm-call", chainId: 84532, target: "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+    signature: "transfer(address,uint256)", args: [{ eq: "0x000000000000000000000000000000000000dEaD" }, "pass"],
+  };
+  const hyperliquid: RoleBlock = { kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "1", maxNotionalUsd: "1", maxLeverage: 1 };
+
+  it("refuses a contract call, a Solana instruction or a Hyperliquid block without one", () => {
+    expect(() => compile([near])).toThrow(/needs a budget per period/);
+    expect(() => compile([solana])).toThrow(/needs a budget per period/);
+    expect(() => compile([evm])).toThrow(/needs a budget per period/);
+    expect(() => compile([hyperliquid])).toThrow(/notional budget/);
+  });
+
+  it("accepts them with one", () => {
+    expect(() => compile([{ ...near, budget: { amount: "100", periodDays: 1 }, chargeFrom: { arg: ["amount"] } }])).not.toThrow();
+    expect(() => compile([{ ...solana, budget: { amount: "100", periodDays: 1 }, chargeOffset: 1 } as RoleBlock])).not.toThrow();
+    expect(() => compile([{ ...evm, args: [{ eq: "0x000000000000000000000000000000000000dEaD" }, "budget"], budget: { amount: "1", periodDays: 1 }, budgetDecimals: 6 } as RoleBlock])).not.toThrow();
+    expect(() => compile([{ ...hyperliquid, budget: { amount: "100", periodDays: 1 } } as RoleBlock])).not.toThrow();
+  });
+
+  it("lets the registry's reviewed withdrawals go without, and nothing that differs from them", () => {
+    const withdraw = compileRegistryAction("meta-pool", "near:mainnet", "withdraw")[0]!;
+    expect(withdraw).not.toHaveProperty("budget");
+    expect(returnsToAccount(withdraw)).toBe(true);
+    expect(returnsToAccount({ ...withdraw, maxDeposit: "1000" } as RoleBlock)).toBe(false);
+    expect(returnsToAccount({ ...withdraw, method: "ft_transfer" } as RoleBlock)).toBe(false);
+    expect(() => compile([withdraw])).not.toThrow();
+    const aave = compileRegistryAction("aave-v3", "eip155:8453", "withdraw", { tokens: ["USDC"] })[0]!;
+    expect(returnsToAccount(aave)).toBe(true);
+    // Paid to someone else instead of the account: not the reviewed action.
+    const elsewhere = { ...aave, args: [(aave as { args: unknown[] }).args[0], "pass", "pass"] } as RoleBlock;
+    expect(returnsToAccount(elsewhere)).toBe(false);
   });
 });
