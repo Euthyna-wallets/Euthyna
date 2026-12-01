@@ -1,21 +1,29 @@
 /**
  * The wallet chooser: every wallet this browser announces (EIP-6963 for EVM, the Wallet Standard
  * for Solana, the NEAR Wallet Selector's modules), grouped by network, each with its own name
- * and icon; well-known wallets not installed link to their install page.
+ * and icon; well-known wallets not installed link to their install page, with the logo the
+ * WalletConnect (Reown) registry holds for them, or their initial when it does not answer.
  */
 import { useEffect, useRef, useState } from "react";
 
-import { discoverEvm, discoverSolana, NETWORK_LABEL, walletOptions, type Network, type WalletOption } from "../wallet-discovery.js";
+import { discoverEvm, discoverSolana, missingRegistryIds, NETWORK_LABEL, registryLogos, walletOptions, withRegistryLogos, type Network, type WalletOption } from "../wallet-discovery.js";
 import { nearModules } from "../../wallets.js";
 
 export async function loadWalletOptions(): Promise<WalletOption[]> {
   const [evm, near] = await Promise.all([discoverEvm(), nearModules().catch(() => [])]);
-  return walletOptions({ evm, solana: discoverSolana(), near });
+  const options = walletOptions({ evm, solana: discoverSolana(), near });
+  return withRegistryLogos(options, await registryLogos(missingRegistryIds(options)));
 }
 
 function Icon({ option }: { option: WalletOption }) {
-  // EIP-6963: icons are rendered with <img>, never inline, so an SVG cannot run script.
-  return option.icon ? <img src={option.icon} alt="" /> : <span className="kl-mono" aria-hidden="true">{option.name.slice(0, 1)}</span>;
+  // EIP-6963: icons are rendered with <img>, never inline, so an SVG cannot run script. An image
+  // that fails to load (the registry out of reach) falls back to the wallet's initial.
+  const [failed, setFailed] = useState(false);
+  return option.icon && !failed ? (
+    <img src={option.icon} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+  ) : (
+    <span className="kl-mono" aria-hidden="true">{option.name.slice(0, 1)}</span>
+  );
 }
 
 export function WalletPicker({ onPick, onClose, load = loadWalletOptions, title = "Connect a wallet" }: { onPick: (option: WalletOption) => void; onClose: () => void; load?: () => Promise<WalletOption[]>; title?: string }) {

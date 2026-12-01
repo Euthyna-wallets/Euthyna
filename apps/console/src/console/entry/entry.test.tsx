@@ -35,8 +35,9 @@ import { SettingsPage } from "../pages/SettingsPage.js";
 import { eip712DomainFields, deviceRpId } from "../identity.js";
 import { kitParameters, Onboarding, slugOf, STEPS } from "./Onboarding.js";
 import { NO_PASSKEY } from "../identity.js";
-import { discoverEvm, safeIcon, walletOptions, type WalletOption } from "../wallet-discovery.js";
+import { discoverEvm, missingRegistryIds, registryLogos, safeIcon, walletOptions, withRegistryLogos, type WalletOption } from "../wallet-discovery.js";
 import { SignIn } from "./SignIn.js";
+import { WalletPicker } from "./WalletPicker.js";
 
 afterEach(() => {
   cleanup();
@@ -171,6 +172,63 @@ describe("wallet discovery", () => {
     window.dispatchEvent(new CustomEvent("eip6963:announceProvider", { detail: { info: { uuid: "u", name: "Rabby Wallet", icon: "data:image/png;base64,AA", rdns: "io.rabby" }, provider: { request: async () => null } } }));
     expect((await found).map((detail) => detail.info.rdns)).toContain("io.rabby");
     expect(asked).toHaveBeenCalled();
+  });
+
+  const RABBY = "18388be9ac2d02726dbac9777c96efaac06d744b2f6d580fccdd4127a6d01fd1";
+  const METAMASK = "c57ca95b47569778a828d19178114f4db188b89b763c899ba0be274e97267d96";
+  const SOLFLARE = "1ca0bdd4747578705b1939af023d120677c64fe6ca76add81fda36e350605e79";
+
+  it("gives the wallets not installed the registry's logo, and keeps each detected wallet's own icon", async () => {
+    const options = walletOptions({
+      evm: [{ info: { uuid: "u", name: "Rabby Wallet", icon: "data:image/svg+xml;base64,PHN2Zy8+", rdns: "io.rabby" }, provider: { request: async () => null } }],
+      solana: [],
+      near: [],
+    });
+    const ids = missingRegistryIds(options);
+    expect(ids).toContain(METAMASK);
+    expect(ids).toContain(SOLFLARE);
+    expect(ids).not.toContain(RABBY);
+    const fetchImpl = vi.fn(async (_url: string) =>
+      Response.json({
+        listings: {
+          [METAMASK]: { image_id: "eebe4a7f-7166-402f-92e0-1f64ca2aa800" },
+          [SOLFLARE]: { image_id: "javascript:alert(1)" },
+          [RABBY]: { image_id: "255e6ba2-8dfd-43ad-e88e-57cbb98f6800" },
+        },
+      }),
+    );
+    const logos = await registryLogos(ids, fetchImpl as unknown as typeof fetch);
+    const asked = new URL(fetchImpl.mock.calls[0]![0]);
+    expect(asked.origin + asked.pathname).toBe("https://explorer-api.walletconnect.com/v3/all");
+    expect(asked.searchParams.get("projectId")).toBe("86f97e20631df63b75cf9218c47a4e4c");
+    expect(asked.searchParams.get("ids")!.split(",")).toEqual(ids);
+    const shown = withRegistryLogos(options, logos);
+    expect(shown.find((option) => option.name === "MetaMask")!.icon).toBe("https://explorer-api.walletconnect.com/v3/logo/sm/eebe4a7f-7166-402f-92e0-1f64ca2aa800?projectId=86f97e20631df63b75cf9218c47a4e4c");
+    // An image id that is not one is ignored; a detected wallet keeps the icon it announced.
+    expect(shown.find((option) => option.name === "Solflare")!.icon).toBeNull();
+    expect(shown.find((option) => option.name === "Rabby Wallet")!.icon).toBe("data:image/svg+xml;base64,PHN2Zy8+");
+  });
+
+  it("shows the wallet's initial when its logo does not load", async () => {
+    const logo = "https://explorer-api.walletconnect.com/v3/logo/sm/eebe4a7f-7166-402f-92e0-1f64ca2aa800?projectId=86f97e20631df63b75cf9218c47a4e4c";
+    wrap(<WalletPicker onPick={() => {}} onClose={() => {}} load={async () => [{ network: "evm", id: "io.metamask", name: "MetaMask", icon: logo, installed: false, installUrl: "https://support.metamask.io/" }]} />);
+    const link = await screen.findByRole("link", { name: /MetaMask/ });
+    const img = link.querySelector("img")!;
+    expect(img.getAttribute("src")).toBe(logo);
+    expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
+    fireEvent.error(img);
+    await waitFor(() => expect(link.querySelector("img")).toBeNull());
+    expect(link.querySelector(".kl-mono")!.textContent).toBe("M");
+  });
+
+  it("leaves the initials when the registry does not answer", async () => {
+    const down = vi.fn(async () => { throw new TypeError("network"); });
+    expect((await registryLogos([METAMASK], down as unknown as typeof fetch)).size).toBe(0);
+    const refused = vi.fn(async () => new Response("no", { status: 403 }));
+    expect((await registryLogos([METAMASK], refused as unknown as typeof fetch)).size).toBe(0);
+    const never = vi.fn();
+    expect((await registryLogos(["not-an-id"], never as unknown as typeof fetch)).size).toBe(0);
+    expect(never).not.toHaveBeenCalled();
   });
 });
 
