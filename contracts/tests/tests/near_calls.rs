@@ -73,9 +73,22 @@ async fn an_agent_calls_a_contract_within_its_role() -> Result<()> {
 
     // More than the role allows, a memo, a duplicate key: refused before anything is called.
     for (args, why) in [
-        (json!({"receiver_id": near.card.id(), "amount": (THREE + 1).to_string()}).to_string(), "parameterNotAllowed"),
-        (json!({"receiver_id": near.card.id(), "amount": "1", "memo": "x"}).to_string(), "parameterNotAllowed"),
-        (format!(r#"{{"receiver_id":"{}","receiver_id":"{}","amount":"1"}}"#, near.card.id(), fixture.outsider.id()), "ERR_NEARC_DUPLICATE_KEY"),
+        (
+            json!({"receiver_id": near.card.id(), "amount": (THREE + 1).to_string()}).to_string(),
+            "parameterNotAllowed",
+        ),
+        (
+            json!({"receiver_id": near.card.id(), "amount": "1", "memo": "x"}).to_string(),
+            "parameterNotAllowed",
+        ),
+        (
+            format!(
+                r#"{{"receiver_id":"{}","receiver_id":"{}","amount":"1"}}"#,
+                near.card.id(),
+                fixture.outsider.id()
+            ),
+            "ERR_NEARC_DUPLICATE_KEY",
+        ),
     ] {
         let mut request = call(near.card.id().to_string(), 1, "CALL-REFUSED");
         request["request"]["args"] = Value::String(args);
@@ -93,7 +106,11 @@ async fn an_agent_calls_a_contract_within_its_role() -> Result<()> {
     fixture
         .agent
         .call(fixture.vault.id(), "execute_near_call")
-        .args_json(call(near.unregistered.id().to_string(), 1_000_000, "CALL-FAILS"))
+        .args_json(call(
+            near.unregistered.id().to_string(),
+            1_000_000,
+            "CALL-FAILS",
+        ))
         .gas(Gas::from_tgas(200))
         .transact()
         .await?

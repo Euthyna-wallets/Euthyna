@@ -17,7 +17,10 @@ use vault_common::{
 
 /// The Nomos deployed as euthyna-vaults.testnet (CpT2v3ir…): it serves its versions' code, and the
 /// vaults it created upgrade by fetching it. Nomos now publishes global contracts (tests/nomos.rs).
-const NOMOS_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../res/nomos_v1_CpT2v3ir.wasm"));
+const NOMOS_WASM: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../res/nomos_v1_CpT2v3ir.wasm"
+));
 const VAULT_WASM: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../res/vault.wasm"));
 /// The vault version Nomos serves today (Solana + upgrade gas guard).
 const PUBLISHED_VAULT_WASM: &[u8] = include_bytes!(concat!(
