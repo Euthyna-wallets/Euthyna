@@ -77,9 +77,20 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ScrollToTopOnNavigate />
+        <AppRoutes />
+      </BrowserRouter>
+    </QueryClientProvider>
+  );
+}
+
+/** Every page of the console: app.euthyna.io serves them, the root included. */
+export function AppRoutes() {
+  return (
         <Routes>
           {/* Public pages: read from NEAR, no sign-in. */}
-          <Route path="/" element={<AtlantisLanding />} />
+          {/* app.euthyna.io opens the console: the gate signs the person in first. */}
+          <Route path="/" element={<Navigate to="/requests" replace />} />
+          <Route path="/atlantis" element={<AtlantisLanding />} />
           <Route path="/whitepaper" element={<WhitepaperPage />} />
           <Route path="/explore" element={<ExplorePage />} />
           <Route path="/c/:dao" element={<CompanyPublicPage />} />
@@ -124,7 +135,5 @@ export function App() {
             </Route>
           </Route>
         </Routes>
-      </BrowserRouter>
-    </QueryClientProvider>
   );
 }
