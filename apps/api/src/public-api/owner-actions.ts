@@ -1484,6 +1484,12 @@ export class OwnerActions {
     const roles = await this.read(() => heldRoles((account, method, args) => this.chain.view(account, method, args, "optimistic"), treasury.vaultAccountId, input.member));
     if (roles.length === 0) throw new ApiError(409, "nothing_to_suspend", "The agent holds no active role on this account");
     if (roles.length > MAX_SUSPEND_ROLES) throw new ApiError(409, "too_many_roles", `More than ${MAX_SUSPEND_ROLES} roles: suspend them from the console`);
+    // A vault that is its own multisig takes no call from the council; its owners may not call
+    // `suspend_member` either (not one of the vault's owner methods): they take the roles away, as
+    // a rule change, after the rule delay.
+    if (isMultisig(treasury)) {
+      return this.create({ ...input, kind: SUSPEND, summary: `Take ${roles.join(", ")} from ${input.member} (after the rule delay)`, changes: roles.map((role) => ({ RevokeMembership: { role, member: input.member } }) as RuleChange) });
+    }
     return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}`, suspend: { member: input.member, roles } });
   }
 

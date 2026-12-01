@@ -191,7 +191,7 @@ function AgentPanel({ account, agent, roles }: { account: Account; agent: Agent;
             Suspend on this account
           </Button>
         </span>
-        <span className="kl-small kl-muted">Suspending takes every role from it at once; the vault's council does it without waiting.</span>
+        <span className="kl-small kl-muted">Suspending takes every role from it: the owners sign it, and it applies after the account's rule delay.</span>
         {message ? <p className="kl-notice">{message}</p> : null}
         <ErrorLine error={run.error} />
       </div>
