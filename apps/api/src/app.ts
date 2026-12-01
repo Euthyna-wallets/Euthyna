@@ -1335,9 +1335,9 @@ export function createApp({
 
   if (mailboxRecovery) {
     const { inbound, keepers, inboundSecret } = mailboxRecovery;
-    const mailLimiter = new MemoryRateLimiter(30, 60 * 60_000);
-    const limitedMail = (key: string) => {
-      if (!mailLimiter.allow(key)) throw new HTTPException(429, { message: "rate limit exceeded" });
+    const mailLimiter = limiter("recovery-mail", 30, 60 * 60_000);
+    const limitedMail = async (key: string) => {
+      if (!(await mailLimiter.allow(key))) throw new HTTPException(429, { message: "rate limit exceeded" });
     };
     const fail = (error: unknown): never => {
       if (error instanceof InboundError || error instanceof KeeperError) {
@@ -1364,7 +1364,7 @@ export function createApp({
     // sends the subject it is given. Nothing here changes the vault: the guardians' proofs do.
     app.post("/v1/recovery/vaults/:vault/requests", async (context) => {
       const vault = vaultId.parse(context.req.param("vault"));
-      limitedMail(`recovery-ask:${context.req.header("cf-connecting-ip") ?? "?"}`);
+      await limitedMail(`recovery-ask:${context.req.header("cf-connecting-ip") ?? "?"}`);
       const input = await parseJson(context, z.strictObject({ owners: ownersInput }));
       return context.json(await inbound.ask(vault, input.owners).catch(fail), 201);
     });
@@ -1378,7 +1378,7 @@ export function createApp({
     app.get("/v1/recovery/dkim/dns", async (context) => {
       const domain = z.string().min(3).max(64).regex(/^[a-z0-9.-]+$/i).parse(context.req.query("domain"));
       const selector = z.string().min(1).max(63).regex(/^[a-z0-9._-]+$/i).parse(context.req.query("selector"));
-      limitedMail(`recovery-dns:${context.req.header("cf-connecting-ip") ?? "?"}`);
+      await limitedMail(`recovery-dns:${context.req.header("cf-connecting-ip") ?? "?"}`);
       return context.json(await keepers.fromDns(domain, selector));
     });
     const keeperChange = z.union([
@@ -1391,7 +1391,7 @@ export function createApp({
       return context.json(await keepers.request(input.changes).catch(fail));
     });
     app.post("/v1/recovery/dkim/act", async (context) => {
-      limitedMail(`recovery-keeper:${context.req.header("cf-connecting-ip") ?? "?"}`);
+      await limitedMail(`recovery-keeper:${context.req.header("cf-connecting-ip") ?? "?"}`);
       const input = await parseJson(context, z.strictObject({
         changes: z.array(keeperChange).min(1).max(20),
         nonce: z.string().regex(/^\d{1,19}$/),
