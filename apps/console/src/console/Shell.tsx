@@ -4,17 +4,23 @@
  * Developers and Settings. Visual reference: the Klaros Console design system.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 
 import { authClient } from "../auth.js";
 import { WalletProvider } from "../lib/wallet-context.js";
 import { setDemoWalletScope } from "../lib/wallet-store.js";
 import { AccountProvider, useAccounts } from "./account-context.js";
-import { WalletPicker } from "./entry/WalletPicker.js";
-import { chooseKind, chooseWallet, chosenWallet, lastKind, type SignerKind } from "./identity.js";
 import { usePendingCount } from "./pending.js";
-import { Button } from "./ui.js";
+import { Address, Button } from "./ui.js";
+
+/** A wallet address is the name of a person signed in with a wallet: shown short, with a copy button. */
+export const looksLikeAddress = (text: string) => /^(0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44}|[0-9a-f]{64})$/.test(text);
+
+/** The person signed in, in the sidebar's foot: a name, or their address in short. */
+function Who({ name }: { name: string }) {
+  return looksLikeAddress(name) ? <Address value={name} keep={6} /> : <span className="kl-muted kl-ellipsis" title={name}>{name}</span>;
+}
 
 type Organization = { id: string; name: string };
 const NEW_ORGANIZATION = "__new__";
@@ -25,39 +31,6 @@ export const NAV: Array<{ label?: string; items: Array<{ to: string; label: stri
   { label: "Developers", items: [{ to: "/developers/keys", label: "API keys" }, { to: "/developers/webhooks", label: "Webhooks" }] },
   { items: [{ to: "/settings", label: "Settings" }] },
 ];
-
-/** What owner actions are signed with: the wallet picked (by default the one signed in with) or a passkey. */
-function WalletControl() {
-  const [kind, setKind] = useState<SignerKind | null>(lastKind());
-  const [wallet, setWallet] = useState(chosenWallet());
-  const [picking, setPicking] = useState(false);
-  return (
-    <div className="kl-row" aria-label="Signing wallet">
-      <span className="kl-label">Sign with</span>
-      <span className="kl-code">{kind === "device" ? "A passkey of this device" : wallet ? wallet.name : "No wallet yet"}</span>
-      <Button size="small" onClick={() => setPicking(true)}>
-        Change
-      </Button>
-      {kind !== "device" ? (
-        <Button size="small" onClick={() => { chooseKind("device"); setKind("device"); }}>
-          Use a passkey
-        </Button>
-      ) : null}
-      {picking ? (
-        <WalletPicker
-          title="Sign with"
-          onClose={() => setPicking(false)}
-          onPick={(option) => {
-            chooseWallet({ network: option.network, id: option.id, name: option.name });
-            setWallet(chosenWallet());
-            setKind(option.network);
-            setPicking(false);
-          }}
-        />
-      ) : null}
-    </div>
-  );
-}
 
 function Navigation() {
   const pending = usePendingCount();
@@ -145,16 +118,13 @@ export function Shell() {
           </div>
           {ready ? <Navigation /> : null}
           <div className="kl-side-foot">
-            <span className="kl-muted">{session.data?.user.name ?? session.data?.user.email ?? ""}</span>
+            <Who name={session.data?.user.name ?? session.data?.user.email ?? ""} />
             <Button size="small" onClick={() => void authClient.signOut().then(() => navigate("/"))}>
               Sign out
             </Button>
           </div>
         </aside>
         <div className="kl-main">
-          <div className="kl-topbar">
-            <WalletControl />
-          </div>
           {ready ? (
             <Outlet />
           ) : (

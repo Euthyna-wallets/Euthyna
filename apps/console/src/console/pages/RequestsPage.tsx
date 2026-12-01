@@ -12,6 +12,8 @@ import { signVaultCall } from "../../wallets.js";
 import { useAccounts } from "../account-context.js";
 import { consoleApi, type Action, type Operation } from "../api.js";
 import { useRequests } from "../pending.js";
+import type { SignerKind } from "../identity.js";
+import { SignDialog } from "../SignDialog.js";
 import { actionInClear, signOwnerAction } from "../sign.js";
 import { Button, Card, Empty, ErrorLine, KpiStrip, Loading, PageHead, Tag, Verdict, when } from "../ui.js";
 
@@ -24,20 +26,11 @@ export function opIdBytes(id: string): number[] {
 
 function ChangeRow({ action, accountName }: { action: Action; accountName: string }) {
   const queryClient = useQueryClient();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const [signing, setSigning] = useState(false);
   const lines = actionInClear(action);
-  async function sign() {
-    setBusy(true);
-    setError(null);
-    try {
-      await signOwnerAction(action);
-      await queryClient.invalidateQueries({ queryKey: ["c-actions", action.account_id] });
-    } catch (cause) {
-      setError(cause);
-    } finally {
-      setBusy(false);
-    }
+  async function sign(kind: SignerKind) {
+    await signOwnerAction(action, undefined, undefined, kind);
+    await queryClient.invalidateQueries({ queryKey: ["c-actions", action.account_id] });
   }
   return (
     <li>
@@ -52,11 +45,11 @@ function ChangeRow({ action, accountName }: { action: Action; accountName: strin
             {lines.join(" · ")}
           </span>
         ) : null}
-        <ErrorLine error={error} />
       </span>
+      {signing ? <SignDialog title={action.summary} lines={lines} onSign={sign} onClose={() => setSigning(false)} /> : null}
       {action.owner_action ? (
-        <Button variant="primary" size="small" disabled={busy} onClick={() => void sign()}>
-          {busy ? "Signing…" : "Sign"}
+        <Button variant="primary" size="small" onClick={() => setSigning(true)}>
+          Sign
         </Button>
       ) : (
         <span className="kl-label" title="Accounts owned by a DAO are not managed in this console">Owned by a DAO</span>

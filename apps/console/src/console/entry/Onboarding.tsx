@@ -9,14 +9,19 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 
 import { authClient } from "../../auth.js";
 import { signNearMessage } from "../../wallets.js";
-import { consoleApi, type Account, type AccountOwnerProof, type Kit } from "../api.js";
+import { checkOwnerPayload, ownerChallenge, signRequest, toHex, type OwnerActionInClear, type SignRequest } from "@euthyna/sdk/owner-actions";
+
+import { consoleApi, type Account, type AccountOwnerProof, type AccountSetup, type Kit } from "../api.js";
 import { chooseWallet, chosenWallet, createDeviceKey, currentSigner, signRequestWith, type SignerKind } from "../identity.js";
 import { AgentCredentialsView, NewAgentForm, type AgentCredentials } from "../pages/NewAgentPage.js";
 import { Button, Field } from "../ui.js";
 import { EntryInk } from "./SignIn.js";
 import { WalletPicker } from "./WalletPicker.js";
 
-export const STEPS = ["Organization", "Account", "Kit", "Agent"] as const;
+/** The kit comes before the account: the account is opened with it, in one signature. */
+export const STEPS = ["Organization", "Kit", "Account", "Agent"] as const;
+/** The networks of a new account's wallets (NEAR is the vault itself). */
+export const ACCOUNT_NETWORKS = ["base", "solana"];
 type Step = (typeof STEPS)[number];
 
 /** The owner proof message every NEAR owner signs (NEP-413), as the API checks it. */
@@ -33,17 +38,59 @@ export function slugOf(name: string): string {
     .slice(0, 40) || "organization";
 }
 
-/** Proves the chosen wallet holds itself for this new account, in its own form. */
-export async function ownerProof(kind: SignerKind, name: string, challenge: string, label: string): Promise<AccountOwnerProof> {
+/** The setup action's id, as the API derives it from the creation challenge: one creation, once. */
+export async function setupActionId(challenge: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`euthyna:account-setup:v1:${challenge}`));
+  return toHex(new Uint8Array(digest)).replace(/^0x/, "");
+}
+
+/**
+ * Throws unless the request is the new vault's own challenge for the setup asked: its wallets on
+ * `setup.networks`, then the kit's roles, under the id bound to this creation challenge.
+ */
+export async function checkSetupRequest(answer: { request: SignRequest; owner_action?: OwnerActionInClear | undefined }, signer: string, challenge: string, setup: AccountSetup): Promise<OwnerActionInClear> {
+  const action = answer.owner_action;
+  if (!action) throw new Error("The API did not say what this signature approves: do not sign");
+  if (action.action_id !== (await setupActionId(challenge))) throw new Error("The setup is not bound to this creation: do not sign");
+  const calls = typeof action.action !== "string" && "Calls" in action.action ? action.action.Calls.calls.map((call) => call.method) : [];
+  const wallets = calls.filter((method) => method === "request_wallet" || method === "request_solana_wallet").length;
+  const roles = calls.filter((method) => method === "queue_rule_change").length;
+  if (wallets + roles !== calls.length || wallets > setup.networks.length || (setup.kit ? roles === 0 : roles !== 0)) throw new Error("The setup is not the one asked: do not sign");
+  const challengeHex = toHex(ownerChallenge(action)).replace(/^0x/, "");
+  const request = answer.request;
+  if (request.kind === "message") {
+    // A NEAR wallet: NEP-413 to the vault, the challenge as nonce.
+    checkOwnerPayload(action, { message: request.message, recipient: request.recipient, nonce: request.nonce });
+  } else {
+    const message = request.kind === "typed_data" ? String((request.typed_data.message as { action: string }).action) : request.kind === "solana_message" ? request.text.slice(request.text.indexOf("\n\n") + 2) : "";
+    if (JSON.stringify(signRequest(signer, action.vault, challengeHex, message)) !== JSON.stringify(request)) throw new Error("The request to sign is not the setup's challenge: do not sign");
+  }
+  return action;
+}
+
+/**
+ * Proves the chosen wallet holds itself for this new account, in its own form. With a setup, the
+ * one signature is also the owner's approval of the account's first action (wallets, kit).
+ */
+export async function ownerProof(kind: SignerKind, name: string, challenge: string, label: string, setup?: AccountSetup): Promise<AccountOwnerProof> {
   if (kind === "near") {
     const accountId = await currentSigner("near");
+    if (setup) {
+      const answer = await consoleApi.creationRequest(name, challenge, accountId, setup);
+      await checkSetupRequest(answer, accountId, challenge, setup);
+      if (answer.request.kind !== "message") throw new Error("A NEAR wallet signs a message");
+      const proof = await signNearMessage({ message: answer.request.message, recipient: answer.request.recipient, nonceBase64: answer.request.nonce });
+      if (proof.accountId !== accountId) throw new Error(`The wallet signed as ${proof.accountId}, not ${accountId}`);
+      return { kind: "wallet", address: proof.accountId, public_key: proof.publicKey, signature: proof.signature };
+    }
     const proof = await signNearMessage({ message: creationMessage(name, accountId), recipient: OWNER_PROOF_RECIPIENT, nonceBase64: challenge });
     if (proof.accountId !== accountId) throw new Error(`The wallet signed as ${proof.accountId}, not ${accountId}`);
     return { kind: "wallet", address: proof.accountId, public_key: proof.publicKey, signature: proof.signature };
   }
   const signer = kind === "device" ? await createDeviceKey(label) : await currentSigner(kind);
-  const { request } = await consoleApi.creationRequest(name, challenge, signer);
-  const signed = await signRequestWith(request, signer);
+  const answer = await consoleApi.creationRequest(name, challenge, signer, setup);
+  if (setup) await checkSetupRequest(answer, signer, challenge, setup);
+  const signed = await signRequestWith(answer.request, signer);
   if (kind !== "device" && signed.signer !== signer) throw new Error(`The wallet signed as ${signed.signer}, not ${signer}`);
   const { signer: _signer, ...rest } = signed;
   return { kind: "signer", signer, ...rest };
@@ -66,13 +113,13 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
   const organizations = useQuery({ queryKey: ["organizations"], queryFn: async () => ((await authClient.organization.list()).data ?? []) as Array<{ id: string; name: string }> });
   const fresh = params.get("new") === "1";
   const hasOrganization = Boolean(organizations.data?.length) && !fresh;
-  const [step, setStep] = useState<Step>(hasOrganization ? "Account" : "Organization");
+  const [step, setStep] = useState<Step>(hasOrganization ? "Kit" : "Organization");
   // A person already in an organization opens another account: once the list says so, skip naming one.
   const [settled, setSettled] = useState(hasOrganization);
   useEffect(() => {
     if (settled || !organizations.data) return;
     setSettled(true);
-    if (hasOrganization) setStep("Account");
+    if (hasOrganization) setStep("Kit");
   }, [settled, organizations.data, hasOrganization]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -107,22 +154,25 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
       await authClient.organization.setActive({ organizationId: created.data.id });
       await session.refetch();
       await queryClient.invalidateQueries({ queryKey: ["organizations"] });
-      setStep("Account");
+      setStep("Kit");
     });
 
+  const [kit, setKit] = useState<Kit | null>(null);
+  const [budget, setBudget] = useState("100");
+  const [days, setDays] = useState(1);
   const createAccount = () =>
     act(async () => {
       const name = accountName.trim();
       const { challenge } = await consoleApi.creationChallenge();
-      const owner = await prove(ownerKind, name, challenge, `${name} owner`);
-      const created = await consoleApi.createAccount({ name, challenge, owners: [owner], threshold, networks: ["base", "solana"] });
+      // One signature: the proof that the account is the owner's, and its approval of the wallets and the kit's roles.
+      const setup: AccountSetup = { networks: ACCOUNT_NETWORKS, ...(kit ? { kit: { id: kit.id, profile: kit.id, parameters: kitParameters(kit.id, budget, days) } } : {}) };
+      const owner = await prove(ownerKind, name, challenge, `${name} owner`, setup);
+      const created = await consoleApi.createAccount({ name, challenge, owners: [owner], threshold, networks: setup.networks, proof: "setup", ...(setup.kit ? { kit: setup.kit } : {}) });
       setAccount(created);
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
-      setStep("Kit");
+      setStep("Agent");
     });
 
-  const [budget, setBudget] = useState("100");
-  const [days, setDays] = useState(1);
   const live = useQuery({
     queryKey: ["account", account?.id],
     queryFn: () => consoleApi.account(account!.id),
@@ -130,13 +180,6 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
     refetchInterval: (query) => (query.state.data?.status === "active" ? false : 5_000),
   });
   const ready = live.data?.status === "active";
-  const applyKit = (kit: Kit) =>
-    act(async () => {
-      if (!account) return;
-      await consoleApi.applyKit(account.id, kit.id, kit.id, kitParameters(kit.id, budget, days));
-      setStep("Agent");
-    });
-
 
   const done = () => navigate("/requests");
 
@@ -169,9 +212,48 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
             </form>
           ) : null}
 
+          {step === "Kit" ? (
+            <div className="kl-stack">
+              <span className="kl-eyebrow">Step 2 of 4 · optional</span>
+              <h1 className="kl-h2" style={{ fontSize: 32, lineHeight: 1.1 }}>Start from a kit</h1>
+              <p className="kl-muted" style={{ margin: 0 }}>
+                A kit gives the account ready-made roles, each within a budget. It is part of what you sign when the account opens; edit the roles later under Roles &amp; kits.
+              </p>
+              <div className="kl-fields">
+                <Field label="Budget (USDC)">
+                  <input inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,6})?" value={budget} onChange={(event) => setBudget(event.target.value)} />
+                </Field>
+                <Field label="Every">
+                  <select value={days} onChange={(event) => setDays(Number(event.target.value))}>
+                    <option value={1}>day</option>
+                    <option value={7}>week</option>
+                    <option value={30}>30 days</option>
+                  </select>
+                </Field>
+              </div>
+              <div className="kl-methods" role="radiogroup" aria-label="Kit">
+                {(kits.data?.data ?? []).map((item) => (
+                  <button key={item.id} type="button" role="radio" aria-checked={kit?.id === item.id} aria-busy={kit?.id === item.id} className="kl-method" onClick={() => setKit(kit?.id === item.id ? null : item)}>
+                    <span className="kl-text">
+                      <strong>{item.name}</strong>
+                      <span className="kl-muted kl-small">{item.description}</span>
+                    </span>
+                    <span className="kl-label">{kit?.id === item.id ? "Chosen" : "Choose"}</span>
+                  </button>
+                ))}
+                {kits.isLoading ? <p className="kl-empty">Loading…</p> : null}
+              </div>
+              <div className="kl-row">
+                <Button variant="primary" onClick={() => setStep("Account")}>
+                  {kit ? "Continue" : "Continue without a kit"}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
           {step === "Account" ? (
             <form className="kl-stack" onSubmit={(event) => { event.preventDefault(); void createAccount(); }}>
-              <span className="kl-eyebrow">Step 2 of 4</span>
+              <span className="kl-eyebrow">Step 3 of 4</span>
               <h1 className="kl-h2" style={{ fontSize: 32, lineHeight: 1.1 }}>Open the first account</h1>
               <p className="kl-muted" style={{ margin: 0 }}>
                 An account holds funds on several networks. You own it: every change to it is signed by its owners. Euthyna holds no key to it.
@@ -194,58 +276,22 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
                     Another wallet…
                   </button>
                 </div>
-                <small>It asks you to sign once, to prove it is yours. Add other owners and a delay before owner changes later, under Owners &amp; recovery.</small>
+                <small>
+                  {kit
+                    ? `You sign once: it proves the account is yours, requests its wallets and applies the kit ${kit.name} (${budget} USDC every ${days === 1 ? "day" : days === 7 ? "week" : `${days} days`}).`
+                    : "You sign once: it proves the account is yours and requests its wallets."}{" "}
+                  Add other owners and a delay before owner changes later, under Owners &amp; recovery.
+                </small>
               </div>
               <div className="kl-row">
+                <Button onClick={() => setStep("Kit")} disabled={busy}>
+                  Back
+                </Button>
                 <Button variant="primary" type="submit" disabled={busy || !accountName.trim()}>
                   {busy ? "Waiting for your wallet…" : "Open the account"}
                 </Button>
               </div>
             </form>
-          ) : null}
-
-          {step === "Kit" ? (
-            <div className="kl-stack">
-              <span className="kl-eyebrow">Step 3 of 4 · optional</span>
-              <h1 className="kl-h2" style={{ fontSize: 32, lineHeight: 1.1 }}>Start from a kit</h1>
-              <p className="kl-muted" style={{ margin: 0 }}>
-                A kit proposes ready-made roles, each within a budget. You sign them in Requests and can edit them under Roles &amp; kits.
-              </p>
-              {!ready ? (
-                <p className="kl-notice" role="status" style={{ margin: 0 }}>
-                  {live.data?.status === "failed" ? "The account could not be made. Go back and try again." : `${account?.name ?? "The account"} is being made on chain: about a minute.`}
-                </p>
-              ) : null}
-              <div className="kl-fields">
-                <Field label="Budget (USDC)">
-                  <input inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,6})?" value={budget} onChange={(event) => setBudget(event.target.value)} />
-                </Field>
-                <Field label="Every">
-                  <select value={days} onChange={(event) => setDays(Number(event.target.value))}>
-                    <option value={1}>day</option>
-                    <option value={7}>week</option>
-                    <option value={30}>30 days</option>
-                  </select>
-                </Field>
-              </div>
-              <div className="kl-methods">
-                {(kits.data?.data ?? []).map((kit) => (
-                  <button key={kit.id} type="button" className="kl-method" disabled={busy || !ready} onClick={() => void applyKit(kit)}>
-                    <span className="kl-text">
-                      <strong>{kit.name}</strong>
-                      <span className="kl-muted kl-small">{kit.description}</span>
-                    </span>
-                    <span className="kl-label">Propose</span>
-                  </button>
-                ))}
-                {kits.isLoading ? <p className="kl-empty">Loading…</p> : null}
-              </div>
-              <div className="kl-row">
-                <Button onClick={() => setStep("Agent")} disabled={busy}>
-                  Skip
-                </Button>
-              </div>
-            </div>
           ) : null}
 
           {step === "Agent" ? (
@@ -263,6 +309,11 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
                 </>
               ) : (
                 <>
+                  {!ready ? (
+                    <p className="kl-notice" role="status" style={{ margin: 0 }}>
+                      {live.data?.status === "failed" ? "The account could not be made. Go back and try again." : `${account?.name ?? "The account"} is being made on chain, with what you signed: about a minute.`}
+                    </p>
+                  ) : null}
                   <p className="kl-muted" style={{ margin: 0 }}>It acts in the role you name once the owners grant it, in Requests.</p>
                   {account ? <NewAgentForm accountId={account.id} onCreated={setCredentials} disabled={!ready} /> : null}
                   <div className="kl-row">
@@ -280,7 +331,7 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
               {error}
             </p>
           ) : null}
-          {hasOrganization && step === "Account" ? (
+          {hasOrganization && step === "Kit" ? (
             <p className="kl-muted kl-small" style={{ margin: 0 }}>
               <a href="/requests">Back to the console</a>
             </p>

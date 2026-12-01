@@ -8,7 +8,7 @@ import { useState } from "react";
 
 import { api } from "../../api.js";
 import { authClient } from "../../auth.js";
-import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tag, Verdict } from "../ui.js";
+import { Address, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tag, Verdict } from "../ui.js";
 
 export type Person = {
   id: string;
@@ -35,6 +35,22 @@ export const peopleApi = {
 };
 
 const WALLET_LABEL = { near: "NEAR", evm: "EVM", solana: "Solana" } as const;
+
+/** A person's name when they have one, else their first wallet's address (shown short). */
+export function personTitle(person: Pick<Person, "name" | "wallets">): { text: string; address: boolean } {
+  const name = person.name.trim();
+  const named = name && !person.wallets.some((item) => item.id.toLowerCase() === name.toLowerCase());
+  if (named) return { text: name, address: false };
+  const first = person.wallets[0];
+  // A named NEAR account reads as a name; an implicit one (64 hex) is an address.
+  return first ? { text: first.id, address: first.kind !== "near" || /^[0-9a-f]{64}$/.test(first.id) } : { text: name || "Unnamed", address: false };
+}
+
+/** The wallets not already shown as the person's title. */
+export function otherWallets(person: Pick<Person, "name" | "wallets">): Person["wallets"] {
+  const title = personTitle(person);
+  return person.wallets.filter((item) => !(item.id === title.text));
+}
 
 function OrganizationCard() {
   const session = authClient.useSession();
@@ -96,13 +112,21 @@ function PeopleCard() {
         {(people.data?.data ?? []).map((person) => (
           <li key={person.id}>
             <span className="kl-text">
-              <strong>
-                {person.name} {person.you ? <Tag>You</Tag> : null}
-              </strong>
-              {/* Addresses as they are: case matters in an EVM address. */}
-              <span className="kl-code">
-                {person.wallets.map((item) => `${WALLET_LABEL[item.kind]} ${item.id}`).join(" · ") || "No wallet"}
+              {/* A name when one is known, else the wallet's address in short; each address once. */}
+              <span className="kl-row">
+                {personTitle(person).address ? <Address value={personTitle(person).text} /> : <strong className="kl-ellipsis">{personTitle(person).text}</strong>}
+                {person.you ? <Tag>You</Tag> : null}
               </span>
+              {otherWallets(person).length ? (
+                <span className="kl-row kl-small kl-muted">
+                  {otherWallets(person).map((item) => (
+                    <span key={`${item.kind}:${item.id}`} className="kl-row">
+                      <span>{WALLET_LABEL[item.kind]}</span>
+                      <Address value={item.id} />
+                    </span>
+                  ))}
+                </span>
+              ) : person.wallets.length ? null : <span className="kl-sub">No wallet</span>}
               {person.device_keys ? <span className="kl-sub">{`${person.device_keys} passkey${person.device_keys > 1 ? "s" : ""}`}</span> : null}
             </span>
             {person.signed_in ? null : <Verdict kind="outline">Not signed in yet</Verdict>}

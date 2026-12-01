@@ -25,6 +25,7 @@ import { generateKeyPairSync, sign as nodeSign, type KeyObject } from "node:cryp
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 
 import { kitChanges, profileRoles } from "./kits.js";
+import { setupAction } from "./account-creation.js";
 import { grantChanges, multisigProofMessage, OwnerActions, ownerProofMessage, OWNER_PROOF_RECIPIENT, roleChanges, roleWriteSchema, type ActionCall, type ActionView, type OwnerChain } from "./owner-actions.js";
 import { candidates, executedChanges, readRole } from "./roles.js";
 
@@ -455,6 +456,19 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     expect((await decide((await service.create({ ...base, kind: "kit.apply", summary: "Apply the DeFi kit", changes: kit.changes }))!, [keys.alice, keys.bob])).status).toBe("executed");
     const wallet = (await service.create({ ...base, kind: "wallet.request", summary: "Request the Base wallet", calls: [{ method: "request_wallet", chainId: 84532 }] }))!;
     expect((await decide(wallet, [keys.alice, keys.bob])).status).toBe("executed");
+    // An account's setup, signed once by each owner at creation: the vault takes those signatures.
+    const setup = setupAction({ vault: ids.vault, challenge: randomBytes(32).toString("base64"), challengeExpiresAt: new Date(Date.now() + 600_000), networks: [], kit: { id: "payments", profile: "setup", parameters: { budget: { amount: "1000000", period_seconds: 86_400 } } }, server: "testnet", evmChains: [84532] });
+    expect(await chain.view<string>(ids.vault, "owner_challenge", { action_id: setup.owner_action.action_id, expires_at_ns: setup.owner_action.expires_at_ns, action: setup.owner_action.action }, "optimistic")).toBe(setup.challenge);
+    const setupSign = (key: KeyPair) => signMessage(key, { owner_id: pk(key), kind: "message", message: setup.message, recipient: ids.vault, nonce: Buffer.from(setup.challenge, "hex").toString("base64") });
+    const setupId = (await service.prepare({
+      ...base,
+      kind: "account.setup",
+      summary: setup.summary,
+      calls: setup.calls,
+      signed: { action_id: setup.owner_action.action_id, expires_at_ns: setup.owner_action.expires_at_ns, action: setup.owner_action.action as never, approvals: [keys.alice, keys.bob].map((key) => ({ public_key: pk(key), signature: setupSign(key) })) },
+    }))!;
+    expect(await service.relaySigned("acme", setupId)).toMatchObject({ failure: null });
+    expect(await chain.view<boolean>(ids.vault, "is_owner_action_used", { action_id: setup.owner_action.action_id }, "optimistic")).toBe(true);
     await settle();
     expect(await chain.view<{ address: number[] | null }>(ids.vault, "get_wallet", { chain_id: 84532 }, "optimistic")).toMatchObject({ address: expect.any(Array) });
 
