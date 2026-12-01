@@ -12,8 +12,6 @@ import { CardError, createCard } from "./cards.js";
 import { InboundError, type InboundRecovery } from "./recovery/inbound.js";
 import { KeeperError, type DkimKeepers } from "./recovery/keepers.js";
 import { RecoveryError, type RecoveryService } from "./recovery/service.js";
-import { BankError, type BankService } from "./bank/service.js";
-import { verifyNoahWebhook, type InvoiceService } from "./bank/invoices.js";
 import { cardAccountIdOf, SOLANA_DEVNET } from "@euthyna/sdk";
 
 import { proposedAgentAccountId } from "@euthyna/sdk";
@@ -142,11 +140,6 @@ export interface AppDependencies {
   recovery?: RecoveryService | undefined;
   /** Mailbox guardians of vaults (emails received at the recovery address) and the DKIM keys' keepers. */
   mailboxRecovery?: { inbound: InboundRecovery; keepers: DkimKeepers; inboundSecret: string | null } | undefined;
-  /** The company's euro account (Noah); absent when not configured. */
-  bank?: BankService | undefined;
-  invoices?: InvoiceService | undefined;
-  /** Noah's webhook public key (sandbox or production): their FiatDeposit events are verified with it. */
-  noahWebhookKey?: string | undefined;
   agentGasKeeper?: AgentGasKeeper | undefined;
   /** Agents' NEAR gas paid by the relayer (NEP-366); absent when off. */
   agentRelay?: AgentRelay | undefined;
@@ -353,9 +346,6 @@ export function createApp({
   marketTrustProxy,
   recovery,
   mailboxRecovery,
-  bank,
-  invoices,
-  noahWebhookKey,
   agentGasKeeper,
   solanaFuel,
   agentRelay,
@@ -585,8 +575,7 @@ export function createApp({
   app.use("/v1/operations/*", toPublicApi);
   // Keys and accounts are the public API's alone, whatever the credential.
   const onlyPublicApi = async (context: AppContext, next: Next) => {
-    // The bank partner's inbound webhook is not the public API's.
-    if (!integratorApp || context.req.path === "/v1/webhooks/noah") return next();
+    if (!integratorApp) return next();
     const url = new URL(context.req.url);
     url.pathname = url.pathname.replace(/^\/v1/, "");
     return integratorApp.fetch(new Request(url, context.req.raw));
@@ -1078,47 +1067,6 @@ export function createApp({
       const input = await parseJson(context, z.object({ entries: z.array(z.object({ address: z.string().regex(/^0x[0-9a-fA-F]{40}$/), label: z.string().max(64) })).max(256), migrate: z.boolean().optional() }));
       return context.json(await omniroles.suppliersProposal(orgOf(context), input));
     });
-    app.get("/v1/console/omniroles/bank", requireConsole(auth, consoleLimiter), async (context) => context.json(await omniroles.bank(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/bank-beneficiary", requireConsole(auth, consoleLimiter), async (context) => {
-      // Sealed in the member's browser: no IBAN, no holder name reaches this server.
-      const input = await parseJson(context, z.union([
-        z.object({ remove: z.number().int().positive() }),
-        z.object({
-          label: z.string().max(32).regex(/^[ -~]*$/).default(""),
-          commitment: z.string().regex(/^[0-9a-fA-F]{64}$/),
-          sealedForSigner: z.string().min(16).max(2048).regex(/^[A-Za-z0-9+/=]+$/),
-          sealedForMembers: z.string().min(16).max(8192).regex(/^[A-Za-z0-9+/=]+$/),
-        }).strict(),
-      ]));
-      return context.json("remove" in input ? await omniroles.bankBeneficiaryRemoval(orgOf(context), input.remove) : await omniroles.bankBeneficiaryProposal(orgOf(context), input));
-    });
-    app.get("/v1/console/omniroles/standing-orders", requireConsole(auth, consoleLimiter), async (context) => context.json(await omniroles.standingOrders(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/standing-order", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({
-        beneficiaryId: z.number().int().positive(),
-        amount: z.string().regex(/^\d+$/).default("0"),
-        firstAt: z.string().default(""),
-        periodDays: z.number().min(0.001).max(366).default(30),
-        count: z.number().int().positive().nullable().default(null),
-        label: z.string().max(32).regex(/^[ -~]*$/).default(""),
-        remove: z.number().int().positive().optional(),
-      }));
-      return context.json(await omniroles.standingOrderProposal(orgOf(context), input));
-    });
-    app.post("/v1/console/omniroles/proposals/bank-permission", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({
-        role: z.string().min(1).max(64),
-        budget: z.string().regex(/^0x[0-9a-fA-F]{64}$/).nullable(),
-        maxPerPayout: z.string().regex(/^\d+$/).nullable(),
-        newBudget: z.object({ amount: z.string().regex(/^\d+$/), periodDays: z.number().min(0).max(366) }).optional(),
-      }));
-      return context.json(await omniroles.bankPermissionProposal(orgOf(context), input));
-    });
-    app.post("/v1/console/omniroles/proposals/bank-config", requireConsoleAdmin(auth, consoleLimiter), async (context) => context.json(await omniroles.bankConfigProposal(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/bank-signer-source", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-      const body = z.object({ follow: z.boolean() }).parse(await context.req.json());
-      return context.json(await omniroles.bankSignerSourceProposal(orgOf(context), body.follow));
-    });
     app.post("/v1/console/omniroles/proposals/role", requireConsole(auth, consoleLimiter), async (context) => {
       const input = await parseJson(context, roleDraftSchema);
       return context.json(await omniroles.roleProposal(orgOf(context), input.draft as RoleDraft));
@@ -1402,93 +1350,6 @@ export function createApp({
     });
   }
 
-  // The company's euro account: any member reads it; an admin opens it; deposits are simulated in the sandbox.
-  app.get("/v1/console/bank", requireConsole(auth, consoleLimiter), async (context) => {
-    if (!bank) return context.json({ configured: false });
-    return context.json({ configured: true, ...(await bank.view(context.get("console").organizationId)) });
-  });
-  app.post("/v1/console/bank", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-    if (!bank) throw new HTTPException(404, { message: "no bank partner is configured" });
-    const text = (max: number) => z.string().trim().min(1).max(max).regex(/^[\x20-\x7E]+$/, "printable ASCII only");
-    const input = await parseJson(context, z.object({
-      registeredName: text(120),
-      registrationNumber: text(64),
-      entityType: z.enum(["LimitedLiabilityCompany", "PublicCompany", "SoleProprietorship", "Partnership", "Corporation", "Trust", "PrivateFoundation", "Charity", "NonProfitOrganization", "PublicAgency"]),
-      country: z.string().regex(/^[A-Z]{2}$/),
-      street: text(120),
-      city: text(80),
-      postCode: text(20),
-      state: text(80),
-      incorporationDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-      taxId: text(64),
-      email: z.string().email().max(160).optional(),
-    }));
-    const console = context.get("console");
-    const view = await bank.open(console.organizationId, input);
-    await auth.recordAudit({ organizationId: console.organizationId, actorType: "console", actorId: console.userId, action: "bank.account.opened", targetType: "bank_account", targetId: view.account?.iban ?? "", metadata: { destination: view.account?.destinationAddress, network: view.account?.network } });
-    return context.json({ configured: true, ...view }, 201);
-  });
-  // Invoices: issued by the company, paid by SEPA to its IBAN, matched by their creditor reference.
-  app.get("/v1/console/invoices", requireConsole(auth, consoleLimiter), async (context) => {
-    if (!invoices) return context.json({ invoices: [], account: null });
-    return context.json(await invoices.list(context.get("console").organizationId));
-  });
-  app.post("/v1/console/invoices", requireConsole(auth, consoleLimiter), async (context) => {
-    if (!invoices) throw new HTTPException(404, { message: "no bank partner is configured" });
-    const input = await parseJson(context, z.object({
-      customerName: z.string().trim().min(1).max(120),
-      customerEmail: z.string().email().max(200).optional(),
-      description: z.string().trim().min(1).max(500),
-      amount: z.string().regex(/^\d{1,7}(\.\d{1,2})?$/),
-      dueInDays: z.number().int().min(0).max(365).default(30),
-    }));
-    const console = context.get("console");
-    const invoice = await invoices.create(console.organizationId, input);
-    await auth.recordAudit({ organizationId: console.organizationId, actorType: "console", actorId: console.userId, action: "invoice.created", targetType: "invoice", targetId: invoice.number, metadata: { amount: invoice.amount } });
-    return context.json(invoice);
-  });
-  app.post("/v1/console/invoices/:id/cancel", requireConsole(auth, consoleLimiter), async (context) => {
-    if (!invoices) throw new HTTPException(404, { message: "no bank partner is configured" });
-    return context.json(await invoices.cancel(context.get("console").organizationId, context.req.param("id") ?? ""));
-  });
-  app.post("/v1/console/invoices/:id/simulate", requireConsole(auth, consoleLimiter), async (context) => {
-    if (!invoices) throw new HTTPException(404, { message: "no bank partner is configured" });
-    return context.json(await invoices.simulatePayment(context.get("console").organizationId, context.req.param("id") ?? ""));
-  });
-  // The bank partner's webhook (register https://<api>/v1/webhooks/noah, event FiatDeposit). Signed
-  // by the partner (ECDSA P-384 over the raw body): anything unsigned or forged is refused.
-  app.post("/v1/webhooks/noah", async (context) => {
-    if (!invoices || !noahWebhookKey) return context.json({ ok: false }, 404);
-    const raw = await context.req.text();
-    if (raw.length > 64_000 || !verifyNoahWebhook(raw, context.req.header("Webhook-Signature"), noahWebhookKey)) return context.json({ ok: false }, 401);
-    let event: unknown;
-    try {
-      event = JSON.parse(raw);
-    } catch {
-      return context.json({ ok: false }, 400);
-    }
-    const result = await invoices.onFiatDeposit(event as Parameters<InvoiceService["onFiatDeposit"]>[0]);
-    if (result.matched) console.log(JSON.stringify({ event: "invoice.deposit_matched", invoice: result.matched }));
-    return context.json({ ok: true });
-  });
-  app.get("/v1/console/bank/rails", requireConsole(auth, consoleLimiter), async (context) => {
-    if (!bank) return context.json({ rails: [] });
-    return context.json(await bank.rails(context.get("console").organizationId));
-  });
-  app.post("/v1/console/bank/simulate", requireConsole(auth, consoleLimiter), async (context) => {
-    if (!bank) throw new HTTPException(404, { message: "no bank partner is configured" });
-    const input = await parseJson(context, z.object({
-      amount: z.string().regex(/^\d{1,4}(\.\d{1,2})?$/).refine((value) => Number(value) > 0 && Number(value) <= 1000, "between 0.01 and 1000 EUR"),
-      rail: z.enum(["base", "solana"]).default("base"),
-    }));
-    return context.json(await bank.simulateDeposit(context.get("console").organizationId, input.amount, input.rail));
-  });
-  // A second IBAN: the same euros, as EURC in the company's Solana wallet.
-  app.post("/v1/console/bank/solana", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-    if (!bank) throw new HTTPException(404, { message: "no bank partner is configured" });
-    return context.json(await bank.openSolana(context.get("console").organizationId));
-  });
-
   // People: who may sign in to the organization's console, added by the wallet they sign in with.
   const peopleOf = () => {
     if (!people) throw new HTTPException(404, { message: "people are not configured on this server" });
@@ -1552,9 +1413,6 @@ export function createApp({
       return context.json({ error: error.code, message: error.message }, error.status);
     }
     if (error instanceof RecoveryError) {
-      return context.json({ error: error.code, message: error.message }, error.status);
-    }
-    if (error instanceof BankError) {
       return context.json({ error: error.code, message: error.message }, error.status);
     }
     if (error instanceof CardError) {

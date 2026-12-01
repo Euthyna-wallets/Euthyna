@@ -34,6 +34,14 @@ export function permissionLines(evm: Role["evm"][number]): { title: string; rule
   }
 }
 
+/** A role's euro payout right in words: its budget per period and its ceiling, in euros (EURC, 6 decimals). */
+export function bankPayoutLine(role: Role): string {
+  if (!role.bank) return "";
+  const euros = (units: string) => `${(Number(BigInt(units)) / 1e6).toLocaleString("en", { maximumFractionDigits: 2 })} EUR`;
+  const budget = role.allowances.find((allowance) => allowance.key.toLowerCase() === role.bank!.allowance.toLowerCase());
+  return [budget ? `${euros(budget.refill)} per ${duration(budget.period_seconds)}` : null, `at most ${euros(role.bank.max_per_payout)} per payout`].filter(Boolean).join(" · ");
+}
+
 function RoleCard({ account, role }: { account: Account; role: Role }) {
   const holders = role.members.filter((member) => member.active);
   return (
@@ -49,7 +57,7 @@ function RoleCard({ account, role }: { account: Account; role: Role }) {
       })}
       {role.solana.map((permission, index) => <div key={`s${index}`} className="kl-kv"><span>Solana · {permission.asset === "SOL" ? "SOL" : short(permission.asset, 6)}</span><b>{`${permission.recipients.length} recipient(s)`}</b></div>)}
       {role.near.map((permission, index) => <div key={`n${index}`} className="kl-kv"><span>NEAR · {NEAR_TESTNET_TOKENS.find((token) => token.accountId === permission.token)?.symbol ?? short(permission.token, 8)}</span><b>{`${permission.receivers.length} receiver(s)`}</b></div>)}
-      {role.bank ? <div className="kl-kv"><span>Bank payouts</span><b>{`at most ${role.bank.max_per_payout} per payout`}</b></div> : null}
+      {role.bank ? <div className="kl-kv"><span>Pays bank payees</span><b>{bankPayoutLine(role)}</b></div> : null}
       <div className="kl-kv"><span>Safeguards</span><b className="kl-small">{[role.delay ? `above ${role.delay.above}: waits ${duration(role.delay.seconds)}` : null, role.co_sign ? `above ${role.co_sign.above}: ${role.co_sign.role} co-signs` : null, role.velocity ? `${role.velocity.limit} per ${duration(role.velocity.window_seconds)}` : null].filter(Boolean).join(" · ") || "None"}</b></div>
       <div className="kl-kv"><span>Held by</span><b>{holders.length ? holders.map((member) => `${short(member.account, 14)}${member.kind === "agent" ? " (agent)" : ""}`).join(", ") : "Nobody"}</b></div>
       <div className="kl-kv"><span>Account</span><b>{account.name}</b></div>
@@ -92,6 +100,8 @@ export type BlockDraft =
   | { kind: "wrap"; budget: Budget }
   | { kind: "solana-transfer"; token: string | null; recipients: Array<{ address: string; label: string }>; budget: Budget }
   | { kind: "near-transfer"; token: string; receivers: Array<{ accountId: string; label: string }>; budget: Budget; maxPerTransfer: string }
+  /** Pay the bank payees the owners voted, in euros: the vault sends EURC only to Noah's address for that payee. */
+  | { kind: "bank-payout"; budget: Budget; maxPerPayout: string }
   | ProtocolDraft
   | RegistryDraft
   | EvmCallDraft;
@@ -122,6 +132,8 @@ export function newBlock(kind: AddableKind): BlockDraft {
       return { kind, token: SOLANA_DEVNET.tokens.find((token) => token.symbol === "USDC")?.mint ?? null, recipients: [], budget };
     case "near-transfer":
       return { kind, token: NEAR_TESTNET_TOKENS[0]!.accountId, receivers: [], budget, maxPerTransfer: "10" };
+    case "bank-payout":
+      return { kind, budget: { amount: "1000", periodDays: 30 }, maxPerPayout: "500" };
   }
 }
 
@@ -134,6 +146,7 @@ const BLOCK_TITLES: Record<BlockDraft["kind"], string> = {
   wrap: "Wrap",
   "solana-transfer": "Pay on Solana",
   "near-transfer": "Pay on NEAR",
+  "bank-payout": "Pay bank payees",
   ...PROTOCOL_TITLES,
 };
 
@@ -252,8 +265,20 @@ export function BlockEditor({ block, onChange, onRemove, payees, registry = [] }
                 <input value={block.maxPerTransfer} inputMode="decimal" onChange={(event) => onChange({ ...block, maxPerTransfer: event.target.value })} />
               </Field>
             </>
+          ) : block.kind === "bank-payout" ? (
+            <>
+              <BudgetFields budget={block.budget} unit="EUR" onChange={(budget) => onChange({ ...block, budget })} />
+              <Field label="At most per payout (EUR)">
+                <input value={block.maxPerPayout} inputMode="decimal" onChange={(event) => onChange({ ...block, maxPerPayout: event.target.value })} />
+              </Field>
+            </>
           ) : null}
         </div>}
+        {block.kind === "bank-payout" ? (
+          <span className="kl-small kl-muted">
+            Pays only the bank payees the owners voted under Payees. The account sends EURC to the deposit address Noah gives for that payee, never to an address the agent names; Noah then pays the bank account.
+          </span>
+        ) : null}
         {block.kind === "payments" ? (
           <>
             <span className="kl-label">Payees it may pay</span>
@@ -332,7 +357,9 @@ export function RoleEditorPage() {
       if (raw !== null) return consoleApi.putRoleRaw(account!.id, name, JSON.parse(raw));
       // Protocol rights the role holds and the new blocks drop are removed, not left behind.
       const held = role.data ? (role.data.near_calls?.length ?? 0) + (role.data.solana_programs?.length ?? 0) + (role.data.hyperliquid ? 1 : 0) > 0 : false;
-      return consoleApi.putRoleBlocks(account!.id, name, { blocks: blocks.flatMap(blockInputs), ...safeguardsInput(safeguards), ...(held ? { clear_protocol_rights: true } : {}) });
+      // A bank payout right the role holds and the new blocks drop is removed too.
+      const bankDropped = Boolean(role.data?.bank) && !blocks.some((block) => block.kind === "bank-payout");
+      return consoleApi.putRoleBlocks(account!.id, name, { blocks: blocks.flatMap(blockInputs), ...safeguardsInput(safeguards), ...(held ? { clear_protocol_rights: true } : {}), ...(bankDropped ? { clear_bank_payout: true } : {}) });
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["c-actions", account!.id] }),
   });

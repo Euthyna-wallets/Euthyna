@@ -1,0 +1,19 @@
+[package]
+name = "bank-signer-reader"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Setup only: lets the bank signer project's owner run the enclave's `pubkey` operation from a contract, since its manifest refuses direct callers"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true
+
+[workspace]

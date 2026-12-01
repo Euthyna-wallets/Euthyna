@@ -71,8 +71,8 @@ tags:
     summary: Transfers, swaps and bridges
     description: Transfers, swaps and bridges.
   - name: Bank
-    summary: Bank beneficiaries, payouts and standing orders
-    description: Bank beneficiaries, payouts and standing orders.
+    summary: The account's bank account, bank payees and payouts
+    description: The account's bank account at Noah (a trusted third party for the fiat side), its bank payees and payouts.
   - name: Gas
     summary: What Euthyna pays, and what it quotes
     description: What Euthyna pays, and what it quotes.
@@ -1731,17 +1731,121 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
-  /v1/accounts/{account_id}/bank/beneficiaries:
+  /v1/accounts/{account_id}/bank:
     parameters:
       - $ref: '#/components/parameters/AccountId'
     get:
       tags: [Bank]
-      operationId: listBeneficiaries
-      summary: Bank beneficiaries, sealed (no IBAN in clear on chain)
+      operationId: getBank
+      summary: The account's bank account at Noah
+      description: |
+        Noah, the regulated partner, verifies the holder (KYC for a person,
+        KYB for a company) and holds the euros: a trusted third party for the
+        fiat side. Its IBANs settle as EURC in the account's own wallets, read
+        from the vault. `payouts` is what the vault holds: whether bank payouts
+        are on, the sealed bank payees (their public name only) and the payouts.
       x-rights: [read]
       responses:
         '200':
-          description: The beneficiaries
+          description: The bank account
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankAccount'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/onboarding:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Bank]
+      operationId: startBankOnboarding
+      summary: Start Noah's verification of the holder
+      description: |
+        Noah's hosted page (Standard model): a person (`individual`, KYC) or a
+        company (`business`, KYB). Euthyna sends only an e-mail, or a company's
+        name and country, to prefill it, and keeps no document.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [holder, email]
+                  additionalProperties: false
+                  properties:
+                    holder: { type: string, enum: [individual] }
+                    email: { type: string, format: email, maxLength: 160 }
+                - type: object
+                  required: [holder, company_name, country]
+                  additionalProperties: false
+                  properties:
+                    holder: { type: string, enum: [business] }
+                    company_name: { type: string, maxLength: 120 }
+                    country: { type: string, pattern: '^[A-Z]{2}$' }
+      responses:
+        '200':
+          description: Noah's page, to open
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [hosted_url, verification]
+                properties:
+                  hosted_url: { type: [string, 'null'], format: uri }
+                  verification: { type: string, enum: [none, pending, approved, declined] }
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/accounts:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Bank]
+      operationId: openIban
+      summary: An IBAN whose euros settle in the account's wallet
+      description: "Once Noah approved the holder. The wallet is the account's own (Base or Solana), read from its vault; a request never names it."
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rail]
+              additionalProperties: false
+              properties:
+                rail: { type: string, enum: [base, solana] }
+      responses:
+        '201':
+          description: The bank account, with the new IBAN
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BankAccount'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/rails:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Bank]
+      operationId: listBankRails
+      summary: Payout rails, with Noah's limits, delay, rate and fee
+      x-rights: [read]
+      responses:
+        '200':
+          description: The rails
           content:
             application/json:
               schema:
@@ -1751,15 +1855,93 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Beneficiary'
+                      type: object
+                      required: [id, country, currency, method, channel_id, minimum, maximum, seconds, rate, fee_per_100]
+                      properties:
+                        id: { type: string, enum: [sepa, ach, uk, pix] }
+                        country: { type: string }
+                        currency: { type: string }
+                        method: { type: string }
+                        channel_id: { type: [string, 'null'], description: Null when Noah offers no channel for it now }
+                        minimum: { type: [string, 'null'] }
+                        maximum: { type: [string, 'null'] }
+                        seconds: { type: [integer, 'null'], description: Noah's processing time }
+                        rate: { type: [string, 'null'], description: Units of the rail's currency per EURC }
+                        fee_per_100: { type: [string, 'null'], description: Noah's fee on 100 units of the rail's currency }
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
           $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/simulate:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
     post:
       tags: [Bank]
-      operationId: addBeneficiary
-      summary: Add a beneficiary, after the rule delay
+      operationId: simulateBankTransfer
+      summary: "Sandbox only: a transfer arrives on the account's IBAN"
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              additionalProperties: false
+              properties:
+                rail: { type: string, enum: [base, solana], default: base }
+                amount: { type: string, pattern: '^[0-9]{1,7}([.][0-9]{1,2})?$', description: EUR }
+      responses:
+        '201':
+          description: Noah's simulated deposit
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deposit_id]
+                properties:
+                  deposit_id: { type: string }
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/payouts:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Bank]
+      operationId: enableBankPayouts
+      summary: Ask the owners to turn bank payouts on
+      description: |
+        An owner action: the vault runs the bank signer enclave this server
+        deploys, for this account's customer at Noah, paying from its Base
+        wallet. A role pays a bank payee only with a `bank-payout` block.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/bank/payees:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Bank]
+      operationId: addBankPayee
+      summary: Ask the owners to add a bank payee, sealed
+      description: |
+        Sealed in the owner's browser (`@euthyna/sdk/bank-private`,
+        `payeeVote`): the bank details go only to the bank signer enclave and
+        to the members' reading keys. The vault keeps a commitment; an agent
+        names the payee by its number, and the vault sends EURC only to the
+        deposit address Noah gives for it.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1769,14 +1951,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [label, iban]
+              required: [label, commitment, sealed_for_signer, sealed_for_members]
+              additionalProperties: false
               properties:
-                label:
-                  type: string
-                  maxLength: 32
-                iban:
-                  type: string
-                  description: Sealed by Euthyna for the bank signer and the members before anything is stored; never written in clear.
+                label: { type: string, maxLength: 32, description: Public; never an IBAN }
+                commitment: { type: string, pattern: '^[0-9a-fA-F]{64}$' }
+                sealed_for_signer: { type: string, description: Base64 }
+                sealed_for_members: { type: string, description: Base64 }
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
@@ -1785,75 +1966,20 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
-  /v1/accounts/{account_id}/bank/payouts:
+  /v1/accounts/{account_id}/bank/payees/{payee_id}:
     parameters:
       - $ref: '#/components/parameters/AccountId'
-    get:
+      - name: payee_id
+        in: path
+        required: true
+        schema: { type: integer, minimum: 0 }
+    delete:
       tags: [Bank]
-      operationId: listPayouts
-      summary: Bank payouts and their status
-      x-rights: [read]
-      parameters:
-        - $ref: '#/components/parameters/Cursor'
-        - $ref: '#/components/parameters/Limit'
-      responses:
-        '200':
-          description: One page of payouts
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/Operation'
-                  next_cursor:
-                    type: [string, 'null']
-        4XX:
-          $ref: '#/components/responses/Error'
-        5XX:
-          $ref: '#/components/responses/Error'
-
-  /v1/accounts/{account_id}/bank/standing-orders:
-    parameters:
-      - $ref: '#/components/parameters/AccountId'
-    get:
-      tags: [Bank]
-      operationId: listStandingOrders
-      summary: Standing orders
-      x-rights: [read]
-      responses:
-        '200':
-          description: The standing orders
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [data]
-                properties:
-                  data:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/StandingOrder'
-        4XX:
-          $ref: '#/components/responses/Error'
-        5XX:
-          $ref: '#/components/responses/Error'
-    post:
-      tags: [Bank]
-      operationId: addStandingOrder
-      summary: A payment that repeats, after the rule delay
+      operationId: removeBankPayee
+      summary: Ask the owners to remove a bank payee
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/StandingOrder'
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
@@ -3056,7 +3182,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, evm-call, near-call, solana-program, hyperliquid]
+                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, bank-payout, evm-call, near-call, solana-program, hyperliquid]
                 description: |
                   `evm-call`: one function of an EVM contract (`chainId`, `target`, `signature` as
                   Solidity writes it, static types only), with a check per argument in `args`:
@@ -3089,6 +3215,12 @@ components:
                   optional notional `budget` in USD, `maxLeverage`, `allowCross`, `allowCancel`,
                   `builders`) and, with `transfers`, fund movements to the company's own address
                   only. One per role. Agent wallets (`approveAgent`) are never approved.
+
+                  `bank-payout`: pay the account's bank payees (`POST .../bank/payees`) in euros,
+                  with a required `budget` (`amount` in EUR, `periodDays`) and `maxPerPayout` (EUR,
+                  at most the budget). The vault sends EURC only to the deposit address Noah gives
+                  for the voted payee, never to an address the agent names. One per role; usable on
+                  either network.
             additionalProperties: true
         keep_budgets:
           type: array
@@ -3121,6 +3253,10 @@ components:
             window_seconds:
               type: integer
               minimum: 60
+        clear_bank_payout:
+          type: boolean
+          default: false
+          description: The role could pay bank payees and the blocks no longer let it; its right is removed.
         agent_co_signers:
           type: boolean
           description: |
@@ -3589,37 +3725,85 @@ components:
         next_cursor:
           type: [string, 'null']
 
-    Beneficiary:
+    BankAccount:
+      description: "Without a bank partner on this server: `{configured: false}`."
       type: object
-      required: [id, label, iban_last4]
+      required: [configured]
       properties:
-        id:
+        configured: { type: boolean }
+        sandbox: { type: boolean }
+        verification:
           type: string
-        label:
-          type: string
-        iban_last4:
-          type: string
-
-    StandingOrder:
-      type: object
-      required: [beneficiary_id, amount, every]
-      properties:
-        id:
-          type: string
-          readOnly: true
-        beneficiary_id:
-          type: string
-        amount:
-          $ref: '#/components/schemas/Amount'
-        every:
-          type: string
-          enum: [week, month]
-        next_run:
-          type: string
-          format: date
-        reference:
-          type: string
-          maxLength: 140
+          enum: [none, pending, approved, declined]
+          description: Noah's verification of the holder (KYC or KYB)
+        accounts:
+          type: array
+          items:
+            type: object
+            required: [rail, iban, bic, bank_name, holder, currency, settles_as, network, destination]
+            properties:
+              rail: { type: string, enum: [base, solana] }
+              iban: { type: string }
+              bic: { type: string }
+              bank_name: { type: string }
+              holder: { type: string }
+              currency: { type: string, enum: [EUR] }
+              settles_as: { type: string, description: EURC (EURC_TEST in the sandbox) }
+              network: { type: string }
+              destination: { type: string, description: The account's own wallet }
+        transfers:
+          type: array
+          items:
+            type: object
+            required: [id, created, status, direction, amount, currency, network, tx, explorer]
+            properties:
+              id: { type: string }
+              created: { type: string, format: date-time }
+              status: { type: string, description: "Noah's: Pending, Settled, Failed" }
+              direction: { type: string, enum: [in, out] }
+              amount: { type: string }
+              currency: { type: string }
+              network: { type: string }
+              tx: { type: [string, 'null'] }
+              explorer: { type: [string, 'null'], format: uri }
+        payouts:
+          type: object
+          required: [supported]
+          properties:
+            supported: { type: boolean, description: Whether the vault's code knows bank payouts }
+            enabled: { type: boolean }
+            signer_current: { type: [boolean, 'null'], description: Whether the vault runs the bank signer this server deploys }
+            box_key: { type: [string, 'null'], description: The bank signer's X25519 key that payees are sealed to }
+            beneficiaries:
+              type: array
+              items:
+                type: object
+                required: [id, label, commitment, sealed_for_members]
+                properties:
+                  id: { type: integer }
+                  label: { type: string }
+                  commitment: { type: string }
+                  sealed_for_members: { type: string }
+            history:
+              type: array
+              items:
+                type: object
+                required: [op_id, at, member, role, beneficiary, amount, fiat_amount, reference, state, error]
+                properties:
+                  op_id: { type: string }
+                  at: { type: string, format: date-time }
+                  member: { type: string }
+                  role: { type: string }
+                  beneficiary:
+                    type: object
+                    properties:
+                      id: { type: integer }
+                      label: { type: string }
+                  amount: { type: string, description: EURC base units (6 decimals) }
+                  fiat_amount: { type: [string, 'null'] }
+                  reference: { type: string }
+                  state: { type: string, enum: [Requested, Transferring, Failed] }
+                  error: { type: [string, 'null'] }
 
     GasQuote:
       type: object

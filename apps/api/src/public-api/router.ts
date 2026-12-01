@@ -12,6 +12,7 @@ import { createAccountSchema, creationRequestSchema, walletCalls, type AccountCr
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
+import { type AccountBank, beneficiarySchema, onboardingSchema } from "./bank.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
@@ -29,6 +30,8 @@ export interface PublicApiDependencies {
   creation?: Pick<AccountCreation, "challenge" | "create" | "creationRequest"> & { network: ServerNetwork; evmChains: number[] };
   actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "emailGuardianStatus" | "list">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
+  /** The account's bank account at the partner (bank.ts); absent: no partner on this server. */
+  bank?: Pick<AccountBank, "view" | "startOnboarding" | "openIban" | "rails" | "enableChanges" | "beneficiaryChanges" | "simulateDeposit">;
   /**
    * Would this agent's call be allowed now? The same answer as the agent's own
    * `POST /v1/operations/check`; null when the agent is not on that account.
@@ -546,6 +549,47 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       const address = context.req.param("address") ?? "";
       if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new ApiError(400, "invalid_request", "address: 0x and 40 hex characters");
       return actions().create({ ...base, kind: "payee.remove", summary: `Stop paying ${address}`, changes: [{ RemoveListAddress: { list: PAYEE_LIST, address: addressBytes(address) } }] });
+    }));
+
+  // The account's bank account (bank.ts): Noah verifies the holder and holds the euros.
+  const bank = () => {
+    if (!deps.bank) throw new ApiError(404, "not_found", "No bank partner is configured on this server");
+    return deps.bank;
+  };
+  const accountParam = (context: PublicContext) => context.req.param("account_id") ?? "";
+  const railSchema = z.enum(["base", "solana"]);
+  app.get("/accounts/:account_id/bank", right("read"), async (context) =>
+    context.json(await bank().view(context.get("integrator").organizationId, accountParam(context))));
+  app.get("/accounts/:account_id/bank/rails", right("read"), async (context) => context.json({ data: await bank().rails(context.get("integrator").organizationId, accountParam(context)) }));
+  app.post("/accounts/:account_id/bank/onboarding", right("admin"), async (context) => {
+    const input = parse(await context.req.text(), onboardingSchema);
+    return context.json(await bank().startOnboarding(context.get("integrator").organizationId, accountParam(context), input));
+  });
+  app.post("/accounts/:account_id/bank/accounts", right("admin"), async (context) => {
+    const input = parse(await context.req.text(), z.strictObject({ rail: railSchema }));
+    return context.json(await bank().openIban(context.get("integrator").organizationId, accountParam(context), input.rail), 201);
+  });
+  app.post("/accounts/:account_id/bank/simulate", right("admin"), async (context) => {
+    const input = parse(await context.req.text(), z.strictObject({ rail: railSchema.default("base"), amount: z.string().regex(/^\d{1,7}(\.\d{1,2})?$/) }));
+    return context.json(await bank().simulateDeposit(context.get("integrator").organizationId, accountParam(context), input.rail, input.amount), 201);
+  });
+  app.post("/accounts/:account_id/bank/payouts", right("admin"), (context) =>
+    decide(context, async (_raw, base) => actions().create({
+      ...base,
+      kind: "bank.enable",
+      summary: "Let roles pay bank payees in euros, through the bank signer",
+      changes: await bank().enableChanges(base.organizationId, base.accountId),
+    })));
+  app.post("/accounts/:account_id/bank/payees", right("admin"), (context) =>
+    decide(context, async (raw, base) => {
+      const payee = parse(raw, beneficiarySchema);
+      return actions().create({ ...base, kind: "bank-payee.add", summary: `Let roles pay the bank payee ${payee.label}`, changes: bank().beneficiaryChanges(payee) });
+    }));
+  app.delete("/accounts/:account_id/bank/payees/:payee_id", right("admin"), (context) =>
+    decide(context, async (_raw, base) => {
+      const id = Number(context.req.param("payee_id"));
+      if (!Number.isInteger(id) || id < 0 || id > 0xffff_ffff) throw new ApiError(400, "invalid_request", "payee_id: the payee's number");
+      return actions().create({ ...base, kind: "bank-payee.remove", summary: `Stop paying the bank payee #${id}`, changes: [{ RemoveSealedBankBeneficiary: { id } }] });
     }));
 
   app.get("/actions/:action_id", right("read"), async (context) => {

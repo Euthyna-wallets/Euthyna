@@ -3,6 +3,8 @@ import { baseSepolia } from "./relayer.js";
 import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
 import { vaultVersionsView, type VaultVersion } from "./public-api/router.js";
 import { ChainRoles } from "./public-api/roles.js";
+import { AccountBank } from "./public-api/bank.js";
+import { CHAINS } from "./public-api/networks.js";
 import { OwnerActions } from "./public-api/owner-actions.js";
 import { PublicAgents } from "./public-api/agents.js";
 import { AccountCreation, apiAccountPromoter, vaultWalletReader } from "./public-api/account-creation.js";
@@ -44,10 +46,8 @@ import { InboundRecovery } from "./recovery/inbound.js";
 import { DkimKeepers } from "./recovery/keepers.js";
 import { proveEmail } from "./recovery/prover.js";
 import { RecoveryService } from "./recovery/service.js";
-import { InvoiceService, NOAH_WEBHOOK_KEYS } from "./bank/invoices.js";
 import { NoahClient } from "./bank/noah.js";
 import { AgentGasKeeper } from "./agent-gas.js";
-import { BankService } from "./bank/service.js";
 
 const env = loadEnv();
 const near = new NearClient(env);
@@ -87,6 +87,10 @@ const agentProvisioning = new AgentProvisioningService(
 );
 const registryService = new RegistryService(prisma);
 const payments = new PaymentService(prisma, near, registryService, gasEstimator, env.SEALED_ORDERS_ACCOUNT_ID || null);
+/** The bank signer enclave this server deploys (docs/bank.md); absent: no bank payouts. */
+const bankSigner = env.BANK_SIGNER_URL && env.BANK_SIGNER_HASH && env.BANK_SIGNER_SECRETS_OWNER && env.BANK_SIGNER_BOX_KEY
+  ? { outlayerId: env.BANK_SIGNER_OUTLAYER_ID, signerUrl: env.BANK_SIGNER_URL, signerHash: env.BANK_SIGNER_HASH, secretsOwner: env.BANK_SIGNER_SECRETS_OWNER, secretsProfile: env.BANK_SIGNER_SECRETS_PROFILE, boxKey: env.BANK_SIGNER_BOX_KEY, project: env.BANK_SIGNER_PROJECT }
+  : undefined;
 const omniroles = new OmniRolesService(prisma, near, {
   nearNetwork: env.NEAR_NETWORK_ID,
   daoFactoryId: env.DAO_FACTORY_ID,
@@ -102,9 +106,7 @@ const omniroles = new OmniRolesService(prisma, near, {
   sharesRevenueToken: env.OMNIROLES_SHARES_REVENUE_TOKEN || null,
   omniBridgeApi: env.OMNI_BRIDGE_API_URL,
   registryId: env.OMNIROLES_REGISTRY_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "euthyna-directory.testnet" : undefined),
-  bankSigner: env.BANK_SIGNER_URL && env.BANK_SIGNER_HASH && env.BANK_SIGNER_SECRETS_OWNER && env.BANK_SIGNER_BOX_KEY
-    ? { outlayerId: env.BANK_SIGNER_OUTLAYER_ID, signerUrl: env.BANK_SIGNER_URL, signerHash: env.BANK_SIGNER_HASH, secretsOwner: env.BANK_SIGNER_SECRETS_OWNER, secretsProfile: env.BANK_SIGNER_SECRETS_PROFILE, boxKey: env.BANK_SIGNER_BOX_KEY, project: env.BANK_SIGNER_PROJECT }
-    : undefined,
+  bankSigner,
   previousRegistryIds: (env.OMNIROLES_PREVIOUS_REGISTRY_IDS ?? (env.NEAR_NETWORK_ID === "testnet" ? "atlantis-registry.testnet" : "")).split(",").map((id) => id.trim()).filter(Boolean),
   sealedOrdersId: env.SEALED_ORDERS_ACCOUNT_ID,
   baseRpcUrl: env.BASE_SEPOLIA_RPC_URL,
@@ -223,11 +225,6 @@ const recovery = recoveryContractId
 
 // The company's euro account (Noah): deposits on its IBAN settle into the company wallet only.
 const noah = env.NOAH_API_KEY ? new NoahClient({ apiUrl: env.NOAH_API_URL, apiKey: env.NOAH_API_KEY }) : undefined;
-const bank = noah
-  ? new BankService({ prisma, noah, companyWallet: (organizationId) => omniroles.companyWallet(organizationId), solanaWallet: (organizationId) => omniroles.companySolanaWallet(organizationId) })
-  : undefined;
-// Invoices paid to that IBAN, matched by the partner's signed FiatDeposit webhook.
-const invoices = noah ? new InvoiceService({ prisma, noah }) : undefined;
 
 /** A relayed transaction's hash, and its first failure (a vault or DAO error code) or null. */
 function relayOutcome(outcome: { transaction_outcome: { id: string }; receipts_outcome: Array<{ outcome: { status: unknown } }>; status: unknown }) {
@@ -333,6 +330,20 @@ const app = createApp({
     }, env.NEAR_ACCOUNT_PARENT),
     roles: new ChainRoles(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args)),
     webhooks: new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork),
+    ...(noah ? { bank: new AccountBank({
+        db: prisma,
+        noah,
+        signer: bankSigner ?? null,
+        consoleOrigin: env.CONSOLE_ORIGIN,
+        view: <T,>(account: string, method: string, args: Record<string, unknown> = {}) => near.viewFunction<T>(account, method, args),
+        // The vault's own wallets: euros settle only there, never where a request says.
+        async account(organizationId, accountId) {
+          const account = await publicAccounts.get(organizationId, accountId);
+          if (!account) return null;
+          const at = (network: string) => account.wallets.find((wallet) => wallet.network === network)?.address ?? null;
+          return { vault: account.vault, evm: at(CHAINS.base![publicApiNetwork]), solana: at(CHAINS.solana![publicApiNetwork]) };
+        },
+      }) } : {}),
     vaultVersions: cachedVaultVersions(() => near.viewFunction<Array<{ code_hash: string; size: number; notes: string; published_at_ns: string }>>(env.NOMOS_ID, "versions")),
     limiter: new QuotaRateLimiter(quota, "integrator", 600, 60_000),
   },
@@ -352,9 +363,6 @@ const app = createApp({
   marketTrustProxy: env.MARKET_TRUST_PROXY,
   recovery,
   mailboxRecovery,
-  bank,
-  invoices,
-  noahWebhookKey: noah ? (noah.sandbox ? NOAH_WEBHOOK_KEYS.sandbox : NOAH_WEBHOOK_KEYS.production) : undefined,
   agentGasKeeper: BigInt(env.NEAR_AGENT_TOPUP_BELOW_YOCTO) > 0n
     ? new AgentGasKeeper(near, {
       belowYocto: BigInt(env.NEAR_AGENT_TOPUP_BELOW_YOCTO),
