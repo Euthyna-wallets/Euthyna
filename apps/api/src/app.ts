@@ -527,11 +527,8 @@ export function createApp({
 
   // `/v1/operations` serves agents (x-api-key, the SDK) and integrators (Bearer, the public API):
   // an integrator's request goes to the public API before any agent route sees it.
-  const integratorApp = publicApiDependencies ? publicApi(publicApiDependencies) : null;
-
-  // The console's own way to the public API: the signed-in member's session, behind the console's
-  // origin check (`/v1/console/*` above), with the rights of their place in the organization.
-  const consoleCheck = async (organizationId: string, accountId: string, agentId: string, raw: unknown) => {
+  // What an agent's role would answer to a call, for the console and for integrators alike.
+  const agentCheck = async (organizationId: string, accountId: string, agentId: string, raw: unknown) => {
     if (!omniroles || !publicApiDependencies?.agents) throw new ApiError(503, "unavailable", "Checks are not available on this server");
     const [account, agents] = await Promise.all([publicApiDependencies.accounts.get(organizationId, accountId), publicApiDependencies.agents.list(organizationId, accountId)]);
     const agent = agents?.find((item) => item.id === agentId);
@@ -544,8 +541,12 @@ export function createApp({
     const result = await omniroles.checkOperation(organizationId, identity, request, () => payments.preview(organizationId, identity, request), call.role);
     return { allowed: result.allowed, role: result.role, reason: result.reason, refused_by: result.refusedBy, requires_delay: result.requires_delay, requires_cosign: result.requires_cosign, wallet_busy: result.wallet_busy ?? false };
   };
+  const integratorApp = publicApiDependencies ? publicApi({ ...publicApiDependencies, check: agentCheck }) : null;
+
+  // The console's own way to the public API: the signed-in member's session, behind the console's
+  // origin check (`/v1/console/*` above), with the rights of their place in the organization.
   const consoleApp = publicApiDependencies
-    ? publicApi({ ...publicApiDependencies, check: consoleCheck }, {
+    ? publicApi({ ...publicApiDependencies, check: agentCheck }, {
       identify: async (headers) => {
         const identity = await auth.identifyConsole(headers);
         if (!identity) return null;
