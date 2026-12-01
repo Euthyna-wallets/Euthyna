@@ -5,17 +5,26 @@
  * for an EVM wallet, a text for Solana, WebAuthn for a key on a device), and the API relays it.
  * Euthyna never signs for an owner.
  */
-import { checkOwnerPayload, describeOwnerAction, ownerChallenge, signRequest, toHex, type SignRequest } from "@euthyna/sdk/owner-actions";
+import { checkOwnerPayload, describeOwnerAction, ownerActionText, ownerChallenge, signRequest, toHex, type SignRequest } from "@euthyna/sdk/owner-actions";
 
 import { signNearMessage } from "../wallets.js";
 import { consoleApi, type Action } from "./api.js";
 import { currentSigner, deviceCredential, lastKind, signRequestWith, type SignerKind } from "./identity.js";
 import { signInWindow } from "./sign-window.js";
 
-/** The action in words, from the action itself rather than from Euthyna's summary. */
+/**
+ * The action in words: the vault's own text (audit A-04), what the wallet shows and the signature
+ * covers, shown as it is once the SDK found it to be this action's; for a vault older than it, the
+ * action described from itself rather than from Euthyna's summary.
+ */
 export function actionInClear(action: Action): string[] {
   if (!action.owner_action) return [];
   try {
+    const text = action.owner_action.text;
+    if (text !== undefined) {
+      if (text !== ownerActionText(action.owner_action)) throw new Error("the vault's text given is not this action's: do not sign");
+      return text.split("\n");
+    }
     return describeOwnerAction(action.owner_action.action);
   } catch (error) {
     return [`This action could not be read: ${error instanceof Error ? error.message : String(error)}`];
@@ -40,6 +49,9 @@ function messageOf(request: SignRequest): string {
 export function checkRequest(action: Action, owner: string, request: SignRequest): void {
   if (!action.owner_action) throw new Error("This action is not an owner action");
   const challenge = toHex(ownerChallenge(action.owner_action));
+  const text = action.owner_action.text;
+  // With the vault's text, the wallet shows that text and nothing else (a passkey shows none).
+  if (text !== undefined && request.kind !== "webauthn" && messageOf(request) !== text) throw new Error("the wallet would not show the vault's text: do not sign");
   const expected = signRequest(owner, action.owner_action.vault, challenge, messageOf(request));
   if (JSON.stringify(expected) !== JSON.stringify(request)) throw new Error("the request to sign is not this action's challenge: do not sign");
 }

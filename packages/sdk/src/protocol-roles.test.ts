@@ -116,6 +116,18 @@ describe("agent co-signers", () => {
   });
 });
 
+describe("near-call deposits (audit A-02)", () => {
+  it("refuses a deposit above a storage deposit without a budget charged from it", async () => {
+    // Budgeted (A-05), but charged from an argument rather than from the deposit.
+    const base = {
+      kind: "near-call" as const, contract: "wrap.testnet", method: "near_deposit", conditions: [], maxGasTgas: 10,
+      budget: { amount: "100", periodDays: 1 }, chargeFrom: { arg: ["amount"] },
+    };
+    expect(() => compile([{ ...base, maxDeposit: "10000000000000000000001" }])).toThrow(/0.01 NEAR/);
+    expect(() => compile([{ ...base, maxDeposit: "10000000000000000000000" }])).not.toThrow();
+  });
+});
+
 describe("budgets on every block that moves value (audit A-05)", () => {
   const near = { kind: "near-call" as const, contract: "wrap.testnet", method: "ft_transfer", conditions: [], maxDeposit: "1", maxGasTgas: 10 };
   const solana: RoleBlock = {

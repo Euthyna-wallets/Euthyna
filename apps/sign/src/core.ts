@@ -6,7 +6,7 @@
  * the vault derives from the action (audit A-04), checks the signer is one of the vault's owners,
  * and only then asks the passkey. What the person reads is what the passkey signs.
  */
-import { describeOwnerAction, ownerChallenge, signRequest, toBase64Url, toHex, type OwnerActionInClear } from "@euthyna/sdk/owner-actions";
+import { describeOwnerAction, ownerActionText, ownerChallenge, signRequest, toBase64Url, toHex, type OwnerActionInClear } from "@euthyna/sdk/owner-actions";
 
 /** The consoles allowed to open this window. Anything else is ignored. */
 export const OPENERS: readonly string[] = ["https://app.euthyna.io"];
@@ -110,39 +110,35 @@ export type Checked = {
  */
 export async function checkAsk(ask: SignAsk, fetchFn: Fetch): Promise<Checked> {
   const { owner_action: action } = ask;
-  const challenge = toHex(ownerChallenge(action));
+  const args = { action_id: action.action_id, expires_at_ns: action.expires_at_ns, action: action.action };
+  // The text the owner reads: the vault's own (audit A-04). A vault older than it has none; an
+  // account not created yet gets the current version, whose text is derived here by its rules.
+  let exists = true;
+  let text: string | null = null;
+  try {
+    const fromVault = await view(fetchFn, action.vault, "owner_action_text", args);
+    if (typeof fromVault !== "string" || !fromVault.length) throw new Error("The vault gave no text for this action. Nothing was signed.");
+    text = fromVault;
+  } catch (error) {
+    if (!(error instanceof ViewError) || error.missing === null) throw error;
+    if (error.missing === "account") exists = false;
+  }
+  if (!exists) text = ownerActionText(action);
+  // With a text, the challenge covers it; ownerChallenge refuses a text that is not the action's.
+  const inClear: OwnerActionInClear = text === null ? action : { ...action, text };
+  const challenge = toHex(ownerChallenge(inClear));
   const expected = signRequest(ask.signer, action.vault, challenge, "");
   if (JSON.stringify(expected) !== JSON.stringify(ask.request)) throw new Error("The request is not this action's challenge. Nothing was signed.");
-  const args = { action_id: action.action_id, expires_at_ns: action.expires_at_ns, action: action.action };
-  let exists = true;
-  try {
-    const fromVault = await view(fetchFn, action.vault, "owner_challenge", args);
-    if (fromVault !== challenge) throw new Error("The vault computes another challenge for this action. Nothing was signed.");
-  } catch (error) {
-    if (!(error instanceof ViewError) || error.missing !== "account") throw error;
-    exists = false;
-  }
-  let text: string[] = [];
-  let source: Checked["source"] = "page";
-  if (exists) {
-    try {
-      const fromVault = await view(fetchFn, action.vault, "owner_action_text", args);
-      if (typeof fromVault === "string" && fromVault.length) {
-        text = fromVault.split("\n").filter((line) => line.trim().length);
-        source = "vault";
-      }
-    } catch (error) {
-      if (!(error instanceof ViewError) || error.missing !== "method") throw error;
-    }
-  }
-  if (!text.length) text = describeOwnerAction(action.action);
   let owner: boolean | null = null;
   if (exists) {
+    const fromVault = await view(fetchFn, action.vault, "owner_challenge", args);
+    if (fromVault !== challenge) throw new Error("The vault computes another challenge for this action. Nothing was signed.");
     const owners = (await view(fetchFn, action.vault, "get_owners", {})) as { owners?: string[] } | null;
     owner = Boolean(owners?.owners?.includes(ask.signer));
     if (!owner) throw new Error("This passkey is not an owner of this vault. Nothing was signed.");
   }
-  return { text, source, owner };
+  const lines = text === null ? describeOwnerAction(action.action) : text.split("\n").filter((line) => line.trim().length);
+  return { text: lines, source: exists && text !== null ? "vault" : "page", owner };
 }
 
 /** The challenge, as bytes, for `navigator.credentials.get`. */

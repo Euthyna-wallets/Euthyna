@@ -30,6 +30,10 @@ const REFUSED_METHODS: &[&str] = &["add_key", "delete_key", "deploy_contract", "
 pub const CALL_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 const EXECUTE_OVERHEAD_GAS: Gas = Gas::from_tgas(15);
 pub const MAX_CALL_GAS_TGAS: u64 = 250;
+/// The most a permission without a budget may attach to one call: 0.01 NEAR, enough for a
+/// storage deposit. Above it the deposit is charged to a budget, or an agent could attach it to
+/// every call (audit A-02).
+pub const MAX_UNCHARGED_DEPOSIT: u128 = 10_000_000_000_000_000_000_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[near(serializers = [borsh, json])]
@@ -168,6 +172,17 @@ pub(crate) fn validate_permissions(permissions: &[NearCallPermission]) {
         require!(
             p.max_gas_tgas > 0 && p.max_gas_tgas <= MAX_CALL_GAS_TGAS,
             "ERR_NEARC_GAS"
+        );
+        require!(
+            p.max_deposit.0 <= MAX_UNCHARGED_DEPOSIT
+                || matches!(
+                    p.charge,
+                    Some(Charge {
+                        from: ChargeFrom::Deposit,
+                        ..
+                    })
+                ),
+            "ERR_NEARC_UNCHARGED_DEPOSIT"
         );
         require!(p.conditions.len() <= MAX_CONDITIONS, "ERR_NEARC_CONDITIONS");
         for c in &p.conditions {
@@ -972,6 +987,32 @@ mod tests {
             request(&swap(1, REF, "wrap.testnet"), "a"),
         );
         assert_eq!(check.reason.as_deref(), Some("ERR_MEMBERSHIP_NOT_FOUND"));
+    }
+
+    #[test]
+    #[should_panic(expected = "ERR_NEARC_UNCHARGED_DEPOSIT")]
+    fn a_deposit_above_storage_needs_a_budget() {
+        // Audit A-02: without a budget, an agent could attach up to max_deposit to every call.
+        context("owner.testnet", 1);
+        let mut p = swap_permission();
+        p.max_deposit = U128(MAX_UNCHARGED_DEPOSIT + 1);
+        p.charge = None;
+        validate_permissions(&[p]);
+    }
+
+    #[test]
+    fn a_storage_deposit_or_a_charged_deposit_is_accepted() {
+        context("owner.testnet", 1);
+        let mut p = swap_permission();
+        p.max_deposit = U128(MAX_UNCHARGED_DEPOSIT);
+        p.charge = None;
+        validate_permissions(std::slice::from_ref(&p));
+        p.max_deposit = U128(10u128.pow(24));
+        p.charge = Some(Charge {
+            allowance: BUDGET,
+            from: ChargeFrom::Deposit,
+        });
+        validate_permissions(&[p]);
     }
 
     #[test]

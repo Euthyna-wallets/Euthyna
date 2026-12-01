@@ -1,4 +1,4 @@
-import { ownerChallenge, passkeySigner, signRequest, toHex, type OwnerActionInClear } from "@euthyna/sdk/owner-actions";
+import { ownerActionText, ownerChallenge, passkeySigner, signRequest, toHex, type OwnerActionInClear } from "@euthyna/sdk/owner-actions";
 import { p256 } from "@noble/curves/nist.js";
 import { describe, expect, it } from "vitest";
 
@@ -15,10 +15,13 @@ const action: OwnerActionInClear = {
   expires_at_ns: "1800000000000000000",
   action: { SetOwners: { owners: { owners: [other], threshold: 1 } } },
 };
-const challenge = toHex(ownerChallenge(action));
+/** The vault's own text (audit A-04), and the challenge that covers it; the former one for an older vault. */
+const text = ownerActionText(action);
+const challenge = toHex(ownerChallenge({ ...action, text }));
+const legacy = toHex(ownerChallenge(action));
 
-function ask(overrides: Partial<Record<string, unknown>> = {}): Record<string, unknown> {
-  return { type: "euthyna:sign", version: 1, owner_action: action, signer, request: signRequest(signer, vault, challenge, ""), ...overrides };
+function ask(overrides: Partial<Record<string, unknown>> = {}, over = challenge): Record<string, unknown> {
+  return { type: "euthyna:sign", version: 1, owner_action: action, signer, request: signRequest(signer, vault, over, ""), ...overrides };
 }
 
 type Views = Partial<Record<"owner_challenge" | "owner_action_text" | "get_owners", unknown | "missing-method" | "missing-account">>;
@@ -35,7 +38,7 @@ function chain(views: Views): Fetch {
 
 const honest = chain({
   owner_challenge: challenge,
-  owner_action_text: "Replace the owners of acme.euthyna-accounts.testnet with 1 owner, 1 of 1",
+  owner_action_text: text,
   get_owners: { owners: [signer], threshold: 1 },
 });
 
@@ -59,7 +62,12 @@ describe("parseAsk", () => {
 describe("checkAsk", () => {
   it("shows the vault's text, not the console's", async () => {
     const checked = await checkAsk(parseAsk(CONSOLE, ask({ text: ["Pause the account"] })), honest);
-    expect(checked).toEqual({ text: ["Replace the owners of acme.euthyna-accounts.testnet with 1 owner, 1 of 1"], source: "vault", owner: true });
+    expect(checked).toEqual({ text: text.split("\n"), source: "vault", owner: true });
+  });
+
+  it("refuses a vault text that is not the action's", async () => {
+    const fetchFn = chain({ owner_challenge: challenge, owner_action_text: `Euthyna vault ${vault}\nPause the account`, get_owners: { owners: [signer], threshold: 1 } });
+    await expect(checkAsk(parseAsk(CONSOLE, ask()), fetchFn)).rejects.toThrow(/not this action's/);
   });
 
   it("refuses a request whose challenge is not this action's", async () => {
@@ -68,25 +76,26 @@ describe("checkAsk", () => {
   });
 
   it("refuses when the vault computes another challenge", async () => {
-    const fetchFn = chain({ owner_challenge: "33".repeat(32), owner_action_text: "x", get_owners: { owners: [signer], threshold: 1 } });
+    const fetchFn = chain({ owner_challenge: "33".repeat(32), owner_action_text: text, get_owners: { owners: [signer], threshold: 1 } });
     await expect(checkAsk(parseAsk(CONSOLE, ask()) as SignAsk, fetchFn)).rejects.toThrow(/another challenge/);
   });
 
   it("refuses a passkey that is not an owner", async () => {
-    const fetchFn = chain({ owner_challenge: challenge, owner_action_text: "x", get_owners: { owners: [other], threshold: 1 } });
+    const fetchFn = chain({ owner_challenge: challenge, owner_action_text: text, get_owners: { owners: [other], threshold: 1 } });
     await expect(checkAsk(parseAsk(CONSOLE, ask()), fetchFn)).rejects.toThrow(/not an owner/);
   });
 
   it("reads the action itself for a vault older than the text view", async () => {
-    const fetchFn = chain({ owner_challenge: challenge, owner_action_text: "missing-method", get_owners: { owners: [signer], threshold: 1 } });
-    const checked = await checkAsk(parseAsk(CONSOLE, ask()), fetchFn);
+    const fetchFn = chain({ owner_challenge: legacy, owner_action_text: "missing-method", get_owners: { owners: [signer], threshold: 1 } });
+    const checked = await checkAsk(parseAsk(CONSOLE, ask({}, legacy)), fetchFn);
     expect(checked.source).toBe("page");
     expect(checked.text.length).toBeGreaterThan(0);
     expect(checked.text.join(" ")).not.toMatch(/Pause/);
   });
 
   it("for an account not created yet, signs without an owner list", async () => {
+    // The new vault runs the current version: the text is derived by its rules, its challenge covers it.
     const checked = await checkAsk(parseAsk(CONSOLE, ask()), chain({}));
-    expect(checked).toMatchObject({ source: "page", owner: null });
+    expect(checked).toMatchObject({ text: text.split("\n"), source: "page", owner: null });
   });
 });

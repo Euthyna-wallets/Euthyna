@@ -9,10 +9,10 @@ import { z } from "zod";
 import type { AccountDirectory, AccountView, VaultWallet } from "./accounts.js";
 import { ApiError } from "./errors.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
-import { ownerChallenge, signRequest, signerProofChallenge, toHex, verifyApproval, type OwnerActionInClear, type SignRequest } from "@euthyna/sdk/owner-actions";
+import { ownerActionText, ownerChallenge, signRequest, signerProofChallenge, toHex, verifyApproval, type OwnerActionInClear, type SignRequest } from "@euthyna/sdk/owner-actions";
 
 import { kitChanges } from "./kits.js";
-import { approvalOf, multisigCalls, multisigMessage, OWNER_PROOF_RECIPIENT, signerOrFail, type ActionView, type MultisigProposal, type StoredApproval } from "./owner-actions.js";
+import { approvalOf, multisigCalls, OWNER_PROOF_RECIPIENT, signerOrFail, type ActionView, type MultisigProposal, type StoredApproval } from "./owner-actions.js";
 import { base58 } from "./roles.js";
 
 /**
@@ -112,8 +112,11 @@ export function setupAction(input: { vault: string; challenge: string; challenge
   const summary = `Set up the account: ${parts.join(", then ")}`;
   const action_id = setupActionId(input.challenge);
   const expires = BigInt(input.challengeExpiresAt.getTime() + SETUP_ACTION_DAYS * 86_400_000) * 1_000_000n;
-  const owner_action: OwnerActionInClear = { vault: input.vault, action_id, expires_at_ns: expires.toString(), action: multisigCalls(input.vault, summary, calls) as OwnerActionInClear["action"] };
-  return { owner_action, summary, message: multisigMessage(summary, input.vault, action_id), challenge: toHex(ownerChallenge(owner_action)).replace(/^0x/, ""), calls };
+  const action: OwnerActionInClear = { vault: input.vault, action_id, expires_at_ns: expires.toString(), action: multisigCalls(input.vault, summary, calls) as OwnerActionInClear["action"] };
+  // A new vault runs the current version, which writes the owners' text itself (audit A-04): the
+  // same text, derived here from the action, is what each wallet shows and the challenge covers.
+  const owner_action: OwnerActionInClear = { ...action, text: ownerActionText(action) };
+  return { owner_action, summary, message: owner_action.text!, challenge: toHex(ownerChallenge(owner_action)).replace(/^0x/, ""), calls };
 }
 
 /**

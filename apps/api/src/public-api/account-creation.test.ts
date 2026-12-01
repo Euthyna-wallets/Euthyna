@@ -258,6 +258,12 @@ describe("an account whose owners sign its setup once", () => {
     const calls = (action.action as { Calls: { calls: Array<{ method: string }> } }).Calls.calls.map((call) => call.method);
     expect(calls).toEqual(["request_wallet", "request_solana_wallet", "queue_rule_change", "queue_rule_change"]);
     expect(asked.summary).toMatch(/request its wallets, then apply the kit .* as payments/);
+    // The wallet shows the vault's own text for the action (audit A-04), within what the vault reads.
+    const { ownerActionText } = await import("@euthyna/sdk/owner-actions");
+    const { text: _text, ...bare } = action;
+    expect(action.text).toBe(ownerActionText(bare));
+    expect((asked.request as { typed_data: { message: { action: string } } }).typed_data.message.action).toBe(action.text);
+    expect(new TextEncoder().encode(action.text).length).toBeLessThanOrEqual(16_384);
 
     const signature = await evm.signTypedData((asked.request as { typed_data: Parameters<typeof evm.signTypedData>[0] }).typed_data);
     const account = await service.create("acme", "key-1", { name: "Acme", challenge, owners: [{ kind: "signer", signer: evmId, signature }], networks: ["base", "solana"], proof: "setup", kit });

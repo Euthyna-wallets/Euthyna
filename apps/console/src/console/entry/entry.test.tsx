@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { evmSigner, ownerChallenge, signRequest, toHex, type OwnerActionInClear } from "@euthyna/sdk/owner-actions";
+import { evmSigner, ownerActionText, ownerChallenge, signRequest, toHex, type OwnerActionInClear } from "@euthyna/sdk/owner-actions";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -29,7 +29,7 @@ vi.mock("../../auth.js", () => ({
   },
 }));
 
-import { checkRequest } from "../sign.js";
+import { actionInClear, checkRequest } from "../sign.js";
 import type { Action } from "../api.js";
 import { otherWallets, personTitle, SettingsPage } from "../pages/SettingsPage.js";
 import { networkName, short } from "../ui.js";
@@ -282,13 +282,20 @@ describe("first setup", () => {
     const signer = evmSigner("0x00000000000000000000000000000000000000aa");
     const setup = { networks: ["base", "solana"], kit: { id: "payments", profile: "payments", parameters: {} } };
     const call = (method: string) => ({ method, args: "e30=", gas_tgas: 20 });
-    const action: OwnerActionInClear = { vault: "treasury.v", action_id: await setupActionId(challenge), expires_at_ns: "1800000000000000000", action: { Calls: { calls: [call("request_wallet"), call("request_solana_wallet"), call("queue_rule_change")] } } };
-    const request = signRequest(signer, action.vault, toHex(ownerChallenge(action)).replace(/^0x/, ""), "Set up the account");
+    const bare: OwnerActionInClear = { vault: "treasury.v", action_id: await setupActionId(challenge), expires_at_ns: "1800000000000000000", action: { Calls: { calls: [call("request_wallet"), call("request_solana_wallet"), call("queue_rule_change")] } } };
+    // The vault's own text (audit A-04): what the wallet shows and the challenge covers.
+    const action: OwnerActionInClear = { ...bare, text: ownerActionText(bare) };
+    const request = signRequest(signer, action.vault, toHex(ownerChallenge(action)).replace(/^0x/, ""), action.text!);
     await expect(checkSetupRequest({ request, owner_action: action }, signer, challenge, setup)).resolves.toEqual(action);
+    // A wallet asked to show another text, a text that is not the action's, or no text: refused.
+    const lying = signRequest(signer, action.vault, toHex(ownerChallenge(action)).replace(/^0x/, ""), "Set up the account");
+    await expect(checkSetupRequest({ request: lying, owner_action: action }, signer, challenge, setup)).rejects.toThrow(/vault's text/);
+    await expect(checkSetupRequest({ request, owner_action: { ...action, text: "Set up the account" } }, signer, challenge, setup)).rejects.toThrow(/do not sign/);
+    await expect(checkSetupRequest({ request, owner_action: bare }, signer, challenge, setup)).rejects.toThrow(/vault's text/);
     // Another creation's id, roles where no kit was chosen, or a request for another action: refused.
     await expect(checkSetupRequest({ request, owner_action: { ...action, action_id: "ab".repeat(32) } }, signer, challenge, setup)).rejects.toThrow(/not bound/);
     await expect(checkSetupRequest({ request, owner_action: action }, signer, challenge, { networks: setup.networks })).rejects.toThrow(/not the one asked/);
-    const other = { ...action, expires_at_ns: "1900000000000000000" };
+    const other = { ...bare, expires_at_ns: "1900000000000000000", text: ownerActionText({ ...bare, expires_at_ns: "1900000000000000000" }) };
     await expect(checkSetupRequest({ request, owner_action: other }, signer, challenge, setup)).rejects.toThrow(/do not sign/);
   });
 
@@ -364,6 +371,18 @@ describe("signing an owner action with a wallet that is not NEAR", () => {
     expect(() => checkRequest(action, owner, other)).toThrow(/do not sign/);
     const elsewhere = signRequest(owner, "evil.vault.testnet", toHex(ownerChallenge(inClear)), "Euthyna: Wait 48 h");
     expect(() => checkRequest(action, owner, elsewhere)).toThrow(/do not sign/);
+  });
+
+  it("shows the vault's own text and signs only a request that shows it (audit A-04)", () => {
+    const withText: OwnerActionInClear = { ...inClear, text: ownerActionText(inClear) };
+    const current = { id: "act-1", owner_action: withText } as unknown as Action;
+    expect(actionInClear(current)).toEqual(["Euthyna vault acme.vault.testnet", "Owner changes wait 172800 s", `Action ${"ab".repeat(32)}, valid until 1800000000000000000 ns`]);
+    const challenge = toHex(ownerChallenge(withText));
+    expect(() => checkRequest(current, owner, signRequest(owner, inClear.vault, challenge, withText.text!))).not.toThrow();
+    expect(() => checkRequest(current, owner, signRequest(owner, inClear.vault, challenge, "Pause the agents"))).toThrow(/vault's text/);
+    // A text that is not the action's is never shown as if it were.
+    const forged = { id: "act-1", owner_action: { ...inClear, text: "Euthyna vault acme.vault.testnet\nPause the agents" } } as unknown as Action;
+    expect(actionInClear(forged)[0]).toMatch(/could not be read.*do not sign/);
   });
 });
 

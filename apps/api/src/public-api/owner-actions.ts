@@ -405,7 +405,11 @@ export interface ActionView {
    * When the vault is its own multisig: the action in clear, as the vault will run it. An owner
    * computes its challenge from it (the SDK's checkOwnerPayload) before signing the payload.
    */
-  owner_action: { vault: string; action_id: string; expires_at_ns: string; action: MultisigAction } | null;
+  /**
+   * `text`: the vault's own text for the action (audit A-04), what each wallet shows and every
+   * signature covers; absent for a vault older than it. Show it as it is.
+   */
+  owner_action: { vault: string; action_id: string; expires_at_ns: string; action: MultisigAction; text?: string } | null;
   created_at: string;
   expires_at: string;
 }
@@ -569,7 +573,7 @@ export class OwnerActions {
     const treasury = row ? await this.treasury(organizationId, row.treasuryId) : null;
     if (!row || !treasury || !isMultisig(treasury)) throw new ApiError(404, "not_found", "No such action");
     const { multisig } = row.proposal as MultisigProposal;
-    const message = multisigMessage(row.summary, treasury.vaultAccountId, multisig.action_id);
+    const { message } = await this.read(() => this.actionMessage(treasury.vaultAccountId, row.summary, multisig));
     const outcome = await this.chain.act(treasury.vaultAccountId, {
       action_id: multisig.action_id,
       expires_at_ns: multisig.expires_at_ns,
@@ -675,6 +679,21 @@ export class OwnerActions {
     return { multisig: { action_id: randomBytes(32).toString("hex"), expires_at_ns: expires.toString(), action, approvals: [] } };
   }
 
+  /**
+   * What the owners' wallets show for an action: the vault's own text (audit A-04), which its
+   * signatures must cover, or, for a vault older than it (no `owner_action_text`), Euthyna's message.
+   */
+  private async actionMessage(vault: string, summary: string, multisig: { action_id: string; expires_at_ns: string; action: MultisigAction }): Promise<{ message: string; text: string | null }> {
+    let text: string | null;
+    try {
+      text = await this.chain.view<string>(vault, "owner_action_text", { action_id: multisig.action_id, expires_at_ns: multisig.expires_at_ns, action: multisig.action }, "optimistic");
+    } catch (error) {
+      if (!/MethodNotFound|MethodResolveError/.test(String(error))) throw error;
+      text = null;
+    }
+    return { message: text ?? multisigMessage(summary, vault, multisig.action_id), text };
+  }
+
   private async vaultOwners(vault: string): Promise<VaultOwners> {
     const owners = await this.chain.view<VaultOwners | null>(vault, "get_owners", {}, "optimistic");
     if (!owners) throw new ApiError(409, "owners_unsupported", "This vault holds no owners");
@@ -685,17 +704,17 @@ export class OwnerActions {
     const { multisig } = row.proposal as MultisigProposal;
     const vault = treasury.vaultAccountId;
     return this.read(async () => {
-      const [owners, used] = await Promise.all([
+      const [owners, used, shown] = await Promise.all([
         this.vaultOwners(vault),
         this.chain.view<boolean>(vault, "is_owner_action_used", { action_id: multisig.action_id }, "optimistic"),
+        this.actionMessage(vault, row.summary, multisig),
       ]);
       const signed = multisig.approvals.map((approval) => approval.public_key).filter((key) => owners.owners.includes(key));
       const status: ActionView["status"] = used ? "executed" : BigInt(this.now().getTime()) * 1_000_000n >= BigInt(multisig.expires_at_ns) ? "expired" : "awaiting_signatures";
       let payloads: ActionView["payloads"] = [];
       if (status === "awaiting_signatures") {
         const challenge = await this.chain.view<string>(vault, "owner_challenge", { action_id: multisig.action_id, expires_at_ns: multisig.expires_at_ns, action: multisig.action }, "optimistic");
-        const message = multisigMessage(row.summary, vault, multisig.action_id);
-        payloads = owners.owners.filter((key) => !signed.includes(key)).map((owner_id) => ({ owner_id, ...signRequest(owner_id, vault, challenge, message) }));
+        payloads = owners.owners.filter((key) => !signed.includes(key)).map((owner_id) => ({ owner_id, ...signRequest(owner_id, vault, challenge, shown.message) }));
       }
       return {
         id: row.id,
@@ -711,7 +730,7 @@ export class OwnerActions {
         rule_change: status === "executed" ? await this.multisigRuleChange(treasury, row, multisig.action) : null,
         transactions: row.transactions,
         failure: row.failure,
-        owner_action: { vault, action_id: multisig.action_id, expires_at_ns: multisig.expires_at_ns, action: multisig.action },
+        owner_action: { vault, action_id: multisig.action_id, expires_at_ns: multisig.expires_at_ns, action: multisig.action, ...(shown.text !== null ? { text: shown.text } : {}) },
         created_at: row.createdAt.toISOString(),
         expires_at: new Date(Number(BigInt(multisig.expires_at_ns) / 1_000_000n)).toISOString(),
       };
@@ -760,7 +779,7 @@ export class OwnerActions {
     if (!payload || payload.kind === "delegate") throw new ApiError(403, "not_an_owner", `${ownerId} is not an owner who may still sign this action`);
     const { multisig: inClear } = row.proposal as MultisigProposal;
     const challenge = await this.read(() => this.chain.view<string>(vault, "owner_challenge", { action_id: inClear.action_id, expires_at_ns: inClear.expires_at_ns, action: inClear.action }, "optimistic"));
-    const message = multisigMessage(row.summary, vault, inClear.action_id);
+    const { message } = await this.read(() => this.actionMessage(vault, row.summary, inClear));
     let approval: Approval;
     try {
       approval = approvalOf(ownerId, message, signed);
@@ -1210,6 +1229,17 @@ export class OwnerActions {
 
   // ---- A person's veto while agents decide alone (owners.rs, human_veto) ----
 
+  /** A view that gives the vault's own text (audit A-04), or `fallback` for a vault older than it. */
+  private async vaultText(vault: string, method: "owner_veto_text" | "recovery_text", args: Record<string, unknown>, fallback: string): Promise<{ message: string; text: string | null }> {
+    try {
+      const text = await this.chain.view<string>(vault, method, args, "optimistic");
+      return { message: text, text };
+    } catch (error) {
+      if (!/MethodNotFound|MethodResolveError/.test(String(error))) throw error;
+      return { message: fallback, text: null };
+    }
+  }
+
   /** What a person owner signs to veto, alone, a queued change of the owners. */
   async vetoRequest(organizationId: string, accountId: string, queueId: string, signer: string) {
     const vault = await this.multisigOf(organizationId, accountId);
@@ -1219,8 +1249,12 @@ export class OwnerActions {
     if (!vault.owners.includes(owner)) throw new ApiError(403, "not_an_owner", `${owner} is not an owner`);
     if ((await this.ownerAgents(id)).agents.includes(owner)) throw new ApiError(403, "agent_cannot_veto", "An agent cannot veto the owners' changes");
     const expires = String((BigInt(this.now().getTime()) + 15n * 60_000n) * 1_000_000n);
-    const challenge = await this.read(() => this.chain.view<string>(id, "owner_veto_challenge", { queue_id: queueBytes(queueId), expires_at_ns: expires }, "optimistic"));
-    return { queue_id: queueId, expires_at_ns: expires, challenge, request: signRequest(owner, id, challenge, `Euthyna: veto the owner change ${queueId.slice(0, 16)} on ${accountId}`) };
+    const args = { queue_id: queueBytes(queueId), expires_at_ns: expires };
+    const [challenge, shown] = await this.read(() => Promise.all([
+      this.chain.view<string>(id, "owner_veto_challenge", args, "optimistic"),
+      this.vaultText(id, "owner_veto_text", args, `Euthyna: veto the owner change ${queueId.slice(0, 16)} on ${accountId}`),
+    ]));
+    return { queue_id: queueId, expires_at_ns: expires, challenge, ...(shown.text !== null ? { text: shown.text } : {}), request: signRequest(owner, id, challenge, shown.message) };
   }
 
   /** Relays a person owner's veto (Euthyna pays the gas); the vault checks the signature itself. */
@@ -1230,8 +1264,12 @@ export class OwnerActions {
     if (!(await this.allowRelay(input.organizationId))) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
     const id = vault.treasury.vaultAccountId;
     const owner = signerOrFail(input.ownerId, "owner_id");
-    const challenge = await this.read(() => this.chain.view<string>(id, "owner_veto_challenge", { queue_id: queueBytes(input.queueId), expires_at_ns: input.expiresAtNs }, "optimistic"));
-    const approval = approvalOf(owner, `Euthyna: veto the owner change ${input.queueId.slice(0, 16)} on ${input.accountId}`, input.signed);
+    const args = { queue_id: queueBytes(input.queueId), expires_at_ns: input.expiresAtNs };
+    const [challenge, shown] = await this.read(() => Promise.all([
+      this.chain.view<string>(id, "owner_veto_challenge", args, "optimistic"),
+      this.vaultText(id, "owner_veto_text", args, `Euthyna: veto the owner change ${input.queueId.slice(0, 16)} on ${input.accountId}`),
+    ]));
+    const approval = approvalOf(owner, shown.message, input.signed);
     if (!verifyApproval(approval, challenge, id)) throw new ApiError(400, "invalid_signature", "The signature is not this owner's over the veto's challenge");
     const outcome = await this.chain.call(id, "human_veto", { queue_id: queueBytes(input.queueId), expires_at_ns: input.expiresAtNs, approval });
     if (outcome.failure) throw new ApiError(422, "relay_refused", `Refused on chain (${outcome.failure}); nothing was vetoed.`);
@@ -1306,9 +1344,11 @@ export class OwnerActions {
       this.chain.view<string>(id, "recovery_challenge", { owners }, "optimistic"),
       this.chain.view<RecoverySettings | null>(id, "get_recovery", {}, "optimistic"),
     ]));
-    const message = recoveryMessage(accountId, challenge);
+    const { message, text } = await this.read(() => this.vaultText(id, "recovery_text", { owners }, recoveryMessage(accountId, challenge)));
     return {
       challenge,
+      /** The vault's own text (audit A-04): what each key guardian reads and signs. */
+      ...(text !== null ? { text } : {}),
       key: { message, recipient: id, nonce: Buffer.from(challenge, "hex").toString("base64") },
       /** What each key or wallet guardian signs, in its wallet's form. */
       guardians: (settings?.guardians ?? []).flatMap((guardian) => ("Key" in guardian ? [{ public_key: guardian.Key.public_key, ...signRequest(guardian.Key.public_key, id, challenge, message) }] : [])),
@@ -1335,11 +1375,12 @@ export class OwnerActions {
     } else {
       const owners = { owners: input.owners.owners.map((owner) => signerOrFail(owner, "owners")), threshold: input.owners.threshold };
       const challenge = await this.read(() => this.chain.view<string>(id, "recovery_challenge", { owners }, "optimistic"));
+      const shown = await this.read(() => this.vaultText(id, "recovery_text", { owners }, recoveryMessage(input.accountId, challenge)));
       const approvals = (input.approvals ?? []).map((given) => {
         const signer = signerOrFail(given.public_key, "public_key");
         let approval: Approval;
         try {
-          approval = approvalOf(signer, given.message ?? recoveryMessage(input.accountId, challenge), given);
+          approval = approvalOf(signer, given.message ?? shown.message, given);
         } catch (error) {
           if (error instanceof ApiError) throw error;
           throw new ApiError(400, "invalid_signature", `${signer}: the signature is not in its wallet's form`);

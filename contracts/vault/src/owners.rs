@@ -8,8 +8,11 @@
 //! its gas, Euthyna included: the relayer cannot change what was approved.
 //!
 //! Each owner signs the action's challenge in its wallet's own form (`signers`).
-//! The challenge binds the vault, an action id used once, an expiry and the
-//! action itself; the message is what the owner's wallet shows, signed too.
+//! The challenge binds the vault, an action id used once, an expiry, the
+//! action itself and its text: what the owner's wallet shows, which the vault
+//! derives from the action (`owner_action_text`, audit A-04) and checks every
+//! signature against, so a console cannot show one action and have another
+//! signed.
 //!
 //! Stored under raw keys (not new struct fields), so the vault's state layout
 //! is unchanged: an existing vault moves here by an upgrade, then its owner
@@ -18,12 +21,12 @@ pub use crate::signers::{Approval as OwnerApproval, Signer};
 use crate::*;
 use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
 
-const DOMAIN: &str = "euthyna:vault-owners:v1";
+const DOMAIN: &str = "euthyna:vault-owners:v2";
 const KEY_OWNERS: &[u8] = b"own:s";
 const KEY_USED: &[u8] = b"own:u:";
 const KEY_DELAY: &[u8] = b"own:d";
 const KEY_AGENTS: &[u8] = b"own:a";
-const VETO_DOMAIN: &str = "euthyna:vault-owner-veto:v1";
+const VETO_DOMAIN: &str = "euthyna:vault-owner-veto:v2";
 /// When agents alone reach the threshold, owner changes wait at least this long, so that a human
 /// owner can veto them (`human_veto`).
 pub const AGENTS_ALONE_MIN_DELAY_SECONDS: u64 = 72 * 3_600;
@@ -103,6 +106,7 @@ struct Challenge<'a> {
     action_id: [u8; 32],
     expires_at_ns: u64,
     action: &'a OwnerAction,
+    text: &'a str,
 }
 
 fn read<T: BorshDeserialize>(key: &[u8]) -> Option<T> {
@@ -120,6 +124,107 @@ fn action_id_bytes(action_id: &str) -> [u8; 32] {
     bytes
         .try_into()
         .unwrap_or_else(|_| env::panic_str("ERR_ACTION_ID"))
+}
+
+/// A list of signers as the vault writes them (`ed25519:…`, `evm:0x…`, `solana:…`, `passkey:…`).
+fn signer_list(signers: &[Signer], agents: &[Signer]) -> String {
+    signers
+        .iter()
+        .map(|signer| {
+            if agents.contains(signer) {
+                format!("{signer} (agent)")
+            } else {
+                signer.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The owners as one line of text.
+pub(crate) fn owners_text(owners: &Owners, agents: &[Signer]) -> String {
+    format!(
+        "Owners become {}; {} of {} decide",
+        signer_list(&owners.owners, agents),
+        owners.threshold,
+        owners.owners.len()
+    )
+}
+
+/// What an owner reads and signs for `action` (audit A-04), derived from the action alone: the
+/// vault, each change in words (a call: its method and its arguments exactly), the action's id and
+/// expiry. Panics when a call's arguments are not text.
+pub(crate) fn action_text(
+    vault: &str,
+    action_id: &[u8; 32],
+    expires_at_ns: u64,
+    action: &OwnerAction,
+) -> String {
+    let mut lines = vec![format!("Euthyna vault {vault}")];
+    match action {
+        OwnerAction::Calls { calls } => {
+            for call in calls {
+                let args = std::str::from_utf8(&call.args.0)
+                    .unwrap_or_else(|_| env::panic_str("ERR_ARGS_NOT_TEXT"));
+                lines.push(format!("{} {args}", call.method));
+            }
+        }
+        OwnerAction::SetOwners { owners } => lines.push(owners_text(owners, &[])),
+        OwnerAction::SetOwnersWithAgents { owners, agents } => {
+            let mut line = owners_text(owners, &agents.agents);
+            if agents.agents_alone {
+                line.push_str(
+                    "; the agents may decide alone (owner changes wait 72 h, a person may veto)",
+                );
+            }
+            lines.push(line);
+        }
+        OwnerAction::SetOwnerDelay { seconds } => lines.push(if seconds.0 == 0 {
+            "Owner changes apply at once".to_owned()
+        } else {
+            format!("Owner changes wait {} s", seconds.0)
+        }),
+        OwnerAction::SetRecovery { recovery: None } => {
+            lines.push("Remove the guardians: no recovery".to_owned())
+        }
+        OwnerAction::SetRecovery {
+            recovery: Some(recovery),
+        } => {
+            let names = recovery
+                .guardians
+                .iter()
+                .map(|guardian| match guardian {
+                    crate::recovery::Guardian::Key { public_key } => public_key.to_string(),
+                    crate::recovery::Guardian::Email { contract, identity } => {
+                        format!("the mailbox {identity} (ZK Email, {contract})")
+                    }
+                })
+                .collect::<Vec<_>>();
+            lines.push(format!(
+                "Guardians: {}; {} of {} may replace the owners after {} s",
+                names.join(", "),
+                recovery.threshold,
+                names.len(),
+                recovery.delay_seconds.0
+            ));
+        }
+        OwnerAction::CancelRecovery => {
+            lines.push("Cancel the recovery waiting for its delay".to_owned())
+        }
+    }
+    lines.push(format!(
+        "Action {}, valid until {expires_at_ns} ns",
+        hex::encode(action_id)
+    ));
+    lines.join("\n")
+}
+
+/// What a person owner reads and signs to veto a queued owner change alone.
+pub(crate) fn veto_text(vault: &str, queue_id: &QueueId, expires_at_ns: u64) -> String {
+    format!(
+        "Euthyna vault {vault}\nVeto the queued owner change {}\nValid until {expires_at_ns} ns",
+        hex::encode(queue_id)
+    )
 }
 
 pub(crate) fn validate_owners(owners: &Owners) {
@@ -242,7 +347,26 @@ impl Vault {
         expires_at_ns: U64,
         action: OwnerAction,
     ) -> String {
-        hex::encode(self.challenge(&action_id_bytes(&action_id), expires_at_ns.0, &action))
+        let id = action_id_bytes(&action_id);
+        let vault = env::current_account_id();
+        let text = action_text(vault.as_str(), &id, expires_at_ns.0, &action);
+        hex::encode(self.challenge(&id, expires_at_ns.0, &action, &text))
+    }
+
+    /// The text each owner reads and signs for `action` (audit A-04): the NEP-413 message, the
+    /// EIP-712 `action`, the end of the Solana text; a passkey's challenge covers it.
+    pub fn owner_action_text(
+        &self,
+        action_id: String,
+        expires_at_ns: U64,
+        action: OwnerAction,
+    ) -> String {
+        action_text(
+            env::current_account_id().as_str(),
+            &action_id_bytes(&action_id),
+            expires_at_ns.0,
+            &action,
+        )
     }
 
     /// Whether an owner action id was used.
@@ -271,8 +395,9 @@ impl Vault {
         let id = action_id_bytes(&action_id);
         require!(!env::storage_has_key(&used_key(&id)), "ERR_ACTION_USED");
         require!(approvals.len() <= MAX_OWNERS, "ERR_TOO_MANY_APPROVALS");
-        let challenge = self.challenge(&id, expires_at_ns.0, &action);
         let vault = env::current_account_id();
+        let text = action_text(vault.as_str(), &id, expires_at_ns.0, &action);
+        let challenge = self.challenge(&id, expires_at_ns.0, &action, &text);
         let mut approved: Vec<&Signer> = Vec::new();
         for approval in &approvals {
             require!(
@@ -285,7 +410,7 @@ impl Vault {
             );
             approval
                 .public_key
-                .verify(approval, challenge, vault.as_str());
+                .verify_text(approval, &text, challenge, vault.as_str());
             approved.push(&approval.public_key);
         }
         require!(
@@ -373,8 +498,18 @@ impl Vault {
         hex::encode(veto_challenge(&queue_id, expires_at_ns.0))
     }
 
+    /// The text a person owner reads and signs to veto a queued owner change (audit A-04).
+    pub fn owner_veto_text(&self, queue_id: QueueId, expires_at_ns: U64) -> String {
+        veto_text(
+            env::current_account_id().as_str(),
+            &queue_id,
+            expires_at_ns.0,
+        )
+    }
+
     /// While the agents alone reach the threshold, any one owner who is a person vetoes a change
-    /// of the owners, their delay or the guardians waiting for its delay, by its own signature.
+    /// of the owners, their delay, the guardians or the code (an upgrade) waiting for its delay,
+    /// by its own signature.
     pub fn human_veto(&mut self, queue_id: QueueId, expires_at_ns: U64, approval: OwnerApproval) {
         let owners: Owners =
             read(KEY_OWNERS).unwrap_or_else(|| env::panic_str("ERR_NOT_A_MULTISIG"));
@@ -396,8 +531,9 @@ impl Vault {
             "ERR_AGENT_CANNOT_VETO"
         );
         let vault = env::current_account_id();
-        approval.public_key.verify(
+        approval.public_key.verify_text(
             &approval,
+            &veto_text(vault.as_str(), &queue_id, expires_at_ns.0),
             veto_challenge(&queue_id, expires_at_ns.0),
             vault.as_str(),
         );
@@ -418,6 +554,7 @@ impl Vault {
                         | RuleChange::SetOwnersWithAgents { .. }
                         | RuleChange::SetOwnerDelay { .. }
                         | RuleChange::SetRecovery { .. }
+                        | RuleChange::Upgrade { .. }
                 ),
             "ERR_NOT_AN_OWNER_CHANGE"
         );
@@ -482,6 +619,7 @@ impl Vault {
         action_id: &[u8; 32],
         expires_at_ns: u64,
         action: &OwnerAction,
+        text: &str,
     ) -> [u8; 32] {
         let vault = env::current_account_id();
         env::sha256_array(
@@ -491,6 +629,7 @@ impl Vault {
                 action_id: *action_id,
                 expires_at_ns,
                 action,
+                text,
             })
             .unwrap(),
         )
@@ -504,6 +643,7 @@ struct VetoChallenge<'a> {
     vault: &'a str,
     queue_id: QueueId,
     expires_at_ns: u64,
+    text: &'a str,
 }
 
 fn veto_challenge(queue_id: &QueueId, expires_at_ns: u64) -> [u8; 32] {
@@ -514,6 +654,7 @@ fn veto_challenge(queue_id: &QueueId, expires_at_ns: u64) -> [u8; 32] {
             vault: vault.as_str(),
             queue_id: *queue_id,
             expires_at_ns,
+            text: &veto_text(vault.as_str(), queue_id, expires_at_ns),
         })
         .unwrap(),
     )
@@ -584,7 +725,7 @@ mod tests {
                 .unwrap()
                 .try_into()
                 .unwrap();
-        let message = "Approve: set the role payments on acme".to_string();
+        let message = v.owner_action_text(id.into(), U64(expires), action.clone());
         let signature = key.sign(&nep413_hash(&message, challenge, recipient));
         OwnerApproval {
             public_key: public(key),
@@ -640,12 +781,148 @@ mod tests {
     }
 
     #[test]
+    fn the_vault_writes_what_the_owners_read_and_checks_it_audit_a04() {
+        let (a, b, attacker) = (key(1), key(2), key(9));
+        let v = vault(VAULT, Some(owners(&[&a, &b], 1)));
+        // The text names the vault, each change from the action itself, its id and expiry.
+        let take = OwnerAction::SetOwners {
+            owners: owners(&[&attacker], 1),
+        };
+        let text = v.owner_action_text(ID.into(), U64(50), take.clone());
+        assert_eq!(
+            text,
+            format!(
+                "Euthyna vault {VAULT}\nOwners become {}; 1 of 1 decide\nAction {ID}, valid until 50 ns",
+                public(&attacker)
+            )
+        );
+        assert_eq!(
+            v.owner_action_text(ID.into(), U64(50), queue()),
+            format!(
+                "Euthyna vault {VAULT}\nqueue_rule_change {{\"change\":{{\"RemoveRole\":{{\"role\":\"x\"}}}}}}\nAction {ID}, valid until 50 ns"
+            )
+        );
+        // A console shows "Pause the agents" and has the owner sign that text for a change of owners:
+        // with the text it is refused as such, without it the signature does not match.
+        let challenge: [u8; 32] = hex::decode(v.owner_challenge(ID.into(), U64(50), take.clone()))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let shown = "Pause the agents".to_string();
+        let lying = OwnerApproval {
+            public_key: public(&a),
+            message: shown.clone(),
+            signature: Base64VecU8(
+                a.sign(&nep413_hash(&shown, challenge, VAULT))
+                    .to_bytes()
+                    .to_vec(),
+            ),
+            authenticator_data: None,
+            client_data_json: None,
+        };
+        let run = |approval: OwnerApproval, error: &str| {
+            let mut v = vault(VAULT, Some(owners(&[&a, &b], 1)));
+            context("relayer.testnet", 10);
+            let take = take.clone();
+            panics(
+                move || {
+                    v.owner_act(ID.into(), U64(50), take, vec![approval]);
+                },
+                error,
+            );
+        };
+        run(lying.clone(), "ERR_TEXT");
+        let mut bare = lying;
+        bare.message.clear();
+        run(bare, "ERR_SIGNATURE");
+        // Arguments that are not text cannot be read, so they are not signed.
+        let opaque = OwnerAction::Calls {
+            calls: vec![OwnerCall {
+                method: "unpause".into(),
+                args: Base64VecU8(vec![0xff, 0xfe]),
+                gas_tgas: 10,
+            }],
+        };
+        panics(
+            move || {
+                v.owner_action_text(ID.into(), U64(50), opaque);
+            },
+            "ERR_ARGS_NOT_TEXT",
+        );
+    }
+
+    /// The SDK derives the same texts and challenges (packages/sdk/src/owner-actions.test.ts).
+    #[test]
+    fn texts_and_challenges_the_sdk_derives_too() {
+        let v = vault(VAULT, Some(owners(&[&key(1)], 1)));
+        let fixture = "acmemsmx3xnz4a.euthyna-accounts.testnet";
+        testing_env!(
+            VMContextBuilder::new()
+                .current_account_id(fixture.parse().unwrap())
+                .build()
+        );
+        let id = "ab".repeat(32);
+        let expires = U64(1_800_000_000_000_000_000);
+        let set_owners = OwnerAction::SetOwners {
+            owners: Owners {
+                owners: vec![
+                    crate::signers::Signer::parse(
+                        "ed25519:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR",
+                    )
+                    .unwrap(),
+                    crate::signers::Signer::parse("evm:0x00000000000000000000000000000000000000aa")
+                        .unwrap(),
+                ],
+                threshold: 2,
+            },
+        };
+        let calls = OwnerAction::Calls {
+            calls: vec![OwnerCall {
+                method: "request_wallet".into(),
+                args: Base64VecU8(br#"{"chain_id":84532}"#.to_vec()),
+                gas_tgas: 60,
+            }],
+        };
+        let mut seen = Vec::new();
+        for action in [set_owners, calls] {
+            seen.push(v.owner_action_text(id.clone(), expires, action.clone()));
+            seen.push(v.owner_challenge(id.clone(), expires, action));
+        }
+        seen.push(v.owner_veto_text([7; 32], expires));
+        seen.push(v.owner_veto_challenge([7; 32], expires));
+        let head = format!("Euthyna vault {fixture}\n");
+        let tail = format!("\nAction {id}, valid until 1800000000000000000 ns");
+        assert_eq!(
+            seen,
+            vec![
+                format!(
+                    "{head}Owners become ed25519:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR, evm:0x00000000000000000000000000000000000000aa; 2 of 2 decide{tail}"
+                ),
+                "1c5039336ef8b1c897decf50df1e89b316f48d9782ff820a10d3bdd1a09cfea2".to_owned(),
+                format!("{head}request_wallet {{\"chain_id\":84532}}{tail}"),
+                "9d567527a75a0c7faa405265d756589dbf0af1c59e2fd0df431d925624fd79d2".to_owned(),
+                format!(
+                    "{head}Veto the queued owner change {}\nValid until 1800000000000000000 ns",
+                    "07".repeat(32)
+                ),
+                "91b89bd3d0dd90ba7b843c540ab984d3623946a7a3cf49390f0f7919d71123ac".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn refuses_what_the_owners_did_not_sign() {
         let (a, b, outsider) = (key(1), key(2), key(9));
         let v = vault(VAULT, Some(owners(&[&a, &b], 2)));
         let action = queue();
-        let ok_a = approve(&v, &a, ID, 50, &action, VAULT);
-        let ok_b = approve(&v, &b, ID, 50, &action, VAULT);
+        // Sent without their text (the vault's own is what they signed): an approval for another
+        // action then fails on its signature.
+        let bare = |mut approval: OwnerApproval| {
+            approval.message.clear();
+            approval
+        };
+        let ok_a = bare(approve(&v, &a, ID, 50, &action, VAULT));
+        let ok_b = bare(approve(&v, &b, ID, 50, &action, VAULT));
         let run = |approvals: Vec<OwnerApproval>,
                    action: OwnerAction,
                    expires: u64,
@@ -706,7 +983,7 @@ mod tests {
         run(
             vec![
                 ok_a.clone(),
-                approve(&v, &b, ID, 50, &action, "other.testnet"),
+                bare(approve(&v, &b, ID, 50, &action, "other.testnet")),
             ],
             action.clone(),
             50,
@@ -720,7 +997,7 @@ mod tests {
             action.clone(),
             50,
             10,
-            "ERR_SIGNATURE",
+            "ERR_TEXT",
         );
         run(
             vec![ok_a.clone(), ok_b.clone()],

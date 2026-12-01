@@ -57,8 +57,14 @@ export async function checkSetupRequest(answer: { request: SignRequest; owner_ac
   const wallets = calls.filter((method) => method === "request_wallet" || method === "request_solana_wallet").length;
   const roles = calls.filter((method) => method === "queue_rule_change").length;
   if (wallets + roles !== calls.length || wallets > setup.networks.length || (setup.kit ? roles === 0 : roles !== 0)) throw new Error("The setup is not the one asked: do not sign");
+  // A new vault writes its owners' text itself (audit A-04): the request must show that text.
+  if (action.text === undefined) throw new Error("The API did not give the vault's text for the setup: do not sign");
   const challengeHex = toHex(ownerChallenge(action)).replace(/^0x/, "");
   const request = answer.request;
+  if (request.kind !== "webauthn") {
+    const shown = request.kind === "message" ? request.message : request.kind === "typed_data" ? String((request.typed_data.message as { action: string }).action) : request.text.slice(request.text.indexOf("\n\n") + 2);
+    if (shown !== action.text) throw new Error("The wallet would not show the vault's text for the setup: do not sign");
+  }
   if (request.kind === "message") {
     // A NEAR wallet: NEP-413 to the vault, the challenge as nonce.
     checkOwnerPayload(action, { message: request.message, recipient: request.recipient, nonce: request.nonce });

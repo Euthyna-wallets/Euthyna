@@ -213,7 +213,11 @@ paths:
                     type: string
                     description: The signer in its canonical form.
                   owner_action:
-                    description: 'With `proof: setup`, the owner action in clear that the request signs.'
+                    description: |
+                      With `proof: setup`, the owner action in clear that the request signs,
+                      with `text`: the vault's own text for it (audit A-04), what the wallet
+                      shows and the challenge covers. Show that text as it is; the SDK's
+                      `ownerChallenge` refuses a text that is not the action's.
                     type: object
                   summary:
                     type: string
@@ -602,8 +606,9 @@ paths:
         signs. `guardians`: for each key or wallet guardian, what it signs in
         its wallet's form (as an action's payload, with `public_key`).
         `email`: the subject a mailbox guardian sends, which its ZK Email
-        proof carries. The challenge changes once a recovery is queued or the
-        guardians change.
+        proof carries. `text`: the vault's own text (audit A-04), what a key
+        guardian reads and signs; absent for a vault older than it. The
+        challenge changes once a recovery is queued or the guardians change.
       x-rights: [admin]
       requestBody:
         required: true
@@ -877,6 +882,9 @@ paths:
                     type: string
                   challenge:
                     type: string
+                  text:
+                    type: string
+                    description: The vault's own text for the veto (audit A-04), which the wallet shows and the signature covers; absent for a vault older than it.
                   request:
                     $ref: '#/components/schemas/Payload'
         4XX:
@@ -2680,10 +2688,13 @@ components:
           description: |
             When the vault is its own multisig: the action in clear, as the
             vault will run it (`vault`, `action_id`, `expires_at_ns`,
-            `action`). An owner's client computes its challenge from it and
-            checks it is the payload's `nonce` before signing (the SDK's
-            `checkOwnerPayload`): the message text is Euthyna's, the
-            challenge is what binds the owner.
+            `action`), and `text`, the vault's own text for it (audit A-04):
+            what each wallet shows, which every signature and the challenge
+            cover. Show that text as it is. An owner's client computes the
+            text and the challenge from the action and checks them against
+            the payload before signing (the SDK's `ownerChallenge` and
+            `checkOwnerPayload`). A vault older than A-04 gives no `text`:
+            its message is Euthyna's and only the challenge binds the owner.
           additionalProperties: true
         id:
           type: string

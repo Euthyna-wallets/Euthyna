@@ -289,7 +289,7 @@ export function verifyApproval(approval: Approval, challengeHex: string, vault: 
   try {
     const signer = parseSigner(approval.public_key);
     const challenge = fromHex(challengeHex);
-    if (challenge.length !== 32 || approval.message.length > 1_024) return false;
+    if (challenge.length !== 32 || utf8(approval.message).length > 16_384) return false;
     const signature = fromBase64(approval.signature);
     switch (signer.kind) {
       case "near":
