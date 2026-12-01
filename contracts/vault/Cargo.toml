@@ -34,3 +34,5 @@ omniroles-conditions = { path = "../omniroles-conditions", features = ["abi"] }
 near-sdk = { workspace = true, features = ["unit-testing"] }
 serde_json.workspace = true
 ed25519-dalek.workspace = true
+k256.workspace = true
+p256 = { version = "0.13", features = ["ecdsa"] }

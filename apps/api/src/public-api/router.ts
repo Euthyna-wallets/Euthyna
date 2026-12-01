@@ -1,4 +1,5 @@
 import { Hono, type Context, type Next } from "hono";
+import { canonicalSigner } from "@euthyna/sdk/owner-actions";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
@@ -10,6 +11,7 @@ import { createAgentSchema, type PublicAgents } from "./agents.js";
 import { createAccountSchema, walletCalls, type AccountCreation } from "./account-creation.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
+import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
@@ -24,13 +26,27 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "list">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
+  /**
+   * Would this agent's call be allowed now? The same answer as the agent's own
+   * `POST /v1/operations/check`; null when the agent is not on that account.
+   */
+  check?: (organizationId: string, accountId: string, agentId: string, request: unknown) => Promise<Record<string, unknown> | null>;
   limiter: RateLimiter;
   now?: () => Date;
 }
 
 type Variables = { integrator: IntegratorKeyView };
+
+export interface PublicApiOptions {
+  /**
+   * The console's mount (`/v1/console/api`): the caller is the signed-in member, given the rights
+   * of their place in the organization, and no integrator key is read. Only mounted behind the
+   * console's origin check, so a cookie never answers a cross-site request.
+   */
+  identify?: (headers: Headers) => Promise<IntegratorKeyView | null>;
+}
 type PublicContext = Context<{ Variables: Variables }>;
 
 export function keyView(key: IntegratorKeyView) {
@@ -86,6 +102,22 @@ export function parse<T>(raw: string, schema: z.ZodType<T>): T {
   return parsed.data;
 }
 
+/** A multisig vault's signer (contracts/vault/src/signers.rs): a NEAR key, an EVM or Solana wallet, a passkey. */
+const signerSchema = z.string().max(400).refine((value) => {
+  try {
+    canonicalSigner(value);
+    return true;
+  } catch {
+    return false;
+  }
+}, "ed25519:<base58>, evm:0x<40 hex>, solana:<base58> or passkey:<rp id>:<base64url key>").transform((value) => canonicalSigner(value));
+/** A signature as the wallet returned it; a passkey's comes with its authenticator data and client data. */
+const signedSchema = {
+  signature: z.string().min(1).max(400),
+  authenticator_data: z.string().min(1).max(1_400).optional(),
+  client_data_json: z.string().min(1).max(1_400).optional(),
+};
+
 /** A new owner's proof: a NEP-413 signature by a full-access key of its NEAR account (`OwnerProof`, near). */
 const ownerProofSchema = z.object({
   kind: z.string(),
@@ -120,15 +152,22 @@ const limit = (value: string | undefined) => {
  * needs an integrator key (`Authorization: Bearer eut_…`) with the right its
  * operation names; errors have the contract's one shape.
  */
-export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variables }> {
+export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions = {}): Hono<{ Variables: Variables }> {
   const now = deps.now ?? (() => new Date());
   const app = new Hono<{ Variables: Variables }>();
 
   const authenticate = async (context: PublicContext, next: Next) => {
-    const header = context.req.header("authorization") ?? "";
-    const match = /^Bearer (\S+)$/.exec(header);
-    const key = match ? await deps.keys.verify(match[1]!, now()) : null;
-    if (!key) throw new ApiError(401, "unauthorized", "A valid integrator key is required (Authorization: Bearer eut_…)");
+    let key: IntegratorKeyView | null;
+    if (options.identify) {
+      // The console's mount: its session, never a key, names the caller.
+      key = await options.identify(context.req.raw.headers);
+      if (!key) throw new ApiError(401, "unauthorized", "Sign in to the console");
+    } else {
+      const header = context.req.header("authorization") ?? "";
+      const match = /^Bearer (\S+)$/.exec(header);
+      key = match ? await deps.keys.verify(match[1]!, now()) : null;
+      if (!key) throw new ApiError(401, "unauthorized", "A valid integrator key is required (Authorization: Bearer eut_…)");
+    }
     if (!deps.limiter.allow(`integrator:${key.id}`)) throw new ApiError(429, "rate_limited", "Too many requests for this key");
     context.set("integrator", key);
     await next();
@@ -239,6 +278,23 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     const name = newRoleName(context);
     return propose(context, async (raw) => ({ kind: "role.put", summary: `Set the role ${name}`, changes: roleChanges(name, parse(raw, roleWriteSchema)) }));
   });
+  // The console's role editor: blocks (pay, swap, lend, wrap…) compiled as the kits compile theirs.
+  app.put("/accounts/:account_id/roles/:role/blocks", right("admin"), (context) => {
+    const name = newRoleName(context);
+    return propose(context, async (raw) => ({ kind: "role.put", summary: `Set the role ${name}`, changes: roleBlocksChanges(name, parse(raw, roleBlocksSchema), creation().network) }));
+  });
+  app.get("/accounts/:account_id/actions", right("read"), async (context) => {
+    const page = await actions().list(context.get("integrator").organizationId, context.req.param("account_id") ?? "", limit(context.req.query("limit")));
+    if (!page) throw new ApiError(404, "not_found", "No such account");
+    return context.json(page);
+  });
+  app.post("/accounts/:account_id/agents/:agent_id/check", right("read"), async (context) => {
+    if (!deps.check) throw new ApiError(503, "unavailable", "Checks are not available on this server");
+    const request = await body(context, z.record(z.string(), z.unknown()));
+    const answer = await deps.check(context.get("integrator").organizationId, context.req.param("account_id") ?? "", context.req.param("agent_id") ?? "", request);
+    if (!answer) throw new ApiError(404, "not_found", "No such agent on this account");
+    return context.json(answer);
+  });
   app.delete("/accounts/:account_id/roles/:role", right("admin"), (context) => {
     const name = newRoleName(context);
     return propose(context, async () => ({ kind: "role.delete", summary: `Remove the role ${name}`, changes: [{ RemoveRole: { role: name } }] }));
@@ -287,7 +343,7 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
       return moved && { ...moved.action, stage: moved.stage };
     }));
   // ---- Recovery by guardians ----
-  const ownersSchema = z.strictObject({ owners: z.array(z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/)).min(1).max(20), threshold: z.number().int().min(1).max(20) });
+  const ownersSchema = z.strictObject({ owners: z.array(signerSchema).min(1).max(20), threshold: z.number().int().min(1).max(20) });
   const accountOf = (context: PublicContext) => ({ organizationId: context.get("integrator").organizationId, accountId: context.req.param("account_id") ?? "" });
   const found = <T>(context: PublicContext, value: T | null) => (value === null ? context.json({ error: { code: "not_found", message: "No such account" } }, 404) : context.json(value as object));
   app.get("/accounts/:account_id/recovery", right("read"), async (context) => {
@@ -298,7 +354,7 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     decide(context, async (raw, base) => {
       const recovery = parse(raw, z.strictObject({
         guardians: z.array(z.discriminatedUnion("kind", [
-          z.strictObject({ kind: z.literal("key"), public_key: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/) }),
+          z.strictObject({ kind: z.literal("key"), public_key: signerSchema }),
           z.strictObject({ kind: z.literal("email"), identity: z.string().regex(/^[0-9a-fA-F]{64}$/) }),
         ])).min(1).max(10),
         threshold: z.number().int().min(1).max(10),
@@ -315,7 +371,7 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   });
   app.post("/accounts/:account_id/recovery/approvals", right("admin"), async (context) => {
     const input = await body(context, z.union([
-      z.strictObject({ owners: ownersSchema, approvals: z.array(z.strictObject({ public_key: z.string().min(1).max(128), message: z.string().min(1).max(1_024), signature: z.string().min(1).max(256) })).min(1).max(10) }),
+      z.strictObject({ owners: ownersSchema, approvals: z.array(z.strictObject({ public_key: signerSchema, message: z.string().min(1).max(1_024).optional(), ...signedSchema })).min(1).max(10) }),
       z.strictObject({ owners: ownersSchema, email: z.strictObject({ proof: z.string().min(1).max(32_768), public_inputs: z.string().min(1).max(32_768) }) }),
     ]));
     return found(context, await actions().approveRecovery({ ...accountOf(context), ...input }));
@@ -382,13 +438,55 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   });
   app.post("/accounts/:account_id/owners", right("admin"), (context) =>
     decide(context, async (raw, base) => {
+      // A wallet that is not a NEAR account (EVM, Solana, a passkey) proves itself with its own signature.
+      const signer = (() => {
+        try {
+          return (JSON.parse(raw || "{}") as { kind?: unknown }).kind === "signer";
+        } catch {
+          return false;
+        }
+      })();
+      if (signer) {
+        const input = parse(raw, z.strictObject({ kind: z.literal("signer"), signer: signerSchema, proof: z.strictObject(signedSchema), agents_alone: z.boolean().optional() }));
+        return actions().addSigner({ ...base, signer: input.signer, proof: input.proof, agentsAlone: input.agents_alone });
+      }
       const proof = parse(raw, ownerProofSchema);
       return actions().addOwner({ ...base, owner: proof.address, publicKey: proof.public_key, signature: proof.signature, nonce: proof.nonce });
     }));
+  app.post("/accounts/:account_id/owners/proof-request", right("admin"), async (context) => {
+    const { signer } = await body(context, z.strictObject({ signer: signerSchema }));
+    const organizationId = context.get("integrator").organizationId;
+    const found = await actions().signerProofRequest(organizationId, context.req.param("account_id") ?? "", signer);
+    if (!found) throw new ApiError(404, "not_found", "No such account");
+    return context.json(found);
+  });
   app.delete("/accounts/:account_id/owners/:owner_id", right("admin"), (context) =>
     decide(context, async (_raw, base) => actions().removeOwner({ ...base, owner: context.req.param("owner_id") ?? "" })));
   app.put("/accounts/:account_id/threshold", right("admin"), (context) =>
-    decide(context, async (raw, base) => actions().setThreshold({ ...base, threshold: parse(raw, z.strictObject({ threshold: z.number().int().min(1).max(20) })).threshold })));
+    decide(context, async (raw, base) => {
+      const input = parse(raw, z.strictObject({ threshold: z.number().int().min(1).max(20), agents_alone: z.boolean().optional() }));
+      return actions().setThreshold({ ...base, threshold: input.threshold, agentsAlone: input.agents_alone });
+    }));
+  // While agents alone reach the threshold, one person owner vetoes a queued owner change alone.
+  app.post("/accounts/:account_id/owner-vetoes/request", right("admin"), async (context) => {
+    const input = await body(context, z.strictObject({ queue_id: z.string().regex(/^[0-9a-fA-F]{64}$/), signer: signerSchema }));
+    const found = await actions().vetoRequest(context.get("integrator").organizationId, context.req.param("account_id") ?? "", input.queue_id, input.signer);
+    if (!found) throw new ApiError(404, "not_found", "No such account");
+    return context.json(found);
+  });
+  app.post("/accounts/:account_id/owner-vetoes", right("admin"), async (context) => {
+    const input = await body(context, z.strictObject({ queue_id: z.string().regex(/^[0-9a-fA-F]{64}$/), expires_at_ns: z.string().regex(/^\d{1,20}$/), owner_id: signerSchema, ...signedSchema }));
+    const vetoed = await actions().humanVeto({
+      organizationId: context.get("integrator").organizationId,
+      accountId: context.req.param("account_id") ?? "",
+      queueId: input.queue_id,
+      expiresAtNs: input.expires_at_ns,
+      ownerId: input.owner_id,
+      signed: { signature: input.signature, ...(input.authenticator_data ? { authenticator_data: input.authenticator_data } : {}), ...(input.client_data_json ? { client_data_json: input.client_data_json } : {}) },
+    });
+    if (!vetoed) throw new ApiError(404, "not_found", "No such account");
+    return context.json(vetoed);
+  });
   app.put("/accounts/:account_id/agents/:agent_id/suspension", right("admin"), (context) =>
     decide(context, async (_raw, base) => actions().suspend({ ...base, member: await agentAccount(context) })));
 
@@ -424,9 +522,14 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     // A delegate for an account whose owners are a DAO; a NEP-413 signature when the vault is its own multisig.
     const input = await body(context, z.union([
       z.strictObject({ owner_id: z.string().min(2).max(64), signed_delegate: z.string().min(1).max(65_536) }),
-      z.strictObject({ owner_id: z.string().min(2).max(64), signature: z.string().min(1).max(256) }),
+      z.strictObject({ owner_id: z.string().min(2).max(400), ...signedSchema }),
     ]));
-    const action = await actions().sign(context.get("integrator").organizationId, context.req.param("action_id") ?? "", input.owner_id, "signed_delegate" in input ? input.signed_delegate : { signature: input.signature });
+    const action = await actions().sign(
+      context.get("integrator").organizationId,
+      context.req.param("action_id") ?? "",
+      input.owner_id,
+      "signed_delegate" in input ? input.signed_delegate : { signature: input.signature, ...(input.authenticator_data ? { authenticator_data: input.authenticator_data } : {}), ...(input.client_data_json ? { client_data_json: input.client_data_json } : {}) },
+    );
     if (!action) throw new ApiError(404, "not_found", "No such action");
     return context.json(action);
   });

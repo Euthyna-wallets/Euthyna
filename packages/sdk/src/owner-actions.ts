@@ -1,4 +1,7 @@
 import { sha256 } from "viem";
+import { eip712Approval, signerBorsh, solanaApprovalMessage, toBase64Url, parseSigner, type SignRequest } from "./signers.js";
+
+export * from "./signers.js";
 
 /**
  * Owner actions of a vault that is its own multisig (contracts/vault/src/owners.rs), checked on
@@ -12,7 +15,18 @@ export type MultisigAction =
   | { SetOwners: { owners: { owners: string[]; threshold: number } } }
   | { SetOwnerDelay: { seconds: string } }
   | { SetRecovery: { recovery: RecoverySettings | null } }
-  | "CancelRecovery";
+  | "CancelRecovery"
+  | { SetOwnersWithAgents: { owners: { owners: string[]; threshold: number }; agents: OwnerAgents } };
+
+/**
+ * Which owners are agents, as declared (the vault cannot tell a person's key from an agent's).
+ * When they alone reach the threshold: `agents_alone`, a person among the owners and owner changes
+ * behind 72 hours, which that person may veto alone (`human_veto`).
+ */
+export interface OwnerAgents {
+  agents: string[];
+  agents_alone: boolean;
+}
 
 /** Who may recover the owners of a multisig vault (contracts/vault/src/recovery.rs). */
 export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
@@ -39,7 +53,8 @@ export interface MessagePayload {
 }
 
 const DOMAIN = "euthyna:vault-owners:v1";
-const CURVE_ED25519 = 0;
+const RECOVERY_DOMAIN = "euthyna:vault-recovery:v1";
+const VETO_DOMAIN = "euthyna:vault-owner-veto:v1";
 
 class Writer {
   private parts: number[] = [];
@@ -71,38 +86,14 @@ function fromBase64(text: string): Uint8Array {
   return Uint8Array.from(atob(text), (char) => char.charCodeAt(0));
 }
 
-const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-function fromBase58(text: string): Uint8Array {
-  let value = 0n;
-  for (const char of text) {
-    const digit = BASE58.indexOf(char);
-    if (digit < 0) throw new Error("not base58");
-    value = value * 58n + BigInt(digit);
-  }
-  const out: number[] = [];
-  while (value > 0n) {
-    out.unshift(Number(value & 0xffn));
-    value >>= 8n;
-  }
-  for (const char of text) {
-    if (char !== "1") break;
-    out.unshift(0);
-  }
-  return Uint8Array.from(out);
-}
-
 function fromHex(text: string): Uint8Array {
   if (!/^([0-9a-f]{2})+$/i.test(text)) throw new Error("not hex");
   return Uint8Array.from(text.match(/../g)!.map((byte) => parseInt(byte, 16)));
 }
 
-/** near-sdk's PublicKey in borsh: its curve and key bytes, as one length-prefixed vector. */
+/** A signer in the vault's Borsh (a NEAR key exactly as near-sdk's PublicKey). */
 function publicKey(writer: Writer, key: string) {
-  const [curve, data] = key.split(":");
-  if (curve !== "ed25519" || !data) throw new Error(`not an ed25519 key: ${key}`);
-  const bytes = fromBase58(data);
-  if (bytes.length !== 32) throw new Error(`not an ed25519 key: ${key}`);
-  writer.vec(Uint8Array.from([CURVE_ED25519, ...bytes]));
+  writer.bytes(signerBorsh(key));
 }
 
 function action(writer: Writer, value: MultisigAction) {
@@ -121,6 +112,15 @@ function action(writer: Writer, value: MultisigAction) {
     writer.u32(value.SetOwners.owners.threshold);
   } else if (value === "CancelRecovery") {
     writer.u8(4);
+  } else if ("SetOwnersWithAgents" in value) {
+    writer.u8(5);
+    const { owners, agents } = value.SetOwnersWithAgents;
+    writer.u32(owners.owners.length);
+    for (const key of owners.owners) publicKey(writer, key);
+    writer.u32(owners.threshold);
+    writer.u32(agents.agents.length);
+    for (const key of agents.agents) publicKey(writer, key);
+    writer.u8(agents.agents_alone ? 1 : 0);
   } else if ("SetOwnerDelay" in value) {
     writer.u8(2);
     writer.u64(BigInt(value.SetOwnerDelay.seconds));
@@ -148,7 +148,7 @@ function action(writer: Writer, value: MultisigAction) {
   }
 }
 
-/** The 32-byte challenge the vault checks: what each owner signs as the NEP-413 nonce. */
+/** The 32-byte challenge the vault checks: what each owner signs, in its wallet's form (`signRequest`). */
 export function ownerChallenge(input: OwnerActionInClear): Uint8Array {
   const writer = new Writer();
   writer.string(DOMAIN);
@@ -165,13 +165,68 @@ export function ownerChallenge(input: OwnerActionInClear): Uint8Array {
  * Throws unless `payload` asks the owner to sign exactly `inClear`: the nonce is its challenge and
  * the recipient its vault. Run it before showing the message to sign.
  */
-export function checkOwnerPayload(inClear: OwnerActionInClear, payload: MessagePayload): void {
+export function checkOwnerPayload(inClear: OwnerActionInClear, payload: MessagePayload, challenge?: Uint8Array): void {
   if (payload.recipient !== inClear.vault) throw new Error(`the message is for ${payload.recipient}, not the vault ${inClear.vault}`);
-  const expected = ownerChallenge(inClear);
+  const expected = challenge ?? ownerChallenge(inClear);
   const nonce = fromBase64(payload.nonce);
   if (nonce.length !== 32 || nonce.some((byte, index) => byte !== expected[index])) {
     throw new Error("the nonce to sign is not this action's challenge: do not sign");
   }
+}
+
+/** What a person owner signs to veto a queued owner change alone (`human_veto`). */
+export function ownerVetoChallenge(vault: string, queueId: Uint8Array | number[], expiresAtNs: bigint | number | string): Uint8Array {
+  const writer = new Writer();
+  writer.string(VETO_DOMAIN);
+  writer.string(vault);
+  const id = Uint8Array.from(queueId);
+  if (id.length !== 32) throw new Error("queue_id: 32 bytes");
+  writer.bytes(id);
+  writer.u64(BigInt(expiresAtNs));
+  return fromHex(sha256(writer.done()).slice(2));
+}
+
+/** The challenge guardians approve to make `owners` the owners, at the vault's recovery `nonce`. */
+export function recoveryChallenge(vault: string, nonce: bigint | number | string, owners: { owners: string[]; threshold: number }): Uint8Array {
+  const writer = new Writer();
+  writer.string(RECOVERY_DOMAIN);
+  writer.string(vault);
+  writer.u64(BigInt(nonce));
+  writer.u32(owners.owners.length);
+  for (const key of owners.owners) publicKey(writer, key);
+  writer.u32(owners.threshold);
+  return fromHex(sha256(writer.done()).slice(2));
+}
+
+/**
+ * Throws unless `request` asks `signer` to sign exactly `challenge` for `vault`, in its wallet's
+ * form. Run it before handing the request to the wallet.
+ */
+export function checkSignRequest(signer: string, vault: string, challenge: Uint8Array, request: SignRequest): void {
+  const hex = Array.from(challenge, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const parsed = parseSigner(signer);
+  const fail = (why: string) => {
+    throw new Error(`${why}: do not sign`);
+  };
+  if (parsed.kind === "near") {
+    if (request.kind !== "message") return fail("a NEAR key signs a NEP-413 message");
+    const nonce = fromBase64(request.nonce);
+    if (request.recipient !== vault || nonce.length !== 32 || nonce.some((byte, index) => byte !== challenge[index])) fail("the message is not this vault's challenge");
+    return;
+  }
+  if (parsed.kind === "evm") {
+    if (request.kind !== "typed_data") return fail("an EVM wallet signs typed data");
+    const expected = eip712Approval(vault, request.typed_data.message.action, hex);
+    if (JSON.stringify(expected) !== JSON.stringify(request.typed_data)) fail("the typed data is not this vault's challenge");
+    return;
+  }
+  if (parsed.kind === "solana") {
+    if (request.kind !== "solana_message") return fail("a Solana wallet signs a text message");
+    const prefix = solanaApprovalMessage(vault, hex, "");
+    if (!request.text.startsWith(prefix)) fail("the text is not this vault's challenge");
+    return;
+  }
+  if (request.kind !== "webauthn" || request.rp_id !== parsed.rpId || request.challenge !== toBase64Url(challenge)) fail("the passkey request is not this vault's challenge");
 }
 
 /** The action in words, from the action itself (not from Euthyna's summary). */
@@ -182,6 +237,11 @@ export function describeOwnerAction(value: MultisigAction): string[] {
     if (!recovery) return ["Remove the guardians: no recovery"];
     const names = recovery.guardians.map((guardian) => ("Key" in guardian ? guardian.Key.public_key : `the mailbox ${guardian.Email.identity.slice(0, 12)}… (ZK Email, ${guardian.Email.contract})`));
     return [`Guardians: ${names.join(", ")}; ${recovery.threshold} of ${names.length} may replace the owners after ${recovery.delay_seconds} s`];
+  }
+  if ("SetOwnersWithAgents" in value) {
+    const { owners, agents } = value.SetOwnersWithAgents;
+    const who = owners.owners.map((owner) => (agents.agents.includes(owner) ? `${owner} (agent)` : owner));
+    return [`Owners become ${who.join(", ")}; ${owners.threshold} of ${owners.owners.length} decide${agents.agents_alone ? "; the agents may decide alone (owner changes wait 72 h, a person may veto)" : ""}`];
   }
   if ("SetOwners" in value) {
     const { owners, threshold } = value.SetOwners.owners;

@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import "@near-wallet-selector/modal-ui/styles.css";
 // The legacy stylesheet loads first so the Marbre et orichalque styles (imported by the routes) win over it.
 import "./styles.css";
+// The console's own design system (Klaros Console), last so it wins inside `.kl`.
+import "./styles/console.css";
 import { enforceWalletStoragePolicy } from "./lib/wallet-store.js";
 import { App } from "./App.js";
 

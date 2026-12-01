@@ -155,6 +155,9 @@ class MemoryActions {
   async get(organizationId: string, id: string) {
     return organizationId === "acme" && id === "act-1" ? ({ id, status: "awaiting_signatures" } as never) : null;
   }
+  async list(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? { data: [{ id: "act-1", status: "awaiting_signatures" } as never], unreadable: 0 } : null;
+  }
   signed: unknown[] = [];
   async sign(organizationId: string, id: string, ownerId: string, signed: unknown) {
     this.signed.push(signed);
@@ -171,6 +174,23 @@ class MemoryActions {
   }
   async addOwner(input: Record<string, unknown>) {
     return this.record("addOwner", input);
+  }
+  async addSigner(input: Record<string, unknown>) {
+    return this.record("addSigner", input);
+  }
+  async signerProofRequest(organizationId: string, accountId: string, signer: string) {
+    if (organizationId !== "acme" || accountId !== "a1") return null;
+    return { signer, challenge: "00".repeat(32), request: { kind: "solana_message" as const, text: "x" } };
+  }
+  async vetoRequest(organizationId: string, accountId: string, queueId: string, signer: string) {
+    if (organizationId !== "acme" || accountId !== "a1") return null;
+    this.calls.push({ method: "vetoRequest", input: { queueId, signer } });
+    return { queue_id: queueId, expires_at_ns: "1", challenge: "00".repeat(32), request: { kind: "solana_message" as const, text: "x" } };
+  }
+  async humanVeto(input: Record<string, unknown>) {
+    if (input.organizationId !== "acme" || input.accountId !== "a1") return null;
+    this.calls.push({ method: "humanVeto", input });
+    return { transaction: "t", queue_id: input.queueId as string, state: "vetoed" as const };
   }
   async removeOwner(input: Record<string, unknown>) {
     return this.record("removeOwner", input);
@@ -391,12 +411,30 @@ describe("public API v1", () => {
     expect(passkey.status).toBe(400);
     expect(JSON.stringify(await passkey.json())).toContain("kind must be wallet");
     expect((await post({ ...proof, extra: 1 }, "owner-0003")).status).toBe(400);
+    // A wallet that is not a NEAR account proves itself with its own signature; its signer is canonical.
+    const evm = "evm:0x3325A78425F17A7E487EB5666B2BFD93ABB06C70";
+    expect((await post({ kind: "signer", signer: evm, proof: { signature: "0x00" } }, "owner-0005")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "addSigner", input: { signer: evm.toLowerCase().replace("evm:0X", "evm:0x"), proof: { signature: "0x00" } } });
+    expect((await post({ kind: "signer", signer: "evm:0x12", proof: { signature: "0x00" } }, "owner-0006")).status).toBe(400);
+    const request = await call("/accounts/a1/owners/proof-request", { method: "POST", key: admin, body: JSON.stringify({ signer: "solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu" }) });
+    expect(request.status).toBe(200);
+    expect((await call("/accounts/a9/owners/proof-request", { method: "POST", key: admin, body: JSON.stringify({ signer: "solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu" }) })).status).toBe(404);
     expect((await call("/accounts/a1/owners/carol.testnet", { method: "DELETE", key: admin, headers: { "idempotency-key": "owner-0004" } })).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "removeOwner", input: { owner: "carol.testnet" } });
     const threshold = (body: string, idem: string) => call("/accounts/a1/threshold", { method: "PUT", key: admin, body, headers: { "idempotency-key": idem } });
     expect((await threshold(JSON.stringify({ threshold: 2 }), "thresh-001")).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "setThreshold", input: { threshold: 2 } });
     expect((await threshold(JSON.stringify({ threshold: 0 }), "thresh-002")).status).toBe(400);
+    expect((await threshold(JSON.stringify({ threshold: 1, agents_alone: true }), "thresh-004")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "setThreshold", input: { threshold: 1, agentsAlone: true } });
+    // A person owner's veto: its request, then its signature, relayed.
+    const queue = "ab".repeat(32);
+    const solana = "solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu";
+    expect((await call("/accounts/a1/owner-vetoes/request", { method: "POST", key: admin, body: JSON.stringify({ queue_id: queue, signer: solana }) })).status).toBe(200);
+    expect((await call("/accounts/a1/owner-vetoes/request", { method: "POST", key: admin, body: JSON.stringify({ queue_id: "ab", signer: solana }) })).status).toBe(400);
+    expect((await call("/accounts/a1/owner-vetoes", { method: "POST", key: admin, body: JSON.stringify({ queue_id: queue, expires_at_ns: "1", owner_id: solana, signature: "c2ln" }) })).status).toBe(200);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "humanVeto", input: { queueId: queue, ownerId: solana } });
+    expect((await call("/accounts/a1/owner-vetoes", { method: "POST", key: reader, body: JSON.stringify({ queue_id: queue, expires_at_ns: "1", owner_id: solana, signature: "c2ln" }) })).status).toBe(403);
     expect((await call("/accounts/a1/threshold", { method: "PUT", key: reader, body: "{}", headers: { "idempotency-key": "thresh-003" } })).status).toBe(403);
     expect((await call("/accounts/a1/agents/ag-1/suspension", { method: "PUT", key: admin, headers: { "idempotency-key": "susp-0001" } })).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "suspend", input: { member: "agent-1.testnet" } });
@@ -420,6 +458,9 @@ describe("public API v1", () => {
     const put = (body: unknown, idem: string) => call("/accounts/a1/recovery", { method: "PUT", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
     expect((await put({ guardians: [{ kind: "key", public_key: key }, { kind: "email", identity: "1".repeat(64) }], threshold: 2, delay_seconds: 259_200 }, "rec-00001")).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "setRecovery", input: { recovery: { threshold: 2 } } });
+    // A wallet or a passkey may be a guardian; an unknown kind of key may not.
+    expect((await put({ guardians: [{ kind: "key", public_key: "evm:0x3325a78425f17a7e487eb5666b2bfd93abb06c70" }, { kind: "key", public_key: "passkey:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk" }], threshold: 2, delay_seconds: 259_200 }, "rec-00005")).status).toBe(202);
+    expect((await put({ guardians: [{ kind: "key", public_key: "secp256k1:abc" }], threshold: 1, delay_seconds: 259_200 }, "rec-00006")).status).toBe(400);
     // Less than an hour, or more guardians than allowed: refused before anything is asked.
     expect((await put({ guardians: [{ kind: "key", public_key: key }], threshold: 1, delay_seconds: 60 }, "rec-00002")).status).toBe(400);
     expect((await call("/accounts/a1/recovery", { method: "DELETE", key: admin, headers: { "idempotency-key": "rec-00003" } })).status).toBe(202);
@@ -457,6 +498,10 @@ describe("public API v1", () => {
     const key = "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp";
     expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln" }) })).status).toBe(200);
     expect(actions.signed.at(-1)).toEqual({ signature: "c2ln" });
+    // A passkey's assertion comes with its authenticator data and client data.
+    const passkey = "passkey:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk";
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: passkey, signature: "c2ln", authenticator_data: "YQ==", client_data_json: "Yg==" }) })).status).toBe(200);
+    expect(actions.signed.at(-1)).toEqual({ signature: "c2ln", authenticator_data: "YQ==", client_data_json: "Yg==" });
     expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln", signed_delegate: "x" }) })).status).toBe(400);
   });
 
@@ -610,5 +655,90 @@ describe("code hash", () => {
     expect(await reader("empty.testnet")).toBeNull();
     expect(await reader("gone.testnet")).toBeNull();
     expect(account("a1").code_hash).toBeNull();
+  });
+});
+
+describe("the console's mount and the console's routes", () => {
+  const consoleApp = (rights: Array<"read" | "operations" | "admin">, extra: Record<string, unknown> = {}) => {
+    const actions = new MemoryActions();
+    const at = new Date("2026-12-01T00:00:00Z");
+    const app = publicApi({
+      keys: new MemoryKeys(),
+      idempotency: new MemoryIdempotency(),
+      accounts: new MemoryAccounts({ acme: [account("a1")] }),
+      operations: new MemoryOperations(),
+      roles: new MemoryRoles(),
+      agents: new MemoryAgents(),
+      creation: new MemoryCreation(),
+      actions,
+      limiter: new MemoryRateLimiter(1000, 60_000),
+      ...extra,
+    }, {
+      identify: async (headers) => (headers.get("cookie") === "session=ok"
+        ? { id: "console:u1", organizationId: "acme", name: "ana@acme.test", prefix: "console", rights, createdAt: at, expiresAt: at, lastUsedAt: null }
+        : null),
+    });
+    const call = (path: string, init: RequestInit & { signedIn?: boolean } = {}) =>
+      app.request(path, { ...init, headers: { ...(init.signedIn === false ? {} : { cookie: "session=ok" }), ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
+    return { call, actions };
+  };
+
+  it("names the caller by the session, never by a key", async () => {
+    const { call } = consoleApp(["read"]);
+    expect((await call("/accounts", { signedIn: false })).status).toBe(401);
+    expect((await call("/accounts", { signedIn: false, headers: { authorization: "Bearer eut_anything" } })).status).toBe(401);
+    expect((await call("/accounts")).status).toBe(200);
+  });
+
+  it("gives a member without admin rights reads only", async () => {
+    const { call } = consoleApp(["read"]);
+    const put = await call("/accounts/a1/roles/ops/blocks", { method: "PUT", headers: { "idempotency-key": "idem-blocks-1" }, body: JSON.stringify({ blocks: [{ kind: "wrap", budget: { amount: "1", periodDays: 1 } }] }) });
+    expect(put.status).toBe(403);
+  });
+
+  it("lists the account's actions, newest first", async () => {
+    const { call } = consoleApp(["read"]);
+    expect(await (await call("/accounts/a1/actions")).json()).toEqual({ data: [{ id: "act-1", status: "awaiting_signatures" }], unreadable: 0 });
+    expect((await call("/accounts/a2/actions")).status).toBe(404);
+  });
+
+  it("compiles a role written as blocks into one owners' action, safeguards included", async () => {
+    const { call, actions } = consoleApp(["read", "admin"]);
+    const body = {
+      blocks: [{ kind: "wrap", budget: { amount: "2", periodDays: 1 } }],
+      delay: { above: "1000000000000000000", seconds: 86_400 },
+      co_sign: { above: "500000000000000000", role: "finance" },
+      velocity: null,
+    };
+    const response = await call("/accounts/a1/roles/treasury-defi/blocks", { method: "PUT", headers: { "idempotency-key": "idem-blocks-2" }, body: JSON.stringify(body) });
+    expect(response.status).toBe(202);
+    const made = actions.created[0]!;
+    expect(made.kind).toBe("role.put");
+    const setRole = (made.changes as Array<Record<string, { config: Record<string, unknown> }>>).find((change) => "SetRole" in change)!.SetRole!;
+    expect(setRole.config).toMatchObject({ operation_delay_threshold: "1000000000000000000", operation_delay_ns: 86_400_000_000_000, co_sign_threshold: "500000000000000000", co_signer_role: "finance", velocity: null });
+  });
+
+  it("refuses blocks the SDK cannot compile, and a role that co-signs itself", async () => {
+    const { call } = consoleApp(["read", "admin"]);
+    const put = (idem: string, body: unknown) => call("/accounts/a1/roles/treasury-defi/blocks", { method: "PUT", headers: { "idempotency-key": idem }, body: JSON.stringify(body) });
+    expect((await put("idem-blocks-3", { blocks: [{ kind: "teleport" }] })).status).toBe(400);
+    expect((await put("idem-blocks-4", { blocks: [{ kind: "wrap", budget: { amount: "1", periodDays: 1 } }], co_sign: { above: "1", role: "treasury-defi" } })).status).toBe(400);
+    expect((await put("idem-blocks-5", { blocks: [{ kind: "payments", token: "0x0000000000000000000000000000000000000001", recipients: [{ address: "0x0000000000000000000000000000000000000002", label: "x" }], budget: { amount: "5", periodDays: 1 } }] })).status).toBe(400);
+  });
+
+  it("asks the account whether an agent's call would pass", async () => {
+    const seen: unknown[] = [];
+    const { call } = consoleApp(["read"], {
+      check: async (organizationId: string, accountId: string, agentId: string, request: unknown) => {
+        seen.push({ organizationId, accountId, agentId, request });
+        return agentId === "ag1" ? { allowed: false, reason: "over budget" } : null;
+      },
+    });
+    const request = { kind: "call", network: "eip155:84532", to: "0x0000000000000000000000000000000000000001", reference: "try" };
+    const answer = await call("/accounts/a1/agents/ag1/check", { method: "POST", body: JSON.stringify(request) });
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ allowed: false, reason: "over budget" });
+    expect(seen).toEqual([{ organizationId: "acme", accountId: "a1", agentId: "ag1", request }]);
+    expect((await call("/accounts/a1/agents/nobody/check", { method: "POST", body: JSON.stringify(request) })).status).toBe(404);
   });
 });

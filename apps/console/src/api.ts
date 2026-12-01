@@ -15,13 +15,16 @@ const PAGE_ID = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
-    credentials: "include",
-    headers: { "content-type": "application/json", "x-euthyna-page": PAGE_ID, ...(init?.headers ?? {}) },
     ...init,
+    credentials: "include",
+    // After `init`: its own headers are added to these, never in place of them.
+    headers: { "content-type": "application/json", "x-euthyna-page": PAGE_ID, ...((init?.headers as Record<string, string> | undefined) ?? {}) },
   });
   const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
   if (!response.ok) {
-    throw new Error(String(body.message ?? body.error ?? response.statusText));
+    // The public API's errors are `{ error: { code, message } }`; the console's own `{ message }`.
+    const nested = typeof body.error === "object" && body.error !== null ? (body.error as { message?: unknown }).message : undefined;
+    throw new Error(String(nested ?? body.message ?? body.error ?? response.statusText));
   }
   return body as T;
 }

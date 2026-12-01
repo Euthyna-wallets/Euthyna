@@ -3,8 +3,16 @@
 app = "euthyna-console"
 primary_region = "cdg"
 
+# Built by Fly's remote builder from the repository's own Dockerfile: no image built beforehand.
 [build]
-  dockerfile = "fly/console.Dockerfile"
+  dockerfile = "Dockerfile"
+  build-target = "console"
+
+[build.args]
+  CADDYFILE = "fly/console.Caddyfile"
+  VITE_API_URL = ""
+  # As docker-compose builds it: the founder-seat recovery of the earlier screens.
+  VITE_EUTHYNA_RECOVERY_ID = "euthyna-recovery-v6.testnet"
 
 [http_service]
   internal_port = 80

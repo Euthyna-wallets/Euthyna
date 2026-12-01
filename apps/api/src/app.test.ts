@@ -924,6 +924,14 @@ describe("integrator keys from the console", () => {
     // The kits are the public API's too (here without account creation: 503, never a 404).
     expect((await app.request("/v1/kits")).status).toBe(401);
     expect((await app.request("/v1/kits", { headers: { authorization: `Bearer ${secret}` } })).status).toBe(503);
+    // The console reaches the same API with its session, from its own origin only; a key does not open it.
+    expect((await app.request("/v1/console/api/accounts", { headers: consoleHeaders({ cookie: "session-admin" }) })).status).toBe(200);
+    expect((await app.request("/v1/console/api/accounts", { headers: { cookie: "session-admin", origin: "http://evil.test" } })).status).toBe(403);
+    expect((await app.request("/v1/console/api/accounts", { headers: consoleHeaders({}) })).status).toBe(401);
+    expect((await app.request("/v1/console/api/accounts", { headers: consoleHeaders({ authorization: `Bearer ${secret}` }) })).status).toBe(401);
+    // A member reads; only an admin decides.
+    const memberApi = await member.request("/v1/console/api/accounts/a1/roles/ops", { method: "DELETE", headers: consoleHeaders({ cookie: "session-member", "idempotency-key": "idem-console-1" }) });
+    expect(memberApi.status).toBe(403);
     // The bank partner's inbound webhook stays its own route (off here: 404, not the public API's 401).
     expect((await app.request("/v1/webhooks/noah", { method: "POST", body: "{}" })).status).toBe(404);
   });
