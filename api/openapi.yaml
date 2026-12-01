@@ -184,7 +184,19 @@ paths:
                   description: From `POST /v1/accounts/creation-challenge`.
                 signer:
                   type: string
-                  description: 'evm:0x…, solana:<base58> or passkey:<rp id>:<base64url key>'
+                  description: 'evm:0x…, solana:<base58> or passkey:<rp id>:<base64url key>; with `proof: setup`, also a NEAR account'
+                proof:
+                  type: string
+                  enum: [creation, setup]
+                  default: creation
+                  description: '`setup`: the request is the account''s first owner action (wallets and kit), as in `POST /v1/accounts`.'
+                networks:
+                  type: array
+                  maxItems: 8
+                  items:
+                    $ref: '#/components/schemas/Network'
+                kit:
+                  $ref: '#/components/schemas/AccountKit'
       responses:
         '200':
           description: The request to sign
@@ -197,6 +209,12 @@ paths:
                   signer:
                     type: string
                     description: The signer in its canonical form.
+                  owner_action:
+                    description: 'With `proof: setup`, the owner action in clear that the request signs.'
+                    type: object
+                  summary:
+                    type: string
+                    description: 'With `proof: setup`, what the owner action does, in words.'
                   request:
                     description: One of the signing forms of `Payload` (typed data, a Solana text, WebAuthn), without `owner_id`.
                     type: object
@@ -2136,6 +2154,23 @@ components:
           type: string
           description: The NEP-413 nonce, 32 bytes, base64
 
+    AccountKit:
+      type: object
+      additionalProperties: false
+      description: 'A kit (`GET /v1/kits`) whose roles the account opens with; only with `proof: setup`.'
+      required: [id, profile]
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        profile:
+          type: string
+          pattern: '^[a-z0-9_-]{1,64}$'
+          description: The roles are named `<profile>-<kit role>`.
+        parameters:
+          type: object
+          additionalProperties: true
+          description: The kit's parameters, as `GET /v1/kits` describes them.
     AccountCreate:
       type: object
       additionalProperties: false
@@ -2153,6 +2188,19 @@ components:
           maxItems: 8
           items:
             $ref: '#/components/schemas/Network'
+        proof:
+          type: string
+          enum: [creation, setup]
+          default: creation
+          description: |
+            `creation`: each owner signs a proof alone, and the wallets are requested by a later owner
+            action (`setup_action_id`). `setup`: each owner signs, in its wallet's form, the account's
+            first owner action instead (the wallet requests, then the kit's roles), as returned by
+            `POST /v1/accounts/creation-request` with the same `networks` and `kit`; it proves the owner
+            for this creation only, and the API runs it once the vault exists: one signature opens the
+            account with its roles.
+        kit:
+          $ref: '#/components/schemas/AccountKit'
         owners:
           type: array
           minItems: 1
