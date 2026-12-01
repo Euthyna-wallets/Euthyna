@@ -40,11 +40,18 @@ jobs:
           "$NEAR_SANDBOX_BIN_PATH" --version
       # The wasm under contracts/res are checked by contracts-wasm.yml (reproducible builds);
       # the sandbox suite below runs those exact bytes.
-      - name: Sandbox logs of the registry test
+      - name: Full sandbox suite with logs
         working-directory: contracts
         env:
           NEAR_ENABLE_SANDBOX_LOG: "1"
         run: |
           ulimit -n 65535
-          cargo test -p tests --test registry -- --test-threads=1 2>&1 | tail -400
-          df -h /tmp . ; free -m
+          (while true; do date +%T; free -m | sed -n 2p; df -h / | tail -1; ps -eo rss,comm | awk '/neard|near-sandbox/{n++; s+=$1} END {print "sandboxes", n, "rss_mb", s/1024}'; sleep 10; done) > /tmp/mon.log 2>&1 &
+          cargo test -p tests --no-fail-fast -- --test-threads=1 > /tmp/suite.log 2>&1 || true
+          grep -n "test result\|FAILED" /tmp/suite.log | tail -40
+          for t in $(grep -o "^---- [a-z_]* stdout" /tmp/suite.log | awk '{print $2}'); do
+            n=$(grep -n "^test $t " /tmp/suite.log | head -1 | cut -d: -f1)
+            echo "===== before $t (line $n)"; [ -n "$n" ] && sed -n "$((n-80)),$((n))p" /tmp/suite.log | grep -iv "INFO\|DEBUG" | tail -60
+          done
+          echo "===== errors"; grep -n -iE "panicked|ERROR|WARN.*(memory|disk|space)|killed|address in use|Too many" /tmp/suite.log | grep -v "^.*INFO" | head -60
+          echo "===== monitor"; tail -100 /tmp/mon.log

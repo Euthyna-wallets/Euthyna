@@ -235,5 +235,20 @@
     "dao": "mandateos-uat-92530026.sputnikv2.testnet",
     "vault": "dev-20261020210039-23270069158069.testnet",
     "reason": "predates PossiblySigned and Base Sepolia chain configuration"
+  },
+  "reproducible_vault": {
+    "observed_at": "2026-12-01T10:30:00+01:00",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "54n3Tt1xPnPn4voY3aRTgwcmF1MD1qQx762Cm97m2iRD",
+    "wasm_size": 904676,
+    "sha256_hex": "3c666b79482740721e49441b97481c75368d0945885e21dc02489cc7c25cf3e8",
+    "source_commit": "9930289e5bd5798b0b1a2702eda6f159be3514d3",
+    "build_environment": "sourcescan/cargo-near:0.23.0-rust-1.100.0@sha256:265b662a03642196c8a1b97cb8e1bff9156488b584a9e040e9ef1f264e1049f1",
+    "publish_tx": "DR5H9dmaoLhySGNsfKtPRHwvsg1EL3NqucE1QC6jJjMs",
+    "upgrade_check": {
+      "vault": "reprodd51cb.euthyna-accounts.testnet",
+      "from": "Dn5dCJYunFJVzuwUknEAgZ5XV29wt4z6mZTRAPFFVkP",
+      "txs": ["nje9z6KhfqFvXzbxdCkUyq9nvVhqa5trPqWgdayzdD5", "HioVBghVAVekdNEFt9uRWWMw4qyGk5B6VowsdhX56wYy", "8QFGkxoDgUvVszCLCzjuuyHbW6fP2usUnBkfkUbG3VUU"]
+    }
   }
 }
