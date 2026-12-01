@@ -348,6 +348,59 @@ impl EmailRecovery {
             .unwrap_or_default()
     }
 
+    // ---- A guardian of a vault ----------------------------------------------------------
+
+    /// The mailbox a proof is from, for a vault's owners to name it as a guardian. The email's
+    /// subject must be `Euthyna guardian vault:<vault>`. Records nothing.
+    pub fn vault_guardian(
+        &self,
+        vault: AccountId,
+        proof: Base64VecU8,
+        public_inputs: Base64VecU8,
+    ) -> serde_json::Value {
+        let stated = self.check(
+            &proof.0,
+            &public_inputs.0,
+            &format!("euthyna guardian vault:{vault}"),
+        );
+        serde_json::json!({ "identity": hex::encode(stated.identity), "salt": hex::encode(stated.salt), "domain": stated.domain })
+    }
+
+    /// Approves, for the mailbox the proof is from, that `owners` become `vault`'s owners. The
+    /// email's subject must be `Euthyna recovery vault:<vault> <challenge>`, `challenge` being the
+    /// first 16 hex characters of the vault's `recovery_challenge(owners)`; the vault checks it,
+    /// and that this mailbox is one of its guardians. Anyone may send it.
+    pub fn approve_vault_recovery(
+        &mut self,
+        vault: AccountId,
+        owners: serde_json::Value,
+        challenge: String,
+        proof: Base64VecU8,
+        public_inputs: Base64VecU8,
+    ) -> Promise {
+        require!(
+            challenge.len() == 16 && challenge.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "ERR_CHALLENGE"
+        );
+        let challenge = challenge.to_ascii_lowercase();
+        let stated = self.check(
+            &proof.0,
+            &public_inputs.0,
+            &format!("euthyna recovery vault:{vault} {challenge}"),
+        );
+        let identity = hex::encode(stated.identity);
+        event(
+            "vault_recovery_approved",
+            &serde_json::json!({ "vault": vault, "identity": identity, "domain": stated.domain }),
+        );
+        Promise::new(vault).function_call(
+            "approve_recovery_by_email".to_owned(),
+            serde_json::to_vec(&serde_json::json!({ "identity": identity, "owners": owners, "challenge": challenge })).unwrap(),
+            NearToken::from_yoctonear(0),
+            near_sdk::Gas::from_tgas(30),
+        )
+    }
+
     pub fn keeper_id(&self) -> AccountId {
         self.keeper_id.clone()
     }

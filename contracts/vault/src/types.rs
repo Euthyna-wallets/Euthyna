@@ -480,6 +480,11 @@ pub enum RuleChange {
     SetOwnerDelay {
         seconds: U64,
     },
+    /// The guardians who may recover a multisig vault's owners (none: no recovery). Queued only
+    /// by `owner_act`, behind the owners' delay.
+    SetRecovery {
+        recovery: Option<crate::recovery::RecoverySettings>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

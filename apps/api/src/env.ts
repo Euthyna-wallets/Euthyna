@@ -201,6 +201,8 @@ const schema = z.object({
    * ZK Email proofs and runs the waiting period. Default on testnet: euthyna-recovery-v6.testnet (1-minute delay).
    */
   RECOVERY_CONTRACT_ID: z.string().optional(),
+  /** The email-recovery contract that approves for a multisig vault's mailbox guardians. */
+  VAULT_RECOVERY_CONTRACT_ID: z.string().optional(),
   /** contracts/sealed-orders; unset turns sealed orders off in the console. */
   SEALED_ORDERS_ACCOUNT_ID: z.string().optional(),
   /** Storage the relayer prepays for a vault's sealed orders when it hires an agent (0.1 NEAR: 5 orders; 0 = off). */

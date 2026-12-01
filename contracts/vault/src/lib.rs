@@ -5,6 +5,7 @@ mod evm;
 mod foreign;
 pub mod near_tokens;
 pub mod owners;
+pub mod recovery;
 pub mod solana;
 mod sponsored;
 mod types;
@@ -1768,6 +1769,7 @@ impl Vault {
                 env::log_str("OMNIROLES_OWNERS_SET");
             }
             RuleChange::SetOwnerDelay { seconds } => owners::store_delay(seconds.0),
+            RuleChange::SetRecovery { recovery } => recovery::store_settings(recovery),
             RuleChange::SetRuleDelay { seconds } => {
                 let minimum = if self.settlement_config.mainnet {
                     86_400
@@ -1965,9 +1967,9 @@ impl Vault {
                 Self::validate_bank_rule(change);
             }
             // Only `owner_act` queues these, behind the owners' delay: never `queue_rule_change`.
-            RuleChange::SetOwners { .. } | RuleChange::SetOwnerDelay { .. } => {
-                env::panic_str("ERR_OWNER_CHANGE_BY_OWNER_ACT")
-            }
+            RuleChange::SetOwners { .. }
+            | RuleChange::SetOwnerDelay { .. }
+            | RuleChange::SetRecovery { .. } => env::panic_str("ERR_OWNER_CHANGE_BY_OWNER_ACT"),
             RuleChange::SetRuleDelay { seconds } => {
                 require!(seconds.0 >= 60, "ERR_RULE_DELAY_TOO_SHORT");
             }

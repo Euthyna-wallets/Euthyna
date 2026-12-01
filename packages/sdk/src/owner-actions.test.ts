@@ -30,4 +30,15 @@ describe("an owner's check before signing", () => {
     expect(describeOwnerAction(setOwners)).toEqual(["Owners become ed25519:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR, ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp; 2 of 2 decide"]);
     expect(describeOwnerAction(calls)[1]).toBe('request_wallet {"chain_id":84532}');
   });
+
+  // Read from a sandbox vault (chkmx44i5kx.test.near) on the version with guardians.
+  it("computes the vault's challenge for guardians and a cancelled recovery", () => {
+    const at = (action: MultisigAction) => hex(ownerChallenge({ vault: "chkmx44i5kx.test.near", action_id: "ab".repeat(32), expires_at_ns: "1800000000000000000", action }));
+    const guardians: MultisigAction = { SetRecovery: { recovery: { guardians: [{ Key: { public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp" } }, { Email: { contract: "euthyna-recovery-v7.testnet", identity: "11".repeat(32) } }], threshold: 2, delay_seconds: "259200" } } };
+    expect(at(guardians)).toBe("ed81f713da45484bda9ac067e72f94df4d3f8eaf098d9174697a96dc424be78e");
+    expect(at({ SetRecovery: { recovery: null } })).toBe("98a15290c44aeb58882ead734e354ae51f5ddea4a9f3b160aa395897d854db2d");
+    expect(at("CancelRecovery")).toBe("454f60f7d2083376f2922ac2aeab4a23ea5535597646aba853b501a6b4b05dfe");
+    expect(describeOwnerAction(guardians)[0]).toMatch(/2 of 2 may replace the owners after 259200 s/);
+  });
 });
+

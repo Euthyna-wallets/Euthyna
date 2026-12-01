@@ -71,6 +71,13 @@ pub enum OwnerAction {
     /// How long owner changes wait from now on (0: at once), during which the council may veto;
     /// itself behind the current delay.
     SetOwnerDelay { seconds: U64 },
+    /// Sets (or, with none, removes) the guardians who may recover the owners; behind the
+    /// owners' delay, as any owner change.
+    SetRecovery {
+        recovery: Option<crate::recovery::RecoverySettings>,
+    },
+    /// Cancels the recovery waiting for its delay, at once.
+    CancelRecovery,
 }
 
 /// One owner's NEP-413 signature over the action's challenge.
@@ -157,7 +164,7 @@ fn owner_delay_seconds() -> u64 {
 }
 
 /// The hash of a NEP-413 message, as a wallet signs it.
-fn nep413_hash(message: &str, nonce: [u8; 32], recipient: &str) -> [u8; 32] {
+pub(crate) fn nep413_hash(message: &str, nonce: [u8; 32], recipient: &str) -> [u8; 32] {
     let payload = Nep413Payload {
         message,
         nonce,
@@ -287,6 +294,17 @@ impl Vault {
             OwnerAction::SetOwnerDelay { seconds } => {
                 require!(seconds.0 <= MAX_DELAY_SECONDS, "ERR_OWNER_DELAY");
                 self.owner_change(RuleChange::SetOwnerDelay { seconds });
+                None
+            }
+            OwnerAction::SetRecovery { recovery } => {
+                if let Some(recovery) = &recovery {
+                    crate::recovery::validate_settings(recovery);
+                }
+                self.owner_change(RuleChange::SetRecovery { recovery });
+                None
+            }
+            OwnerAction::CancelRecovery => {
+                self.cancel_recovery();
                 None
             }
         }

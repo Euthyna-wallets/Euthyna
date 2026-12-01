@@ -24,7 +24,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -286,6 +286,44 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
       });
       return moved && { ...moved.action, stage: moved.stage };
     }));
+  // ---- Recovery by guardians ----
+  const ownersSchema = z.strictObject({ owners: z.array(z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/)).min(1).max(20), threshold: z.number().int().min(1).max(20) });
+  const accountOf = (context: PublicContext) => ({ organizationId: context.get("integrator").organizationId, accountId: context.req.param("account_id") ?? "" });
+  const found = <T>(context: PublicContext, value: T | null) => (value === null ? context.json({ error: { code: "not_found", message: "No such account" } }, 404) : context.json(value as object));
+  app.get("/accounts/:account_id/recovery", right("read"), async (context) => {
+    const { organizationId, accountId } = accountOf(context);
+    return found(context, await actions().recoveryOf(organizationId, accountId));
+  });
+  app.put("/accounts/:account_id/recovery", right("admin"), (context) =>
+    decide(context, async (raw, base) => {
+      const recovery = parse(raw, z.strictObject({
+        guardians: z.array(z.discriminatedUnion("kind", [
+          z.strictObject({ kind: z.literal("key"), public_key: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,44}$/) }),
+          z.strictObject({ kind: z.literal("email"), identity: z.string().regex(/^[0-9a-fA-F]{64}$/) }),
+        ])).min(1).max(10),
+        threshold: z.number().int().min(1).max(10),
+        delay_seconds: z.number().int().min(3_600).max(90 * 86_400),
+      }));
+      return actions().setRecovery({ ...base, recovery });
+    }));
+  app.delete("/accounts/:account_id/recovery", right("admin"), (context) => decide(context, async (_raw, base) => actions().setRecovery({ ...base, recovery: null })));
+  app.post("/accounts/:account_id/recovery/cancel", right("admin"), (context) => decide(context, async (_raw, base) => actions().cancelRecovery(base)));
+  app.post("/accounts/:account_id/recovery/challenge", right("admin"), async (context) => {
+    const owners = await body(context, ownersSchema);
+    const { organizationId, accountId } = accountOf(context);
+    return found(context, await actions().recoveryChallenge(organizationId, accountId, owners));
+  });
+  app.post("/accounts/:account_id/recovery/approvals", right("admin"), async (context) => {
+    const input = await body(context, z.union([
+      z.strictObject({ owners: ownersSchema, approvals: z.array(z.strictObject({ public_key: z.string().min(1).max(128), message: z.string().min(1).max(1_024), signature: z.string().min(1).max(256) })).min(1).max(10) }),
+      z.strictObject({ owners: ownersSchema, email: z.strictObject({ proof: z.string().min(1).max(32_768), public_inputs: z.string().min(1).max(32_768) }) }),
+    ]));
+    return found(context, await actions().approveRecovery({ ...accountOf(context), ...input }));
+  });
+  app.post("/accounts/:account_id/recovery/email-guardian", right("admin"), async (context) => {
+    const input = await body(context, z.strictObject({ proof: z.string().min(1).max(32_768), public_inputs: z.string().min(1).max(32_768) }));
+    return found(context, await actions().emailGuardian({ ...accountOf(context), ...input }));
+  });
   app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
   app.put("/accounts/:account_id/kits/:kit_id", right("admin"), (context) => {
     const kitId = context.req.param("kit_id") ?? "";

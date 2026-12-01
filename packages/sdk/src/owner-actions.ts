@@ -10,7 +10,18 @@ import { sha256 } from "viem";
 export type MultisigAction =
   | { Calls: { calls: { method: string; args: string; gas_tgas: number }[] } }
   | { SetOwners: { owners: { owners: string[]; threshold: number } } }
-  | { SetOwnerDelay: { seconds: string } };
+  | { SetOwnerDelay: { seconds: string } }
+  | { SetRecovery: { recovery: RecoverySettings | null } }
+  | "CancelRecovery";
+
+/** Who may recover the owners of a multisig vault (contracts/vault/src/recovery.rs). */
+export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
+export interface RecoverySettings {
+  guardians: Guardian[];
+  threshold: number;
+  /** Seconds, as a string (U64). */
+  delay_seconds: string;
+}
 
 /** What an action's `owner_action` gives: the action in clear, as the vault will run it. */
 export interface OwnerActionInClear {
@@ -95,7 +106,7 @@ function publicKey(writer: Writer, key: string) {
 }
 
 function action(writer: Writer, value: MultisigAction) {
-  if ("Calls" in value) {
+  if (typeof value !== "string" && "Calls" in value) {
     writer.u8(0);
     writer.u32(value.Calls.calls.length);
     for (const call of value.Calls.calls) {
@@ -103,14 +114,37 @@ function action(writer: Writer, value: MultisigAction) {
       writer.vec(fromBase64(call.args));
       writer.u64(BigInt(call.gas_tgas));
     }
-  } else if ("SetOwners" in value) {
+  } else if (typeof value !== "string" && "SetOwners" in value) {
     writer.u8(1);
     writer.u32(value.SetOwners.owners.owners.length);
     for (const key of value.SetOwners.owners.owners) publicKey(writer, key);
     writer.u32(value.SetOwners.owners.threshold);
-  } else {
+  } else if (value === "CancelRecovery") {
+    writer.u8(4);
+  } else if ("SetOwnerDelay" in value) {
     writer.u8(2);
     writer.u64(BigInt(value.SetOwnerDelay.seconds));
+  } else {
+    writer.u8(3);
+    const recovery = value.SetRecovery.recovery;
+    if (!recovery) {
+      writer.u8(0);
+      return;
+    }
+    writer.u8(1);
+    writer.u32(recovery.guardians.length);
+    for (const guardian of recovery.guardians) {
+      if ("Key" in guardian) {
+        writer.u8(0);
+        publicKey(writer, guardian.Key.public_key);
+      } else {
+        writer.u8(1);
+        writer.string(guardian.Email.contract);
+        writer.string(guardian.Email.identity);
+      }
+    }
+    writer.u32(recovery.threshold);
+    writer.u64(BigInt(recovery.delay_seconds));
   }
 }
 
@@ -142,6 +176,13 @@ export function checkOwnerPayload(inClear: OwnerActionInClear, payload: MessageP
 
 /** The action in words, from the action itself (not from Euthyna's summary). */
 export function describeOwnerAction(value: MultisigAction): string[] {
+  if (value === "CancelRecovery") return ["Cancel the recovery waiting for its delay"];
+  if ("SetRecovery" in value) {
+    const recovery = value.SetRecovery.recovery;
+    if (!recovery) return ["Remove the guardians: no recovery"];
+    const names = recovery.guardians.map((guardian) => ("Key" in guardian ? guardian.Key.public_key : `the mailbox ${guardian.Email.identity.slice(0, 12)}… (ZK Email, ${guardian.Email.contract})`));
+    return [`Guardians: ${names.join(", ")}; ${recovery.threshold} of ${names.length} may replace the owners after ${recovery.delay_seconds} s`];
+  }
   if ("SetOwners" in value) {
     const { owners, threshold } = value.SetOwners.owners;
     return [`Owners become ${owners.join(", ")}; ${threshold} of ${owners.length} decide`];

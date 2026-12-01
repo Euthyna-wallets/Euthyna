@@ -47,6 +47,9 @@ tags:
   - name: Owners
     summary: Who decides for an account, and how many of them
     description: Who decides for an account, and how many of them.
+  - name: Recovery
+    summary: Guardians who may replace lost owners
+    description: Guardians (keys, or mailboxes proven with ZK Email) who may replace an account's owners after a delay the owners can cancel.
   - name: Actions
     summary: What the owners sign
     description: What the owners sign.
@@ -358,6 +361,232 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/accounts/{account_id}/recovery:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Recovery]
+      operationId: getRecovery
+      summary: The guardians and the recovery waiting, if any
+      x-rights: [read]
+      responses:
+        '200':
+          description: Guardians, threshold, delay, nonce and the pending recovery
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Recovery'
+        4XX:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [Recovery]
+      operationId: setRecovery
+      summary: Name the guardians who may replace the owners
+      description: |
+        For an account whose vault is its own multisig. A threshold of
+        guardians may replace the owners; the new owners wait `delay_seconds`
+        (an hour to 90 days), during which the owners may cancel and the
+        council may veto. A guardian is a key (it signs a NEP-413 message) or
+        a mailbox (`identity`, from `recovery/email-guardian`), approved by
+        the ZK Email recovery contract. An owner action, behind the owners'
+        delay.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [guardians, threshold, delay_seconds]
+              properties:
+                guardians:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [kind, public_key]
+                        properties:
+                          kind:
+                            const: key
+                          public_key:
+                            type: string
+                      - type: object
+                        additionalProperties: false
+                        required: [kind, identity]
+                        properties:
+                          kind:
+                            const: email
+                          identity:
+                            type: string
+                            description: The salted hash of the mailbox (hex), from `recovery/email-guardian`.
+                threshold:
+                  type: integer
+                  minimum: 1
+                delay_seconds:
+                  type: integer
+                  minimum: 3600
+                  maximum: 7776000
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Recovery]
+      operationId: removeRecovery
+      summary: Remove the guardians
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/recovery/cancel:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Recovery]
+      operationId: cancelRecovery
+      summary: The owners cancel the recovery waiting for its delay
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/recovery/challenge:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Recovery]
+      operationId: recoveryChallenge
+      summary: What guardians approve to make these keys the owners
+      description: |
+        `key`: the NEP-413 message, recipient and nonce a key guardian signs.
+        `email`: the subject a mailbox guardian sends, which its ZK Email
+        proof carries. The challenge changes once a recovery is queued or the
+        guardians change.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewOwners'
+      responses:
+        '200':
+          description: The challenge
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        4XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/recovery/approvals:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Recovery]
+      operationId: approveRecovery
+      summary: Send guardians' approvals (Euthyna pays the gas)
+      description: |
+        Key guardians' signatures, or one mailbox's ZK Email proof (subject
+        from `recovery/challenge`). The vault counts distinct guardians and,
+        at the threshold, queues the new owners behind the recovery delay.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [owners, approvals]
+                  properties:
+                    owners:
+                      $ref: '#/components/schemas/NewOwners'
+                    approvals:
+                      type: array
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [public_key, message, signature]
+                        properties:
+                          public_key:
+                            type: string
+                          message:
+                            type: string
+                          signature:
+                            type: string
+                - type: object
+                  additionalProperties: false
+                  required: [owners, email]
+                  properties:
+                    owners:
+                      $ref: '#/components/schemas/NewOwners'
+                    email:
+                      type: object
+                      additionalProperties: false
+                      required: [proof, public_inputs]
+                      properties:
+                        proof:
+                          type: string
+                        public_inputs:
+                          type: string
+      responses:
+        '200':
+          description: The transaction and where the recovery stands
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        4XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/recovery/email-guardian:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Recovery]
+      operationId: emailGuardian
+      summary: The mailbox a ZK Email proof is from, to name it a guardian
+      description: The email's subject is `Euthyna guardian vault:<vault>`. Records nothing.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [proof, public_inputs]
+              properties:
+                proof:
+                  type: string
+                public_inputs:
+                  type: string
+      responses:
+        '200':
+          description: The mailbox's identity, salt and domain
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        4XX:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/owner-delay:
     parameters:
       - $ref: '#/components/parameters/AccountId'
@@ -1704,6 +1933,39 @@ components:
           type: string
           enum: [requested, active]
 
+    NewOwners:
+      type: object
+      additionalProperties: false
+      required: [owners, threshold]
+      properties:
+        owners:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: string
+            description: An ed25519 public key.
+        threshold:
+          type: integer
+          minimum: 1
+    Recovery:
+      type: object
+      required: [guardians, threshold, delay_seconds, nonce, pending]
+      properties:
+        guardians:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        threshold:
+          type: integer
+        delay_seconds:
+          type: integer
+        nonce:
+          type: integer
+        pending:
+          type: [object, 'null']
+          additionalProperties: true
     Owners:
       type: object
       required: [multisig, threshold, owners]
