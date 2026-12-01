@@ -30,6 +30,7 @@ import type { AgentGasKeeper } from "./agent-gas.js";
 import { PAIRING_TTL_MS, newPairingCode, pairingCodeHash, type PairingRecord, type PairingStore } from "./pairings.js";
 import { agentCallSchema, nearTransactionSchema, operationIdBytes, submitSchema, vaultRequest } from "./public-api/agent-call.js";
 import { fromCloudflare } from "./cloudflare.js";
+import { PeopleError, type People } from "./people.js";
 import { ApiError, errorResponse } from "./public-api/errors.js";
 import { operationStatus } from "./public-api/operations.js";
 import { body as contractBody, createKeySchema, keyView, publicApi, type PublicApiDependencies } from "./public-api/router.js";
@@ -118,6 +119,8 @@ export interface AppDependencies {
   consoleOrigin: string;
   nearParentAccount: string;
   pairings: PairingStore;
+  /** The people of an organization, added by wallet (Settings). */
+  people?: Pick<People, "list" | "add" | "setRole" | "remove"> | undefined;
   omniroles?: OmniRolesService;
   /** Euthyna Market gateway; absent when not configured. */
   market?: MarketService | undefined;
@@ -332,6 +335,7 @@ export function createApp({
   consoleOrigin,
   nearParentAccount,
   pairings,
+  people,
   omniroles,
   market,
   rob,
@@ -1401,6 +1405,31 @@ export function createApp({
     return context.json(await bank.openSolana(context.get("console").organizationId));
   });
 
+  // People: who may sign in to the organization's console, added by the wallet they sign in with.
+  const peopleOf = () => {
+    if (!people) throw new HTTPException(404, { message: "people are not configured on this server" });
+    return people;
+  };
+  const roleSchema = z.enum(["admin", "member"]);
+  app.get("/v1/console/people", requireConsole(auth, consoleLimiter), async (context) => {
+    const identity = context.get("console");
+    return context.json({ data: await peopleOf().list(identity.organizationId, identity.userId) });
+  });
+  app.post("/v1/console/people", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    const input = await parseJson(context, z.strictObject({ wallet: z.string().min(2).max(64), name: z.string().max(80).optional(), role: roleSchema.default("member") }));
+    await peopleOf().add(context.get("console").organizationId, input);
+    return context.json({ data: await peopleOf().list(context.get("console").organizationId, context.get("console").userId) }, 201);
+  });
+  app.put("/v1/console/people/:id/role", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    const input = await parseJson(context, z.strictObject({ role: roleSchema }));
+    await peopleOf().setRole(context.get("console").organizationId, context.req.param("id") ?? "", input.role, context.get("console").userId);
+    return context.json({ data: await peopleOf().list(context.get("console").organizationId, context.get("console").userId) });
+  });
+  app.delete("/v1/console/people/:id", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    await peopleOf().remove(context.get("console").organizationId, context.req.param("id") ?? "", context.get("console").userId);
+    return context.body(null, 204);
+  });
+
   // Integrator keys, from the console: the first key of an organization is made here, by an admin.
   app.get("/v1/console/api-keys", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
     if (!publicApiDependencies) throw new HTTPException(404, { message: "the public API is not configured" });
@@ -1435,6 +1464,9 @@ export function createApp({
       return errorResponse(context, new ApiError(error.status as 400, code, error.message || code));
     }
     if (error instanceof HTTPException) return error.getResponse();
+    if (error instanceof PeopleError) {
+      return context.json({ error: error.code, message: error.message }, error.status);
+    }
     if (error instanceof RecoveryError) {
       return context.json({ error: error.code, message: error.message }, error.status);
     }

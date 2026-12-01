@@ -9,7 +9,9 @@ import { z } from "zod";
 import type { AccountDirectory, AccountView, VaultWallet } from "./accounts.js";
 import { ApiError } from "./errors.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
-import { OWNER_PROOF_RECIPIENT, type ActionView } from "./owner-actions.js";
+import { signRequest, signerProofChallenge, verifyApproval } from "@euthyna/sdk/owner-actions";
+
+import { approvalOf, OWNER_PROOF_RECIPIENT, signerOrFail, type ActionView } from "./owner-actions.js";
 import { base58 } from "./roles.js";
 
 /**
@@ -18,6 +20,10 @@ import { base58 } from "./roles.js";
  * account, over a challenge Euthyna gave once. Euthyna then creates the
  * owners' multisig and the vault, both without any access key, and asks the
  * owners to request the wallets: Euthyna holds no right on the account.
+ *
+ * An owner that is not a NEAR account (an EVM or Solana wallet, a key on a person's device) proves
+ * itself in its wallet's own form (`creationRequest`): it signs the new vault's proof challenge for
+ * it, bound to the creation challenge, so a proof serves once, for this account only.
  */
 
 export const CHALLENGE_MINUTES = 10;
@@ -29,20 +35,44 @@ const nearAccount = z.string().regex(/^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*(
 export const createAccountSchema = z.strictObject({
   name: z.string().min(1).max(64).regex(/[a-zA-Z0-9]/),
   challenge: z.string().min(40).max(64),
-  owners: z.array(z.strictObject({
-    kind: z.literal("wallet"),
-    address: nearAccount,
-    public_key: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,50}$/),
-    signature: z.string().min(1).max(200),
-  })).min(1).max(20),
+  owners: z.array(z.discriminatedUnion("kind", [
+    z.strictObject({
+      kind: z.literal("wallet"),
+      address: nearAccount,
+      public_key: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{32,50}$/),
+      signature: z.string().min(1).max(200),
+    }),
+    z.strictObject({
+      kind: z.literal("signer"),
+      signer: z.string().min(1).max(200),
+      signature: z.string().min(1).max(400),
+      authenticator_data: z.string().max(2000).optional(),
+      client_data_json: z.string().max(4000).optional(),
+    }),
+  ])).min(1).max(20),
   threshold: z.number().int().min(1).max(20).optional(),
   networks: z.array(z.string().min(1).max(64)).max(8).default([]),
 });
+
+export const creationRequestSchema = z.strictObject({
+  name: z.string().min(1).max(64).regex(/[a-zA-Z0-9]/),
+  challenge: z.string().min(40).max(64),
+  signer: z.string().min(1).max(200),
+});
+
+/**
+ * What a non-NEAR owner of a new account signs: the proof challenge of the vault the account will
+ * have, for this signer, hashed with the creation challenge (used once).
+ */
+export function creationSignerChallenge(vault: string, signer: string, challenge: string): string {
+  return createHash("sha256").update(`euthyna:account-creation:v1:${signerProofChallenge(vault, signer)}:${challenge}`).digest("hex");
+}
 
 export interface AccountMaker {
   accountIdsFor(name: string): { daoAccountId: string; vaultAccountId: string };
   walletChains(): number[];
   /** Records the account as creating and starts making it; `done` settles when the chain has it. */
+  /** `address` is a NEAR account or, for an owner that is not one, its signer string; `publicKey` its key or signer. */
   createForOwners(organizationId: string, name: string, owners: Array<{ address: string; publicKey: string }>, threshold: number): Promise<{ treasuryId: string; done: Promise<unknown> }>;
 }
 
@@ -93,6 +123,21 @@ export class AccountCreation {
     return { challenge, expires_at: expiresAt.toISOString() };
   }
 
+  /** What a wallet that is not a NEAR account signs, in its form, to be an owner of the new account. */
+  creationRequest(input: z.infer<typeof creationRequestSchema>) {
+    const vault = this.vaultFor(input.name);
+    const signer = signerOrFail(input.signer);
+    return { signer, request: signRequest(signer, vault, creationSignerChallenge(vault, signer, input.challenge), creationMessage(input.name, signer)) };
+  }
+
+  private vaultFor(name: string): string {
+    try {
+      return this.maker.accountIdsFor(name).vaultAccountId;
+    } catch (error) {
+      throw new ApiError(400, "invalid_request", `name: ${error instanceof Error ? error.message : "not usable"}`);
+    }
+  }
+
   async create(organizationId: string, keyId: string, input: z.infer<typeof createAccountSchema>): Promise<AccountView & { setup_action_id: string | null }> {
     const ids = (() => {
       try {
@@ -101,7 +146,8 @@ export class AccountCreation {
         throw new ApiError(400, "invalid_request", `name: ${error instanceof Error ? error.message : "not usable"}`);
       }
     })();
-    const owners = input.owners.map((owner) => owner.address);
+    const ownerOf = (owner: (typeof input.owners)[number]) => (owner.kind === "wallet" ? owner.address : signerOrFail(owner.signer, "owners[].signer"));
+    const owners = input.owners.map(ownerOf);
     if (new Set(owners).size !== owners.length) throw new ApiError(400, "invalid_request", "An owner is listed twice");
     const threshold = input.threshold ?? Math.ceil((2 * owners.length) / 3);
     if (threshold > owners.length) throw new ApiError(400, "invalid_request", `threshold: at most ${owners.length}, the number of owners`);
@@ -110,6 +156,18 @@ export class AccountCreation {
     const nonce = Buffer.from(input.challenge, "base64");
     if (nonce.length !== 32) throw new ApiError(400, "invalid_request", "challenge: as POST /v1/accounts/creation-challenge gave it");
     for (const owner of input.owners) {
+      if (owner.kind === "signer") {
+        const signer = ownerOf(owner);
+        let valid = false;
+        try {
+          const approval = approvalOf(signer, creationMessage(input.name, signer), owner);
+          valid = verifyApproval(approval, creationSignerChallenge(ids.vaultAccountId, signer, input.challenge), ids.vaultAccountId);
+        } catch {
+          valid = false;
+        }
+        if (!valid) throw new ApiError(400, "invalid_proof", `${signer}: the signature is not this wallet's over its proof for this account and challenge`);
+        continue;
+      }
       let valid = false;
       try {
         valid = verifySignature({ publicKey: owner.public_key, signature: owner.signature, message: creationMessage(input.name, owner.address), nonce, recipient: OWNER_PROOF_RECIPIENT });
@@ -118,10 +176,11 @@ export class AccountCreation {
       }
       if (!valid) throw new ApiError(400, "invalid_proof", `${owner.address}: the signature does not match the message for this account and challenge`);
     }
-    const keys = await Promise.all(input.owners.map((owner) => this.chain.accessKey(owner.address, owner.public_key).catch(() => {
+    const nearOwners = input.owners.flatMap((owner) => (owner.kind === "wallet" ? [owner] : []));
+    const keys = await Promise.all(nearOwners.map((owner) => this.chain.accessKey(owner.address, owner.public_key).catch(() => {
       throw new ApiError(503, "unavailable", "The chain could not be read; retry");
     })));
-    input.owners.forEach((owner, index) => {
+    nearOwners.forEach((owner, index) => {
       if (keys[index]?.permission !== "FullAccess") throw new ApiError(400, "invalid_proof", `${owner.address}: the key is not a full-access key of the account`);
     });
 
@@ -134,7 +193,12 @@ export class AccountCreation {
 
     let started: { treasuryId: string; done: Promise<unknown> };
     try {
-      started = await this.maker.createForOwners(organizationId, input.name, input.owners.map((owner) => ({ address: owner.address, publicKey: owner.public_key })), threshold);
+      started = await this.maker.createForOwners(
+        organizationId,
+        input.name,
+        input.owners.map((owner) => (owner.kind === "wallet" ? { address: owner.address, publicKey: owner.public_key } : { address: ownerOf(owner), publicKey: ownerOf(owner) })),
+        threshold,
+      );
     } catch (error) {
       const known = error as { status?: number; code?: string; message?: string };
       if (known.status && known.status < 500 && known.code) throw new ApiError(409, known.code, known.message ?? "The account could not be created");

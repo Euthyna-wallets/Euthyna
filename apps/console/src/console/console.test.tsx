@@ -145,7 +145,7 @@ describe("members: people and agents under one model", () => {
   it("lists people and agents together, the agents tagged", async () => {
     stubApi({
       "GET /accounts?limit=100": { data: [account("a1", "Treasury")], next_cursor: null },
-      "GET /v1/console/omniroles/members": { locked: false, members: [{ id: "u1", nearAccountId: "ana.testnet", name: "Ana Ruiz", role: "owner", signedIn: true }] },
+      "GET /v1/console/people": { data: [{ id: "u1", name: "Ana Ruiz", role: "owner", wallets: [{ kind: "near", id: "ana.testnet" }], device_keys: 0, signed_in: true, you: true }] },
       "GET /accounts/a1/agents": { data: [agent("g1", "billing-agent", "billing.agents.testnet", ["payments"])] },
       "GET /accounts/a1/roles": { data: [role("payments", [["billing.agents.testnet", "agent"]])] },
       "GET /accounts/a1/owners": { multisig: "a1.vault.testnet", threshold: 1, owners: [{ id: "ed25519:K", kind: "wallet", label: "k", address: "ed25519:K" }] },

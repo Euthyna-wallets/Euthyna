@@ -16,7 +16,12 @@ export function AccountsPage() {
   const agents = useQueries({ queries: accounts.map((account) => ({ queryKey: ["c-agents", account.id], queryFn: () => consoleApi.agents(account.id) })) });
   return (
     <>
-      <PageHead eyebrow="Authority" title="Accounts" lead="Each account holds its own money and rules; its owners decide every change to it." />
+      <PageHead
+        eyebrow="Authority"
+        title="Accounts"
+        lead="Each account holds its own money and rules; its owners decide every change to it."
+        actions={<Link className="kl-btn kl-btn-primary" to="/onboarding">Open an account</Link>}
+      />
       <ErrorLine error={error} />
       <Card>
         {isLoading ? <Loading /> : accounts.length === 0 ? <Empty>No account yet.</Empty> : (
@@ -79,7 +84,7 @@ export function AccountPage() {
         <Card title="Account">
           <div className="kl-kv"><span>Status</span><b>{data.status}</b></div>
           <div className="kl-kv"><span>Vault</span><b className="kl-code">{data.vault}</b></div>
-          <div className="kl-kv"><span>Owners</span><b>{multisig ? "The vault's own multisig" : <>A DAO: <span className="kl-code">{data.multisig}</span> (<Link to="/governance">votes</Link>)</>}</b></div>
+          <div className="kl-kv"><span>Owners</span><b>{multisig ? "The vault's own multisig" : <>A DAO: <span className="kl-code">{data.multisig}</span>, not managed in this console</>}</b></div>
           {owners.data?.owner_change_delay_seconds !== undefined ? <div className="kl-kv"><span>Owner change delay</span><b>{duration(owners.data.owner_change_delay_seconds)}</b></div> : null}
           <div className="kl-kv"><span>Code</span><b className="kl-code">{data.code_hash ?? "not read"}</b></div>
           <div className="kl-kv"><span>Created</span><b>{when(data.created_at)}</b></div>

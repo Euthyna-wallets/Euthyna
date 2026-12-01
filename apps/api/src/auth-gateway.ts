@@ -208,23 +208,26 @@ export class BetterAuthGateway implements AuthGateway {
     };
   }
 
-  /** A console session belongs to a user who signed in with a NEAR wallet. */
-  private async nearSession(headers: Headers) {
+  /**
+   * A console session: a person signed in with a wallet (NEAR, EVM, Solana) or a key on their
+   * device; the NEAR account is theirs when they signed in with one, else null.
+   */
+  private async consoleSession(headers: Headers) {
     const session = await this.auth.api.getSession({ headers });
     if (!session) return null;
     const nearAccount = await this.prisma.account.findFirst({
       where: { userId: session.user.id, providerId: NEAR_PROVIDER_ID },
       select: { accountId: true },
     });
-    return nearAccount ? { ...session, nearAccountId: nearAccount.accountId } : null;
+    return { ...session, nearAccountId: nearAccount?.accountId ?? null };
   }
 
   async identifyNearAccount(headers: Headers): Promise<string | null> {
-    return (await this.nearSession(headers))?.nearAccountId ?? null;
+    return (await this.consoleSession(headers))?.nearAccountId ?? null;
   }
 
   async identifyConsole(headers: Headers): Promise<ConsoleIdentity | null> {
-    const session = await this.nearSession(headers);
+    const session = await this.consoleSession(headers);
     if (!session) return null;
     const sessionUser = { userId: session.user.id, email: session.user.email };
     const rawSession: unknown = session.session;

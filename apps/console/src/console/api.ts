@@ -3,7 +3,7 @@
  * signed-in member's session. Every write takes an Idempotency-Key, so a retried click proposes
  * one action, not two.
  */
-import type { MultisigAction } from "@euthyna/sdk/owner-actions";
+import type { MultisigAction, SignRequest } from "@euthyna/sdk/owner-actions";
 
 import { api } from "../api.js";
 
@@ -48,6 +48,7 @@ export type Action = {
   payloads: Array<
     | { owner_id: string; kind: "delegate"; receiver_id: string; actions: Array<{ method_name: string; args: unknown; gas: string; deposit: string }> }
     | { owner_id: string; kind: "message"; message: string; recipient: string; nonce: string }
+    | ({ owner_id: string } & Exclude<SignRequest, { kind: "message" }>)
   >;
   signatures: { owner_id: string; at: string | null }[];
   rule_change: { state: "queued" | "executed" | "vetoed" | "expired"; execute_after: string } | null;
@@ -105,6 +106,11 @@ export type Operation = {
   updated_at: string;
 };
 
+/** How an owner of a new account proves it holds its wallet: a NEAR account (NEP-413), or any other signer in its form. */
+export type AccountOwnerProof =
+  | { kind: "wallet"; address: string; public_key: string; signature: string }
+  | { kind: "signer"; signer: string; signature: string; authenticator_data?: string; client_data_json?: string };
+
 export type Kit = { id: string; name: string; description: string; networks: string[]; roles: { name: string; summary: string }[]; parameters: Record<string, unknown> };
 export type Payee = { address: string; label: string };
 export type Check = { allowed: boolean; role?: string | null; reason: string | null; refused_by?: string | null; requires_delay: boolean; requires_cosign: boolean; wallet_busy: boolean };
@@ -126,7 +132,15 @@ export const consoleApi = {
   account: (id: string) => call<Account>(`/accounts/${enc(id)}`),
   actions: (accountId: string) => call<{ data: Action[]; unreadable: number }>(`/accounts/${enc(accountId)}/actions?limit=30`),
   action: (id: string) => call<Action>(`/actions/${enc(id)}`),
-  sign: (id: string, ownerId: string, signature: string) => call<Action>(`/actions/${enc(id)}/signatures`, { method: "POST", body: json({ owner_id: ownerId, signature }) }),
+  sign: (id: string, ownerId: string, signed: string | { signature: string; authenticator_data?: string; client_data_json?: string }) =>
+    call<Action>(`/actions/${enc(id)}/signatures`, { method: "POST", body: json({ owner_id: ownerId, ...(typeof signed === "string" ? { signature: signed } : signed) }) }),
+  creationChallenge: () => call<{ challenge: string; expires_at: string }>("/accounts/creation-challenge", { method: "POST", body: "{}" }),
+  creationRequest: (name: string, challenge: string, signer: string) =>
+    call<{ signer: string; request: SignRequest }>("/accounts/creation-request", { method: "POST", body: json({ name, challenge, signer }) }),
+  createAccount: (input: { name: string; challenge: string; owners: AccountOwnerProof[]; threshold?: number; networks?: string[] }) =>
+    call<Account & { setup_action_id: string | null }>("/accounts", { method: "POST", body: json(input), idempotent: true }),
+  createAgent: (accountId: string, input: { name: string; public_key: string; role: string }) =>
+    call<Agent & { agent_key: string | null }>(`/accounts/${enc(accountId)}/agents`, { method: "POST", body: json(input), idempotent: true }),
   agents: (accountId: string) => call<{ data: Agent[] }>(`/accounts/${enc(accountId)}/agents`),
   check: (accountId: string, agentId: string, request: unknown) => call<Check>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/check`, { method: "POST", body: json(request) }),
   suspend: (accountId: string, agentId: string) => call<Action>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/suspension`, { method: "PUT", body: "{}", idempotent: true }),

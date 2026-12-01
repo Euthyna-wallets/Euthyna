@@ -168,3 +168,61 @@ describe("an account becomes active", () => {
     expect(updates).toHaveLength(1);
   });
 });
+
+describe("owners that are not NEAR accounts", () => {
+  it("creates an account owned by an EVM and a Solana wallet, each proved in its own form, once", async () => {
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const { generateKeyPairSync, sign } = await import("node:crypto");
+    const { evmSigner, solanaSigner, toBase58 } = await import("@euthyna/sdk/owner-actions");
+    const { service, made } = fixture();
+    const { challenge } = await service.challenge("acme");
+
+    const evm = privateKeyToAccount(generatePrivateKey());
+    const evmId = evmSigner(evm.address);
+    const evmRequest = service.creationRequest({ name: "Acme", challenge, signer: evmId });
+    expect(evmRequest.request.kind).toBe("typed_data");
+    if (evmRequest.request.kind !== "typed_data") throw new Error("typed data");
+    const typed = evmRequest.request.typed_data as Parameters<typeof evm.signTypedData>[0];
+    const evmSignature = await evm.signTypedData(typed);
+
+    const pair = generateKeyPairSync("ed25519");
+    const solanaId = solanaSigner(toBase58(pair.publicKey.export({ format: "der", type: "spki" }).subarray(-32)));
+    const solanaRequest = service.creationRequest({ name: "Acme", challenge, signer: solanaId });
+    if (solanaRequest.request.kind !== "solana_message") throw new Error("solana text");
+    const solanaSignature = sign(null, Buffer.from(solanaRequest.request.text, "utf8"), pair.privateKey).toString("base64");
+
+    const input = {
+      name: "Acme",
+      challenge,
+      owners: [
+        { kind: "signer" as const, signer: evmId, signature: evmSignature },
+        { kind: "signer" as const, signer: solanaId, signature: solanaSignature },
+      ],
+      networks: [],
+    };
+    await service.create("acme", "key-1", input);
+    expect(made[0]).toMatchObject({ owners: [evmId, solanaId], keys: [evmId, solanaId], threshold: 2 });
+    // The challenge is spent: the same proofs open nothing more.
+    await expect(service.create("acme", "key-1", input)).rejects.toMatchObject({ code: "invalid_challenge" });
+  });
+
+  it("refuses a proof made for another account name or another challenge", async () => {
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const { evmSigner } = await import("@euthyna/sdk/owner-actions");
+    const { service } = fixture();
+    const first = await service.challenge("acme");
+    const second = await service.challenge("acme");
+    const evm = privateKeyToAccount(generatePrivateKey());
+    const id = evmSigner(evm.address);
+    const request = service.creationRequest({ name: "Other", challenge: first.challenge, signer: id });
+    if (request.request.kind !== "typed_data") throw new Error("typed data");
+    const signature = await evm.signTypedData(request.request.typed_data as Parameters<typeof evm.signTypedData>[0]);
+    await expect(service.create("acme", "key-1", { name: "Acme", challenge: first.challenge, owners: [{ kind: "signer", signer: id, signature }], networks: [] }))
+      .rejects.toMatchObject({ code: "invalid_proof" });
+    const right = service.creationRequest({ name: "Acme", challenge: first.challenge, signer: id });
+    if (right.request.kind !== "typed_data") throw new Error("typed data");
+    const forFirst = await evm.signTypedData(right.request.typed_data as Parameters<typeof evm.signTypedData>[0]);
+    await expect(service.create("acme", "key-1", { name: "Acme", challenge: second.challenge, owners: [{ kind: "signer", signer: id, signature: forFirst }], networks: [] }))
+      .rejects.toMatchObject({ code: "invalid_proof" });
+  });
+});

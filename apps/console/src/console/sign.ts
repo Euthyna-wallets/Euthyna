@@ -1,13 +1,15 @@
 /**
  * An owner signs an action of a vault that is its own multisig: the SDK first checks that the
- * message the API asks to sign is exactly this action's challenge (computed here from the action
- * in clear), then the owner's NEAR wallet signs it (NEP-413), and the API relays the signature.
+ * request the API asks to sign is exactly this action's challenge in that owner's form (computed
+ * here from the action in clear), then the owner's wallet signs it (NEP-413 for a NEAR key, EIP-712
+ * for an EVM wallet, a text for Solana, WebAuthn for a key on a device), and the API relays it.
  * Euthyna never signs for an owner.
  */
-import { checkOwnerPayload, describeOwnerAction } from "@euthyna/sdk/owner-actions";
+import { checkOwnerPayload, describeOwnerAction, ownerChallenge, signRequest, toHex, type SignRequest } from "@euthyna/sdk/owner-actions";
 
 import { signNearMessage } from "../wallets.js";
 import { consoleApi, type Action } from "./api.js";
+import { currentSigner, lastKind, signRequestWith, type SignerKind } from "./identity.js";
 
 /** The action in words, from the action itself rather than from Euthyna's summary. */
 export function actionInClear(action: Action): string[] {
@@ -19,8 +21,39 @@ export function actionInClear(action: Action): string[] {
   }
 }
 
-export async function signOwnerAction(action: Action, sign = signNearMessage, relay = consoleApi.sign): Promise<Action> {
-  if (!action.owner_action) throw new Error("This account's owners decide through its DAO: sign it under the account's DAO votes.");
+/** The message inside a request, as the API built it from the action. */
+function messageOf(request: SignRequest): string {
+  switch (request.kind) {
+    case "message":
+      return request.message;
+    case "typed_data":
+      return String((request.typed_data.message as { action: string }).action);
+    case "solana_message":
+      return request.text.slice(request.text.indexOf("\n\n") + 2);
+    case "webauthn":
+      return "";
+  }
+}
+
+/** Throws unless `request` asks `owner` to sign exactly this action's challenge, in its form. */
+export function checkRequest(action: Action, owner: string, request: SignRequest): void {
+  if (!action.owner_action) throw new Error("This action is not an owner action");
+  const challenge = toHex(ownerChallenge(action.owner_action));
+  const expected = signRequest(owner, action.owner_action.vault, challenge, messageOf(request));
+  if (JSON.stringify(expected) !== JSON.stringify(request)) throw new Error("the request to sign is not this action's challenge: do not sign");
+}
+
+export async function signOwnerAction(action: Action, sign = signNearMessage, relay = consoleApi.sign, kind: SignerKind = lastKind() ?? "near"): Promise<Action> {
+  if (!action.owner_action) throw new Error("This account's owners decide through a DAO, which this console does not manage.");
+  if (kind !== "near") {
+    const owner = await currentSigner(kind);
+    const found = action.payloads.find((item) => item.owner_id === owner);
+    if (!found || found.kind === "delegate") throw new Error(`${owner} is not an owner of this account, or it has signed already.`);
+    const { owner_id: _owner, ...request } = found;
+    checkRequest(action, owner, request as SignRequest);
+    const { signer: _signer, ...signed } = await signRequestWith(request as SignRequest, owner);
+    return relay(action.id, owner, signed);
+  }
   const payload = action.payloads.find((item) => item.kind === "message");
   if (!payload || payload.kind !== "message") throw new Error("Every owner has signed this action already.");
   // Throws when the message is not this action's: nothing is signed then.
