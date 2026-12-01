@@ -1,15 +1,8 @@
 import { useState, type ReactNode } from "react";
 
-import { signInDevice, signInEvm, signInNear, signInSolana, type SignerKind } from "../identity.js";
-
-export const SIGN_IN_METHODS: Array<{ kind: SignerKind; title: string; detail: string }> = [
-  { kind: "evm", title: "MetaMask or Rabby", detail: "An Ethereum wallet, a Ledger or Trezor through it" },
-  { kind: "solana", title: "Phantom", detail: "A Solana wallet" },
-  { kind: "near", title: "NEAR wallet", detail: "Meteor, MyNearWallet, HOT and others" },
-  { kind: "device", title: "Key on this device", detail: "Face ID, Touch ID, Windows Hello, a security key" },
-];
-
-const SIGN_IN: Record<SignerKind, () => Promise<void>> = { evm: signInEvm, solana: signInSolana, near: signInNear, device: signInDevice };
+import { signInDevice, signInWith, type ChosenWallet } from "../identity.js";
+import type { WalletOption } from "../wallet-discovery.js";
+import { WalletPicker } from "./WalletPicker.js";
 
 /** The ink band of the entry screens. */
 export function EntryInk({ children }: { children?: ReactNode }) {
@@ -26,19 +19,27 @@ export function EntryInk({ children }: { children?: ReactNode }) {
 }
 
 /**
- * Signing in: the person signs a message with the wallet they own, or uses a key they added on
- * this device. Nothing is sent on chain and nothing is paid.
+ * Signing in: with a passkey of this device, or by connecting a wallet and signing a message with
+ * it (EIP-4361, a Solana text or NEP-413). Nothing is sent on chain and nothing is paid.
  */
-export function SignIn({ signIn = SIGN_IN }: { signIn?: Partial<Record<SignerKind, () => Promise<void>>> }) {
-  const [busy, setBusy] = useState<SignerKind | null>(null);
+export function SignIn({
+  passkey = signInDevice,
+  wallet = signInWith,
+  loadWallets,
+}: {
+  passkey?: () => Promise<void>;
+  wallet?: (chosen: ChosenWallet) => Promise<void>;
+  loadWallets?: () => Promise<WalletOption[]>;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
 
-  async function run(kind: SignerKind) {
-    const method = signIn[kind] ?? SIGN_IN[kind];
-    setBusy(kind);
+  async function run(label: string, work: () => Promise<void>) {
+    setBusy(label);
     setError(null);
     try {
-      await method();
+      await work();
       window.location.assign(window.location.pathname === "/" ? "/requests" : window.location.pathname + window.location.search);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -55,20 +56,15 @@ export function SignIn({ signIn = SIGN_IN }: { signIn?: Partial<Record<SignerKin
           <div>
             <span className="kl-eyebrow">Console</span>
             <h1 style={{ margin: 0, font: "500 40px/1 var(--font-sans)", letterSpacing: "-0.04em", color: "var(--text)" }}>Sign in</h1>
-            <p className="kl-muted" style={{ margin: "12px 0 0" }}>
-              With the wallet you use, or a key on this device. You sign a message: nothing is sent and nothing is paid.
-            </p>
+            <p className="kl-muted" style={{ margin: "12px 0 0" }}>You sign a message: nothing is sent and nothing is paid.</p>
           </div>
-          <div className="kl-methods" role="group" aria-label="Sign in with">
-            {SIGN_IN_METHODS.map((method) => (
-              <button key={method.kind} type="button" className="kl-method" aria-busy={busy === method.kind} disabled={busy !== null} onClick={() => void run(method.kind)}>
-                <span className="kl-text">
-                  <strong>{method.title}</strong>
-                  <span className="kl-sub">{method.detail}</span>
-                </span>
-                <span className="kl-label">{busy === method.kind ? "Waiting…" : "Continue"}</span>
-              </button>
-            ))}
+          <div className="kl-stack">
+            <button type="button" className="kl-btn kl-btn-primary" style={{ minHeight: 48 }} disabled={busy !== null} onClick={() => void run("passkey", passkey)}>
+              {busy === "passkey" ? "Waiting for your passkey…" : "Sign in with a passkey"}
+            </button>
+            <button type="button" className="kl-btn" style={{ minHeight: 48 }} disabled={busy !== null} onClick={() => setPicking(true)}>
+              {busy && busy !== "passkey" ? `Waiting for ${busy}…` : "Connect a wallet"}
+            </button>
           </div>
           {error ? (
             <p className="kl-error" role="alert">
@@ -76,10 +72,20 @@ export function SignIn({ signIn = SIGN_IN }: { signIn?: Partial<Record<SignerKin
             </p>
           ) : null}
           <p className="kl-muted kl-small" style={{ margin: 0 }}>
-            First time here? Sign in with a wallet: you then name your organization and open its first account.
+            First time here? Connect a wallet: you then name your organization and open its first account.
           </p>
         </div>
       </main>
+      {picking ? (
+        <WalletPicker
+          {...(loadWallets ? { load: loadWallets } : {})}
+          onClose={() => setPicking(false)}
+          onPick={(option) => {
+            setPicking(false);
+            void run(option.name, () => wallet({ network: option.network, id: option.id, name: option.name }));
+          }}
+        />
+      ) : null}
     </div>
   );
 }

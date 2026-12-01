@@ -10,10 +10,11 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { authClient } from "../../auth.js";
 import { signNearMessage } from "../../wallets.js";
 import { consoleApi, type Account, type AccountOwnerProof, type Kit } from "../api.js";
-import { createDeviceKey, currentSigner, lastKind, signRequestWith, type SignerKind } from "../identity.js";
+import { chooseWallet, chosenWallet, createDeviceKey, currentSigner, signRequestWith, type SignerKind } from "../identity.js";
 import { AgentCredentialsView, NewAgentForm, type AgentCredentials } from "../pages/NewAgentPage.js";
 import { Button, Field } from "../ui.js";
 import { EntryInk } from "./SignIn.js";
+import { WalletPicker } from "./WalletPicker.js";
 
 export const STEPS = ["Organization", "Account", "Kit", "Agent"] as const;
 type Step = (typeof STEPS)[number];
@@ -56,12 +57,6 @@ export function kitParameters(kitId: string, usdc: string, days: number): Record
   return kitId === "defi" ? { swap: { budget } } : { budget };
 }
 
-const OWNER_KINDS: Array<{ kind: SignerKind; label: string }> = [
-  { kind: "evm", label: "MetaMask or Rabby" },
-  { kind: "solana", label: "Phantom" },
-  { kind: "near", label: "NEAR wallet" },
-  { kind: "device", label: "Key on this device" },
-];
 
 export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }) {
   const navigate = useNavigate();
@@ -84,7 +79,9 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
 
   const [organizationName, setOrganizationName] = useState("");
   const [accountName, setAccountName] = useState("");
-  const [ownerKind, setOwnerKind] = useState<SignerKind>(lastKind() ?? "evm");
+  const [wallet, setWallet] = useState(chosenWallet());
+  const [ownerKind, setOwnerKind] = useState<SignerKind>(wallet?.network ?? "device");
+  const [picking, setPicking] = useState(false);
   const [threshold] = useState(1);
   const [account, setAccount] = useState<Account | null>(null);
   const kits = useQuery({ queryKey: ["kits"], queryFn: consoleApi.kits, enabled: step === "Kit" });
@@ -185,13 +182,19 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
               <div className="kl-field">
                 <span>You own it with</span>
                 <div className="kl-seg" role="radiogroup" aria-label="Owner">
-                  {OWNER_KINDS.map((item) => (
-                    <button key={item.kind} type="button" role="radio" aria-checked={ownerKind === item.kind} className={ownerKind === item.kind ? "active" : ""} onClick={() => setOwnerKind(item.kind)}>
-                      {item.label}
+                  {wallet ? (
+                    <button type="button" role="radio" aria-checked={ownerKind !== "device"} className={ownerKind !== "device" ? "active" : ""} onClick={() => setOwnerKind(wallet.network)}>
+                      {wallet.name}
                     </button>
-                  ))}
+                  ) : null}
+                  <button type="button" role="radio" aria-checked={ownerKind === "device"} className={ownerKind === "device" ? "active" : ""} onClick={() => setOwnerKind("device")}>
+                    A new passkey
+                  </button>
+                  <button type="button" onClick={() => setPicking(true)}>
+                    Another wallet…
+                  </button>
                 </div>
-                <small>Your wallet asks you to sign once, to prove it is yours. Add other owners and a delay before owner changes later, under Owners &amp; recovery.</small>
+                <small>It asks you to sign once, to prove it is yours. Add other owners and a delay before owner changes later, under Owners &amp; recovery.</small>
               </div>
               <div className="kl-row">
                 <Button variant="primary" type="submit" disabled={busy || !accountName.trim()}>
@@ -284,6 +287,18 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
           ) : null}
         </div>
       </main>
+      {picking ? (
+        <WalletPicker
+          title="Own it with"
+          onClose={() => setPicking(false)}
+          onPick={(option) => {
+            chooseWallet({ network: option.network, id: option.id, name: option.name });
+            setWallet(chosenWallet());
+            setOwnerKind(option.network);
+            setPicking(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }

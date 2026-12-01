@@ -1,8 +1,10 @@
 import { Buffer } from "buffer";
 import { KeyPair, Near, keyStores, transactions } from "near-api-js";
 import { serializeNep413, setupWalletSelector, type SignedMessage, type WalletSelector } from "@near-wallet-selector/core";
-import { setupModal, type WalletSelectorModal } from "@near-wallet-selector/modal-ui";
+import { setupHotWallet } from "@near-wallet-selector/hot-wallet";
+import { setupIntearWallet } from "@near-wallet-selector/intear-wallet";
 import { setupMeteorWallet } from "@near-wallet-selector/meteor-wallet";
+import { setupMyNearWallet } from "@near-wallet-selector/my-near-wallet";
 import type { EIP1193Provider } from "viem";
 
 import { api } from "./api.js";
@@ -98,24 +100,43 @@ async function generatedNear(): Promise<E2eNearWallet> {
 }
 
 let selectorPromise: Promise<WalletSelector> | undefined;
-let selectorModal: WalletSelectorModal | undefined;
+/** The NEAR wallet the person picked in the console's wallet chooser (a selector module id). */
+let chosenNearModule: string | undefined;
 
 export function nearSelector(): Promise<WalletSelector> {
   selectorPromise ??= setupWalletSelector({
     network: "testnet",
-    modules: [setupMeteorWallet()],
+    modules: [setupMeteorWallet(), setupHotWallet(), setupIntearWallet(), setupMyNearWallet()],
   });
   return selectorPromise;
 }
 
-export async function connectNearWallet(): Promise<string[]> {
+/** The NEAR wallets the selector offers, each with its own name and icon, and whether it is installed. */
+export async function nearModules(): Promise<Array<{ id: string; name: string; iconUrl: string | null; available: boolean; downloadUrl: string | null }>> {
   const selector = await nearSelector();
-  const accounts = selector.store.getState().accounts.map((account) => account.accountId);
-  if (accounts.length === 0) {
-    selectorModal ??= setupModal(selector, { contractId: "" });
-    selectorModal.show();
-  }
-  return accounts;
+  return selector.store.getState().modules
+    .filter((module) => !module.metadata.deprecated)
+    .map((module) => ({
+      id: module.id,
+      name: module.metadata.name,
+      iconUrl: module.metadata.iconUrl || null,
+      available: module.metadata.available,
+      downloadUrl: "downloadUrl" in module.metadata ? String(module.metadata.downloadUrl) : null,
+    }));
+}
+
+/** Connects the NEAR wallet picked (or the one last used) and returns its accounts. */
+export async function connectNearWallet(moduleId?: string): Promise<string[]> {
+  const selector = await nearSelector();
+  if (moduleId) chosenNearModule = moduleId;
+  const state = selector.store.getState();
+  const id = chosenNearModule ?? state.selectedWalletId ?? undefined;
+  if (state.accounts.length && (!id || id === state.selectedWalletId)) return state.accounts.map((account) => account.accountId);
+  if (!id) throw new Error("Choose a NEAR wallet first");
+  const wallet = await selector.wallet(id);
+  // Only browser, injected and bridge wallets are offered: none takes hardware accounts.
+  const accounts = await (wallet.signIn as (params: { contractId?: string }) => Promise<Array<{ accountId: string }>>)({});
+  return accounts.map((account) => account.accountId);
 }
 
 /** Forget the wallet account in this browser (sign-out, or before picking another account). */
@@ -160,7 +181,7 @@ export async function signNearMessage(input: { message: string; recipient: strin
     ? await injected.signMessage(params)
     : demoWalletsEnabled()
       ? await (await generatedNear()).signMessage!(params)
-      : await (await nearSelector()).wallet().then((wallet) => wallet.signMessage(params));
+      : await (await nearSelector()).wallet(chosenNearModule).then((wallet) => wallet.signMessage(params));
   if (!signed) throw new Error("The NEAR wallet did not return a signature");
   return signed;
 }
