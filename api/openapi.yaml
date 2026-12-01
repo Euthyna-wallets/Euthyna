@@ -1237,6 +1237,47 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/protocols:
+    get:
+      tags: [Kits]
+      operationId: listProtocols
+      summary: The protocol registry, per chain
+      description: |
+        Well-known protocols a role can be given without writing its permissions by hand:
+        per chain, the contracts (each with the official page or repository it was read
+        from, the day it was checked, and what it runs: an upgradeable contract's
+        implementation and code hash), the tokens, and the actions. The SDK
+        (`@euthyna/sdk/protocols`, `compileRegistryAction`) turns an action into the
+        `evm-call`, `near-call` or `solana-program` blocks of `PUT
+        /v1/accounts/{account_id}/roles/{role}/blocks`. Every address is checked on chain
+        each week; an entry whose code changed is reviewed before it is used again.
+        By default, this server's network; `network=all` for every network's.
+      x-rights: [read]
+      parameters:
+        - name: network
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all]
+      responses:
+        '200':
+          description: The registry
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RegistryEntry'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
   /v1/accounts/{account_id}/kits/{kit_id}:
     parameters:
       - $ref: '#/components/parameters/AccountId'
@@ -2833,6 +2874,88 @@ components:
               reserved:
                 type: string
 
+    RegistryEntry:
+      type: object
+      required: [id, name, category, chains, deployments]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        category:
+          type: string
+          enum: [lending, savings, liquid-staking, swap]
+        chains:
+          type: array
+          items:
+            type: string
+            description: 'CAIP-2: eip155:1, eip155:42161, eip155:8453, eip155:999, near:mainnet, solana:mainnet…'
+        deployments:
+          type: array
+          items:
+            type: object
+            required: [chain, contracts, tokens, actions]
+            properties:
+              chain:
+                type: string
+              contracts:
+                type: array
+                items:
+                  type: object
+                  required: [label, address, source, verified]
+                  properties:
+                    label:
+                      type: string
+                    address:
+                      type: string
+                    source:
+                      type: object
+                      required: [url]
+                      properties:
+                        url:
+                          type: string
+                        commit:
+                          type: string
+                    verified:
+                      type: string
+                      format: date
+                    proxy:
+                      type: string
+                      enum: [eip1967, aragon]
+                    implementation:
+                      type: string
+                    codeHash:
+                      type: string
+                    deploySlot:
+                      type: integer
+              tokens:
+                type: array
+                items:
+                  type: object
+                  required: [symbol, address, decimals]
+                  properties:
+                    symbol:
+                      type: string
+                    address:
+                      type: string
+                    decimals:
+                      type: integer
+              actions:
+                type: array
+                items:
+                  type: object
+                  required: [id, label, description, kind]
+                  properties:
+                    id:
+                      type: string
+                    label:
+                      type: string
+                    description:
+                      type: string
+                    kind:
+                      type: string
+                      enum: [evm-call, near-call, solana-program]
+                  additionalProperties: true
     RoleBlocks:
       type: object
       additionalProperties: false
@@ -2852,8 +2975,19 @@ components:
             properties:
               kind:
                 type: string
-                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, near-call, solana-program, hyperliquid]
+                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, evm-call, near-call, solana-program, hyperliquid]
                 description: |
+                  `evm-call`: one function of an EVM contract (`chainId`, `target`, `signature` as
+                  Solidity writes it, static types only), with a check per argument in `args`:
+                  `pass`, `vault` (the company's address), `budget` (drawn from the block's
+                  `budget`, in units of `budgetDecimals`), `{eq}`, `{oneOf}`, `{lte}`, `{gt}`, or
+                  `{tuple: [...]}` for a struct. `value: budget` lets the call send the native
+                  token, drawn from the budget; `approve` grants the token the call spends to
+                  `target` first, for at most the budget. On a mainnet server, a role is written
+                  with these blocks (and `near-call`, `solana-program`, `hyperliquid`) only, and
+                  each names a chain of the server's network. `GET /v1/protocols` lists the
+                  registry these blocks are compiled from.
+
                   `near-call`: a NEAR contract's method called as the vault (`contract`, `method`,
                   `conditions` on the JSON arguments by `path`, where `@json` reads a string as
                   JSON such as `ft_transfer_call`'s `msg`; `maxDeposit` in yoctoNEAR,

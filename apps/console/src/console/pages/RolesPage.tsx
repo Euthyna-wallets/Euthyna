@@ -14,6 +14,8 @@ import { consoleApi, proposed, type Account, type Action, type Kit, type Role, t
 import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, duration, short } from "../ui.js";
 import { TryCall } from "./MembersPage.js";
 import { PROTOCOL_TITLES, ProtocolBlockFields, newProtocolBlock, protocolBlockInput, type ProtocolDraft } from "./protocol-blocks.js";
+import { EVM_CALL_TITLE, EvmCallFields, REGISTRY_TITLE, RegistryBlockFields, RegistryPicker, evmCallBlockInput, newEvmCall, registryBlockInputs, type EvmCallDraft, type RegistryDraft } from "./registry-blocks.js";
+import { CHAINS, type RegistryEntry } from "@euthyna/sdk/protocols";
 
 const TOKENS = BASE_SEPOLIA.tokens;
 const tokenName = (address: string) => TOKENS.find((token) => token.address.toLowerCase() === address.toLowerCase())?.symbol ?? short(address, 8);
@@ -122,13 +124,20 @@ export type BlockDraft =
   | { kind: "wrap"; budget: Budget }
   | { kind: "solana-transfer"; token: string | null; recipients: Array<{ address: string; label: string }>; budget: Budget }
   | { kind: "near-transfer"; token: string; receivers: Array<{ accountId: string; label: string }>; budget: Budget; maxPerTransfer: string }
-  | ProtocolDraft;
+  | ProtocolDraft
+  | RegistryDraft
+  | EvmCallDraft;
+
+/** Blocks the "Add:" buttons create directly; registry blocks come from the registry picker. */
+type AddableKind = Exclude<BlockDraft["kind"], "registry">;
 
 const byKind = (symbol: string) => TOKENS.find((token) => token.symbol === symbol)?.address ?? TOKENS[0]!.address;
 
-export function newBlock(kind: BlockDraft["kind"]): BlockDraft {
+export function newBlock(kind: AddableKind): BlockDraft {
   const budget = { amount: "100", periodDays: 1 };
   switch (kind) {
+    case "evm-call":
+      return newEvmCall();
     case "near-call":
     case "solana-program":
     case "hyperliquid":
@@ -149,6 +158,8 @@ export function newBlock(kind: BlockDraft["kind"]): BlockDraft {
 }
 
 const BLOCK_TITLES: Record<BlockDraft["kind"], string> = {
+  registry: REGISTRY_TITLE,
+  "evm-call": EVM_CALL_TITLE,
   payments: "Pay",
   swap: "Swap",
   lending: "Lend",
@@ -160,9 +171,11 @@ const BLOCK_TITLES: Record<BlockDraft["kind"], string> = {
 
 const isProtocol = (block: BlockDraft): block is ProtocolDraft => block.kind === "near-call" || block.kind === "solana-program" || block.kind === "hyperliquid";
 
-/** The API's block: protocol drafts are read from their text, the others are sent as they are. */
-export function blockInput(block: BlockDraft): unknown {
-  return isProtocol(block) ? protocolBlockInput(block) : block;
+/** The API's blocks: drafts are read from their text or compiled from the registry, the others sent as they are. */
+export function blockInputs(block: BlockDraft): unknown[] {
+  if (block.kind === "registry") return registryBlockInputs(block);
+  if (block.kind === "evm-call") return [evmCallBlockInput(block)];
+  return [isProtocol(block) ? protocolBlockInput(block) : block];
 }
 
 /** Lines of "address, label" into a list; a line without a label takes its address as one. */
@@ -203,7 +216,20 @@ function TokenSelect({ value, onChange, label, only }: { value: string; onChange
   );
 }
 
-export function BlockEditor({ block, onChange, onRemove, payees }: { block: BlockDraft; onChange: (block: BlockDraft) => void; onRemove: () => void; payees: Array<{ address: string; label: string }> }) {
+export function BlockEditor({ block, onChange, onRemove, payees, registry = [] }: { block: BlockDraft; onChange: (block: BlockDraft) => void; onRemove: () => void; payees: Array<{ address: string; label: string }>; registry?: RegistryEntry[] }) {
+  if (block.kind === "registry" || block.kind === "evm-call") {
+    return (
+      <section className="kl-block">
+        <div className="kl-block-head">
+          <span className="kl-label" style={{ color: "var(--text)" }}>{block.kind === "registry" ? block.name : BLOCK_TITLES[block.kind]}</span>
+          <Button size="small" variant="danger" onClick={onRemove}>Remove</Button>
+        </div>
+        <div className="kl-card-body">
+          {block.kind === "registry" ? <RegistryBlockFields block={block} entries={registry} onChange={onChange} /> : <EvmCallFields block={block} onChange={onChange} />}
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="kl-block">
       <div className="kl-block-head">
@@ -328,12 +354,17 @@ export function RoleEditorPage() {
   const [raw, setRaw] = useState<string | null>(null);
   const [safeguards, setSafeguards] = useState<Safeguards>({ delayAbove: "", delayHours: "", coSignAbove: "", coSignRole: "", velocityLimit: "", velocityHours: "" });
   const [tryAgent, setTryAgent] = useState("");
+  const [picking, setPicking] = useState(false);
+  const registryAll = useQuery({ queryKey: ["c-protocols", "all"], queryFn: () => consoleApi.protocols("all") });
+  const registryOwn = useQuery({ queryKey: ["c-protocols", "own"], queryFn: () => consoleApi.protocols("own") });
+  // The server's network, as its own registry says: it lists that network's chains only.
+  const serverNetwork = registryOwn.data ? (registryOwn.data.data[0] ? CHAINS[registryOwn.data.data[0].deployments[0]!.chain].network : "testnet") : null;
   const propose = useMutation<Action>({
     mutationFn: async () => {
       if (raw !== null) return consoleApi.putRoleRaw(account!.id, name, JSON.parse(raw));
       // Protocol rights the role holds and the new blocks drop are removed, not left behind.
       const held = role.data ? (role.data.near_calls?.length ?? 0) + (role.data.solana_programs?.length ?? 0) + (role.data.hyperliquid ? 1 : 0) > 0 : false;
-      return consoleApi.putRoleBlocks(account!.id, name, { blocks: blocks.map(blockInput), ...safeguardsInput(safeguards), ...(held ? { clear_protocol_rights: true } : {}) });
+      return consoleApi.putRoleBlocks(account!.id, name, { blocks: blocks.flatMap(blockInputs), ...safeguardsInput(safeguards), ...(held ? { clear_protocol_rights: true } : {}) });
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["c-actions", account!.id] }),
   });
@@ -377,16 +408,32 @@ export function RoleEditorPage() {
                   key={index}
                   block={block}
                   payees={payees.data?.data ?? []}
+                  registry={registryAll.data?.data ?? []}
                   onChange={(next) => setBlocks(blocks.map((item, at) => (at === index ? next : item)))}
                   onRemove={() => setBlocks(blocks.filter((_, at) => at !== index))}
                 />
               ))}
+              {picking ? (
+                <Card title="Add a protocol">
+                  <div className="kl-card-body">
+                    {registryAll.data?.data.length ? (
+                      <RegistryPicker
+                        entries={registryAll.data.data}
+                        network={serverNetwork}
+                        onPick={(draft) => { setBlocks([...blocks, draft]); setPicking(false); }}
+                        onCancel={() => setPicking(false)}
+                      />
+                    ) : registryAll.isLoading ? <Loading /> : <Empty>The registry could not be read.</Empty>}
+                  </div>
+                </Card>
+              ) : null}
               <span className="kl-row">
-                {(Object.keys(BLOCK_TITLES) as BlockDraft["kind"][]).map((kind) => (
+                <Button size="small" variant="primary" onClick={() => setPicking(true)}>Add a protocol</Button>
+                {(Object.keys(BLOCK_TITLES) as BlockDraft["kind"][]).filter((kind): kind is AddableKind => kind !== "registry").map((kind) => (
                   <Button key={kind} size="small" onClick={() => setBlocks([...blocks, newBlock(kind)])}>{`Add: ${BLOCK_TITLES[kind].toLowerCase()}`}</Button>
                 ))}
                 <Button size="small" onClick={() => setRaw(JSON.stringify({ evm: [], evm_fees: { gas_limit: "500000", max_fee_per_gas: "1000000000", max_priority_fee_per_gas: "1000000000", max_total_fee: "500000000000000" } }, null, 2))}>
-                  Add: contract call
+                  Advanced: raw permissions
                 </Button>
               </span>
             </>

@@ -46,3 +46,36 @@ describe("protocol role blocks", () => {
     expect(() => changes({ blocks: [{ kind: "near-call", contract: "a.testnet", method: "add_key", conditions: [], maxDeposit: "0", maxGasTgas: 10 }] })).toThrow(/never permitted/);
   });
 });
+
+describe("evm-call blocks", () => {
+  const supply = (chainId: number) => ({
+    kind: "evm-call",
+    chainId,
+    target: "0x87870Bca3F3fD6335C3F4ce8392D69350B4fA4E2",
+    signature: "supply(address,uint256,address,uint16)",
+    args: [{ oneOf: ["0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"] }, "budget", "vault", "pass"],
+    budget: { amount: "100", periodDays: 1 },
+    budgetDecimals: 6,
+    approve: "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+  });
+
+  it("compile on a mainnet server, alone or with other self-contained blocks", () => {
+    const list = roleBlocksChanges("treasury", roleBlocksSchema.parse({ blocks: [supply(1)] }), "mainnet");
+    expect(keys(list)).toContain("SetRole");
+    const role = list.find((change) => "SetRole" in change) as { SetRole: { config: { permissions: Array<{ chain_id: number }> } } };
+    expect(role.SetRole.config.permissions.map((permission) => permission.chain_id)).toEqual([1, 1]);
+  });
+
+  it("refuse another network's chain", () => {
+    expect(() => roleBlocksChanges("treasury", roleBlocksSchema.parse({ blocks: [supply(1)] }), "testnet")).toThrow(/not on this server's network/);
+    expect(() => roleBlocksChanges("treasury", roleBlocksSchema.parse({ blocks: [supply(84532)] }), "mainnet")).toThrow(/not on this server's network/);
+  });
+
+  it("refuse Base Sepolia's preset blocks on a mainnet server", () => {
+    expect(() => roleBlocksChanges("treasury", roleBlocksSchema.parse({ blocks: [supply(1), { kind: "wrap", budget: { amount: "1", periodDays: 1 } }] }), "mainnet")).toThrow(/contract calls/);
+  });
+
+  it("refuse an argument check the schema does not know", () => {
+    expect(() => roleBlocksSchema.parse({ blocks: [{ ...supply(1), args: [{ like: "x" }, "budget", "vault", "pass"] }] })).toThrow();
+  });
+});

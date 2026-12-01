@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { BlockEditor, blockInput, newBlock, type BlockDraft } from "./pages/RolesPage.js";
+import { BlockEditor, blockInputs, newBlock, type BlockDraft } from "./pages/RolesPage.js";
+const blockInput = (block: BlockDraft) => blockInputs(block)[0];
 import { parseNearConditions, parseSolanaAccounts, parseSolanaData, protocolBlockInput, type ProtocolDraft } from "./pages/protocol-blocks.js";
 
 afterEach(cleanup);

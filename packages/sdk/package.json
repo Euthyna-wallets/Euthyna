@@ -11,7 +11,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "prepare": "tsc -p tsconfig.json"
+    "prepare": "tsc -p tsconfig.json",
+    "registry:check": "tsx scripts/verify-registry.ts",
+    "registry:pin": "tsx scripts/verify-registry.ts --write"
   },
   "dependencies": {
     "@aztec/bb.js": "5.3.0",
@@ -83,6 +85,10 @@
     "./owner-actions": {
       "types": "./dist/owner-actions.d.ts",
       "default": "./dist/owner-actions.js"
+    },
+    "./protocols": {
+      "types": "./dist/protocols.d.ts",
+      "default": "./dist/protocols.js"
     }
   }
 }

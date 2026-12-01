@@ -10,7 +10,7 @@
  * Browser-safe: depends on viem only.
  */
 import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "./solana.js";
-import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseUnits, sha256, toBytes, toHex, type Hex } from "viem";
+import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, parseUnits, sha256, toBytes, toFunctionSelector, toHex, type AbiFunction, type AbiParameter, type Hex } from "viem";
 
 // ---------------------------------------------------------------------------
 // Vault JSON types (contracts/vault/src/types.rs)
@@ -604,6 +604,96 @@ export function uniswapV2Sheet(router: Hex, paths: Hex[][], key: number[]): Shee
   return { target: router, selector: SELECTORS.swapExactTokensForTokens, conditions };
 }
 
+
+// ---------------------------------------------------------------------------
+// Any EVM function, argument by argument
+// ---------------------------------------------------------------------------
+
+type CondTree = { paramType: number; operator: number; compValue: Hex; children: CondTree[] };
+
+const STATIC_TYPE = /^(address|bool|u?int(8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248|256)?|bytes([1-9]|[12]\d|3[0-2]))$/;
+
+/** The function an `evm-call` block names, parsed; only static parameters are accepted. */
+export function evmFunction(signature: string): AbiFunction {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*\(.*\)$/.test(signature) || signature.length > 512) throw new Error(`not a function signature: ${signature}`);
+  const item = parseAbiItem(`function ${signature}`) as AbiFunction;
+  const check = (param: AbiParameter): void => {
+    if (param.type === "tuple") {
+      for (const component of (param as { components: readonly AbiParameter[] }).components) check(component);
+      return;
+    }
+    if (!STATIC_TYPE.test(param.type)) throw new Error(`${signature}: ${param.type} is not a static type (arrays, strings and bytes are not checked here)`);
+  };
+  item.inputs.forEach(check);
+  return item;
+}
+
+function argValueWord(param: AbiParameter, value: string): Hex {
+  if (param.type === "address") return addressWord(value as Hex);
+  if (param.type === "bool") return word(value === "true" || value === "1" ? 1n : 0n);
+  if (param.type.startsWith("bytes")) return encodeAbiParameters([{ type: param.type }], [value as Hex]);
+  if (!/^\d{1,78}$/.test(value)) throw new Error(`${value} is not an unsigned integer`);
+  if (param.type.startsWith("int")) throw new Error("conditions on signed integers are not supported");
+  return word(BigInt(value));
+}
+
+function argTree(param: AbiParameter, arg: EvmArg, key: number[] | null): CondTree {
+  const leaf = (operator: number, compValue: Hex = "0x"): CondTree => ({ paramType: Encoding.Static, operator, compValue, children: [] });
+  if (param.type === "tuple") {
+    const components = (param as { components: readonly AbiParameter[] }).components;
+    const fields = arg === "pass" ? components.map(() => "pass" as EvmArg) : typeof arg === "object" && "tuple" in arg ? arg.tuple : null;
+    if (!fields || fields.length !== components.length) throw new Error(`${param.name ?? "tuple"}: ${components.length} fields expected`);
+    return { paramType: Encoding.Tuple, operator: Operator.Matches, compValue: "0x", children: components.map((component, index) => argTree(component, fields[index]!, key)) };
+  }
+  if (arg === "pass") return leaf(Operator.Pass);
+  if (arg === "vault") {
+    if (param.type !== "address") throw new Error(`"vault" applies to an address, not ${param.type}`);
+    return leaf(Operator.EqualToAvatar);
+  }
+  if (arg === "budget") {
+    if (!/^uint/.test(param.type)) throw new Error(`"budget" applies to an unsigned integer, not ${param.type}`);
+    if (!key) throw new Error("this call draws on a budget: give the block one");
+    return leaf(Operator.WithinAllowance, hexOf(key));
+  }
+  if (typeof arg === "object" && "tuple" in arg) throw new Error(`${param.type} is not a tuple`);
+  if ("eq" in arg) return leaf(Operator.EqualTo, argValueWord(param, arg.eq));
+  if ("oneOf" in arg) {
+    if (arg.oneOf.length === 0 || arg.oneOf.length > 32) throw new Error("oneOf: 1 to 32 values");
+    if (arg.oneOf.length === 1) return leaf(Operator.EqualTo, argValueWord(param, arg.oneOf[0]!));
+    return { paramType: Encoding.None, operator: Operator.Or, compValue: "0x", children: arg.oneOf.map((value) => leaf(Operator.EqualTo, argValueWord(param, value))) };
+  }
+  if (!/^uint/.test(param.type)) throw new Error(`a bound applies to an unsigned integer, not ${param.type}`);
+  if ("lte" in arg) return leaf(Operator.LessThan, word(BigInt(arg.lte) + 1n));
+  return leaf(Operator.GreaterThan, word(BigInt(arg.gt)));
+}
+
+/** Parents before children, siblings together: the order the vault reads a condition tree in. */
+function flatten(root: CondTree): ConditionFlat[] {
+  const out: ConditionFlat[] = [];
+  const queue: Array<{ tree: CondTree; parent: number }> = [{ tree: root, parent: 0 }];
+  while (queue.length) {
+    const { tree, parent } = queue.shift()!;
+    const index = out.length;
+    out.push(node(parent, tree.paramType, tree.operator, tree.compValue));
+    for (const child of tree.children) queue.push({ tree: child, parent: index });
+  }
+  return out;
+}
+
+export function evmCallSheet(block: Extract<RoleBlock, { kind: "evm-call" }>, key: number[] | null): { sheet: Sheet; allowValue: boolean } {
+  if (!Number.isSafeInteger(block.chainId) || block.chainId <= 0) throw new Error("chainId: a positive integer");
+  const fn = evmFunction(block.signature);
+  if (block.args.length !== fn.inputs.length) throw new Error(`${block.signature}: ${fn.inputs.length} arguments expected, ${block.args.length} given`);
+  const uses = JSON.stringify(block.args).includes('"budget"') || block.value === "budget";
+  if (block.budget && !uses) throw new Error("the budget is not drawn on: mark an amount argument or the value \"budget\"");
+  const root: CondTree = { paramType: Encoding.AbiEncoded, operator: Operator.Matches, compValue: "0x", children: fn.inputs.map((param, index) => argTree(param, block.args[index]!, key)) };
+  if (block.value === "budget") {
+    if (!key) throw new Error("the value is drawn from the budget: give the block one");
+    root.children.push({ paramType: Encoding.EtherValue, operator: Operator.WithinAllowance, compValue: hexOf(key), children: [] });
+  }
+  return { sheet: { target: getAddress(block.target), selector: toFunctionSelector(fn), conditions: flatten(root) }, allowValue: block.value === "budget" };
+}
+
 // ---------------------------------------------------------------------------
 // Role blocks -> rule changes
 // ---------------------------------------------------------------------------
@@ -680,6 +770,24 @@ export type RoleBlock =
    * Trade and move funds on Hyperliquid. Sizes in the asset's units ("0.5"), notional in USD
    * ("5000"); fund movements only ever go to the company's own address.
    */
+  /**
+   * Call one function of an EVM contract, on the chain named, with a check on each argument
+   * (`EvmArg`). Static types only (addresses, integers, booleans, fixed bytes, tuples of them). The
+   * budget is in the units of `budgetDecimals`; with `value: "budget"` the ETH sent is drawn from it.
+   */
+  | {
+      kind: "evm-call";
+      chainId: number;
+      target: Hex;
+      /** The function as Solidity writes it: "supply(address,uint256,address,uint16)". */
+      signature: string;
+      args: EvmArg[];
+      value?: "none" | "budget";
+      budget?: Budget;
+      budgetDecimals?: number;
+      /** Approve this token to the target first, for at most the budget (an ERC-20 the call spends). */
+      approve?: Hex;
+    }
   | {
       kind: "hyperliquid";
       assets: number[];
@@ -696,6 +804,20 @@ export type RoleBlock =
       /** USDC moved per period (usdSend, spotSend, withdraw3, usdClassTransfer); none: refused. */
       transfers?: Budget;
     };
+
+/**
+ * What an EVM call's argument must be, in the order of the function's parameters. "budget" draws the
+ * value from the block's budget; "vault" is the company's own address; a tuple checks its fields.
+ */
+export type EvmArg =
+  | "pass"
+  | "vault"
+  | "budget"
+  | { eq: string }
+  | { oneOf: string[] }
+  | { lte: string }
+  | { gt: string }
+  | { tuple: EvmArg[] };
 
 export type RoleMember = { accountId: string; kind: MembershipKind; maxUses?: number | null; endsAt?: Date | null };
 
@@ -800,6 +922,17 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
     }
     if (block.kind === "solana-program") {
       solanaPrograms.push(compileSolanaProgram(block, block.budget ? budgetOf(block.budget, 0, key) : null));
+      return;
+    }
+    if (block.kind === "evm-call") {
+      const allowance = block.budget ? budgetOf(block.budget, block.budgetDecimals ?? 18, key) : null;
+      const call = evmCallSheet(block, allowance);
+      if (block.approve) {
+        if (!block.budget) throw new Error("an approval needs the block's budget");
+        const max = parseUnits(block.budget.amount, block.budgetDecimals ?? 18);
+        permissions.push({ ...toPermission(erc20ApproveSheet(block.approve, [block.target], max)), chain_id: block.chainId });
+      }
+      permissions.push({ ...toPermission(call.sheet), chain_id: block.chainId, allow_value: call.allowValue });
       return;
     }
     if (block.kind === "hyperliquid") {

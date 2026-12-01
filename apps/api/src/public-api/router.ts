@@ -11,6 +11,7 @@ import { createAgentSchema, type PublicAgents } from "./agents.js";
 import { createAccountSchema, creationRequestSchema, walletCalls, type AccountCreation } from "./account-creation.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
+import { registryView } from "@euthyna/sdk/protocols";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
@@ -187,6 +188,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   app.use("/operations/*", authenticate);
   app.use("/actions/*", authenticate);
   app.use("/kits", authenticate);
+  app.use("/protocols", authenticate);
   app.use("/webhooks", authenticate);
   app.use("/webhooks/*", authenticate);
 
@@ -381,6 +383,12 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     return found(context, await actions().emailGuardian({ ...accountOf(context), ...input }));
   });
   app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
+  // The protocol registry (packages/sdk/src/protocols.ts): this server's network, or "all".
+  app.get("/protocols", right("read"), (context) => {
+    const asked = context.req.query("network");
+    if (asked !== undefined && asked !== "all") throw new ApiError(400, "invalid_request", "network: all, or leave it out");
+    return context.json({ data: registryView(asked === "all" ? "all" : creation().network === "mainnet" ? "mainnet" : "testnet") });
+  });
   app.put("/accounts/:account_id/kits/:kit_id", right("admin"), (context) => {
     const kitId = context.req.param("kit_id") ?? "";
     return propose(context, async (raw) => {
