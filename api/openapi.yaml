@@ -690,6 +690,44 @@ paths:
   /v1/accounts/{account_id}/recovery/email-guardian:
     parameters:
       - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Recovery]
+      operationId: emailGuardianStatus
+      summary: Where to send the email that names a mailbox a guardian, and the mailbox proved
+      description: |
+        The guardian sends any email from its mailbox to `to` with `subject`;
+        Euthyna proves it (ZK Email) and forgets it. `proved` is the last
+        mailbox proved for this account in the last 6 hours: its salted
+        identity and its provider's domain, never the address. Naming it a
+        guardian is then `PUT recovery`. See docs/email-recovery.md.
+      x-rights: [admin]
+      responses:
+        '200':
+          description: The address, the subject and the mailbox proved, if any
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [to, subject, contract, proved]
+                properties:
+                  to:
+                    type: string
+                  subject:
+                    type: string
+                  contract:
+                    type: string
+                  proved:
+                    type: [object, 'null']
+                    properties:
+                      identity:
+                        type: string
+                      domain:
+                        type: string
+                      proved_at:
+                        type: string
+                        format: date-time
+        4XX:
+          $ref: '#/components/responses/Error'
     post:
       tags: [Recovery]
       operationId: emailGuardian

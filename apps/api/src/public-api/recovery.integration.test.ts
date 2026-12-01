@@ -44,8 +44,13 @@ describe.skipIf(!rpcUrl || !keyFile || process.env.ZK_EMAIL_PROVE !== "1")("reco
     await call(ids.mpc, "new", { public_key: "secp256k1:4No43FuGUrLugkr3DYjSa7ieGvmBvLC674qyaPtpEhW96kxmr2DRgHKJbUZv7dstGJEeHAvc5sTcsiQbuFs7APHN" });
     // The mail domain's DKIM key, added by the keeper (root here).
     const mail = testMailDomain();
-    await call(ids.email, "new", { keeper_id: root, delay_seconds: "60" });
-    await call(ids.email, "add_dkim_key", { domain: mail.domain, modulus_hex: modulusFromDkimRecord(mail.record).toString(16) });
+    // The test mail domain's key is set at init: usable at once (an added key waits 7 days).
+    await call(ids.email, "new", {
+      keepers: ["evm:0x0000000000000000000000000000000000000001"],
+      threshold: 1,
+      delay_seconds: "60",
+      keys: [{ domain: mail.domain, modulus_hex: modulusFromDkimRecord(mail.record).toString(16) }],
+    });
     await call(ids.vault, "new", {
       client_id: "acme", owner_id: ids.vault, mpc_contract_id: ids.mpc, policy_version: 1, registry_version: 1,
       operation_ttl_ns: 120_000_000_000, rule_delay_ns: 2_000_000_000, rule_expiration_ns: 600_000_000_000, council: [root],

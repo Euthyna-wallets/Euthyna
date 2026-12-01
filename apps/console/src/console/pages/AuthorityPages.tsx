@@ -7,6 +7,7 @@ import { useAccounts } from "../account-context.js";
 import { consoleApi, proposed, type Action, type Payee, type Role } from "../api.js";
 import { PersonName } from "../people.js";
 import { Address, Attention, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Verdict, duration, short, when } from "../ui.js";
+import { MailboxGuardian } from "./RecoveryPages.js";
 
 function useProposal(accountId: string | undefined) {
   const queryClient = useQueryClient();
@@ -193,8 +194,9 @@ export function OwnersPage() {
                   <Button type="submit" size="small" disabled={proposal.isPending || !guardians.trim()}>Propose these guardians</Button>
                   {recovery.data?.guardians.length ? <Button size="small" variant="danger" disabled={proposal.isPending} onClick={() => proposal.mutate(() => consoleApi.removeRecovery(account.id))}>Propose removing them</Button> : null}
                 </span>
-                <span className="kl-small kl-muted">A guardian approves a recovery with its own key or by proving its email; proving an email from this console is not available yet: the guardian proves it with the API (POST /accounts/{"{id}"}/recovery/approvals).</span>
+                <span className="kl-small kl-muted">A guardian approves a recovery with its own key, or a guardian mailbox by sending the email the recovery page gives (app.euthyna.io/recover).</span>
               </form>
+              <MailboxGuardian accountId={account.id} recovery={recovery.data} busy={proposal.isPending} propose={(next) => proposal.mutate(() => consoleApi.setRecovery(account.id, next))} />
             </Card>
           ) : null}
         </div>

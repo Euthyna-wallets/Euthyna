@@ -22,6 +22,50 @@ fn proofs() -> Value {
     serde_json::from_str(PROOFS).unwrap()
 }
 
+fn keeper_key() -> k256::ecdsa::SigningKey {
+    k256::ecdsa::SigningKey::from_bytes(&[3u8; 32].into()).unwrap()
+}
+
+fn keeper_address(key: &k256::ecdsa::SigningKey) -> String {
+    use sha3::{Digest, Keccak256};
+    let point = key.verifying_key().to_encoded_point(false);
+    let hash = Keccak256::digest(&point.as_bytes()[1..]);
+    format!("evm:0x{}", hex::encode(&hash[12..]))
+}
+
+/// The keeper signs `changes` as the contract asks (`keeper_request`), and anyone sends them.
+async fn keeper_act(
+    s: &Setup,
+    by: &k256::ecdsa::SigningKey,
+    changes: Value,
+    nonce: u64,
+) -> Result<ExecutionFinalResult> {
+    let expires = s.worker.view_block().await?.timestamp() + 3_600_000_000_000;
+    let request: Value = s
+        .recovery
+        .view("keeper_request")
+        .args_json(json!({ "changes": changes, "nonce": nonce.to_string(), "expires_at": expires.to_string() }))
+        .await?
+        .json()?;
+    let digest: [u8; 32] = hex::decode(request["digest"].as_str().unwrap())?
+        .try_into()
+        .unwrap();
+    let (signature, id) = by.sign_prehash_recoverable(&digest)?;
+    let mut bytes = signature.to_bytes().to_vec();
+    bytes.push(id.to_byte() + 27);
+    Ok(s.outsider
+        .call(s.recovery.id(), "keeper_act")
+        .args_json(json!({
+            "changes": changes,
+            "nonce": nonce.to_string(),
+            "expires_at": expires.to_string(),
+            "approvals": [{ "signer": keeper_address(by), "signature": STANDARD.encode(bytes) }],
+        }))
+        .gas(Gas::from_tgas(100))
+        .transact()
+        .await?)
+}
+
 fn failure(outcome: &ExecutionFinalResult) -> String {
     format!("{:?}", outcome.clone().into_result().err())
 }
@@ -33,7 +77,7 @@ fn burnt_tgas(outcome: &ExecutionFinalResult) -> u64 {
 struct Setup {
     worker: near_workspaces::Worker<near_workspaces::network::Sandbox>,
     recovery: Contract,
-    keeper: Account,
+    keeper: k256::ecdsa::SigningKey,
     dao: Account,
     alice: Account,
     bob: Account,
@@ -44,7 +88,7 @@ async fn setup(with_key: bool) -> Result<Setup> {
     let worker = near_workspaces::sandbox().await?;
     let root = worker.root_account()?;
     let mut accounts = Vec::new();
-    for name in ["keeper", "acme", "alice", "bob", "outsider"] {
+    for name in ["acme", "alice", "bob", "outsider"] {
         accounts.push(
             root.create_subaccount(name)
                 .initial_balance(NearToken::from_near(20))
@@ -53,23 +97,26 @@ async fn setup(with_key: bool) -> Result<Setup> {
                 .into_result()?,
         );
     }
-    let [keeper, dao, alice, bob, outsider]: [Account; 5] = accounts.try_into().unwrap();
+    let [dao, alice, bob, outsider]: [Account; 4] = accounts.try_into().unwrap();
+    let keeper = keeper_key();
     let recovery = worker.dev_deploy(RECOVERY_WASM).await?;
+    let p = proofs();
+    let keys = if with_key {
+        json!([{ "domain": p["domain"], "modulus_hex": p["modulus_hex"] }])
+    } else {
+        json!([])
+    };
     recovery
         .call("new")
-        .args_json(json!({ "keeper_id": keeper.id(), "delay_seconds": DELAY_SECONDS.to_string() }))
+        .args_json(json!({
+            "keepers": [keeper_address(&keeper)],
+            "threshold": 1,
+            "delay_seconds": DELAY_SECONDS.to_string(),
+            "keys": keys,
+        }))
         .transact()
         .await?
         .into_result()?;
-    if with_key {
-        let p = proofs();
-        keeper
-            .call(recovery.id(), "add_dkim_key")
-            .args_json(json!({ "domain": p["domain"], "modulus_hex": p["modulus_hex"] }))
-            .transact()
-            .await?
-            .into_result()?;
-    }
     Ok(Setup {
         worker,
         recovery,
@@ -113,46 +160,31 @@ async fn request(
 
 #[tokio::test]
 #[serial]
-async fn only_the_keeper_manages_dkim_keys() -> Result<()> {
+async fn only_the_keepers_manage_dkim_keys_and_a_new_key_waits() -> Result<()> {
     let s = setup(false).await?;
     let p = proofs();
-    let outsider = s
-        .outsider
-        .call(s.recovery.id(), "add_dkim_key")
-        .args_json(json!({ "domain": p["domain"], "modulus_hex": p["modulus_hex"] }))
-        .transact()
-        .await?;
-    assert!(failure(&outsider).contains("ERR_KEEPER_ONLY"));
+    let add = json!([{ "AddKey": { "domain": p["domain"], "modulus_hex": p["modulus_hex"] } }]);
+    let stranger = k256::ecdsa::SigningKey::from_bytes(&[9u8; 32].into()).unwrap();
+    let refused = keeper_act(&s, &stranger, add.clone(), 0).await?;
+    assert!(failure(&refused).contains("ERR_NOT_KEEPER"));
+    // A key that is not 2048-bit RSA is refused before anyone signs it.
     let short = s
-        .keeper
-        .call(s.recovery.id(), "add_dkim_key")
-        .args_json(json!({ "domain": "example.com", "modulus_hex": "ffff" }))
-        .transact()
-        .await?;
-    assert!(failure(&short).contains("ERR_DKIM_KEY_SIZE"));
-    let hash: String = s
-        .keeper
-        .call(s.recovery.id(), "add_dkim_key")
-        .args_json(json!({ "domain": p["domain"], "modulus_hex": p["modulus_hex"] }))
-        .transact()
-        .await?
-        .into_result()?
-        .json()?;
-    // The TypeScript SDK (dkimKeyHash) computes the same key hash as the contract.
-    assert_eq!(hash, p["key_hash"].as_str().unwrap());
-    let keys: Vec<String> = s
         .recovery
-        .view("dkim_keys")
-        .args_json(json!({ "domain": p["domain"] }))
-        .await?
-        .json()?;
-    assert_eq!(keys, vec![hash.clone()]);
-    s.keeper
-        .call(s.recovery.id(), "remove_dkim_key")
-        .args_json(json!({ "domain": p["domain"], "key_hash": hash }))
-        .transact()
+        .view("keeper_request")
+        .args_json(json!({
+            "changes": [{ "AddKey": { "domain": "example.com", "modulus_hex": "ffff" } }],
+            "nonce": "0",
+            "expires_at": "1",
+        }))
+        .await;
+    assert!(format!("{:?}", short.err()).contains("ERR_DKIM_KEY_SIZE"));
+    keeper_act(&s, &s.keeper, add.clone(), 0)
         .await?
         .into_result()?;
+    let pending: Value = s.recovery.view("pending_dkim_keys").await?.json()?;
+    // The TypeScript SDK (dkimKeyHash) computes the same key hash as the contract.
+    assert_eq!(pending[0]["key_hash"], p["key_hash"]);
+    // Waiting 7 days: no proof may use it yet.
     let keys: Vec<String> = s
         .recovery
         .view("dkim_keys")
@@ -160,6 +192,21 @@ async fn only_the_keeper_manages_dkim_keys() -> Result<()> {
         .await?
         .json()?;
     assert!(keys.is_empty());
+    let early = enroll(&s, &s.alice, "enroll_alice").await?;
+    assert!(failure(&early).contains("ERR_DKIM_KEY_UNKNOWN"));
+    // The same signed change is not sent twice.
+    let replay = keeper_act(&s, &s.keeper, add, 0).await?;
+    assert!(failure(&replay).contains("ERR_NONCE"));
+    keeper_act(
+        &s,
+        &s.keeper,
+        json!([{ "RemoveKey": { "domain": p["domain"], "key_hash": p["key_hash"] } }]),
+        1,
+    )
+    .await?
+    .into_result()?;
+    let pending: Value = s.recovery.view("pending_dkim_keys").await?.json()?;
+    assert_eq!(pending, json!([]));
     Ok(())
 }
 

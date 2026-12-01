@@ -27,7 +27,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create" | "creationRequest"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "list">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "emailGuardianStatus" | "list">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   /**
    * Would this agent's call be allowed now? The same answer as the agent's own
@@ -393,6 +393,10 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       z.strictObject({ owners: ownersSchema, email: z.strictObject({ proof: z.string().min(1).max(32_768), public_inputs: z.string().min(1).max(32_768) }) }),
     ]));
     return found(context, await actions().approveRecovery({ ...accountOf(context), ...input }));
+  });
+  app.get("/accounts/:account_id/recovery/email-guardian", right("admin"), async (context) => {
+    const { organizationId, accountId } = accountOf(context);
+    return found(context, await actions().emailGuardianStatus(organizationId, accountId));
   });
   app.post("/accounts/:account_id/recovery/email-guardian", right("admin"), async (context) => {
     const input = await body(context, z.strictObject({ proof: z.string().min(1).max(32_768), public_inputs: z.string().min(1).max(32_768) }));

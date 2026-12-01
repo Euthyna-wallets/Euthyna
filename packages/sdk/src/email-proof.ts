@@ -156,7 +156,7 @@ export function newSalt(): string {
 
 /**
  * The DKIM key as the recovery contract knows it: sha256 of its 36 public inputs (modulus
- * and redc, 18 limbs each, 32 bytes big-endian). Same as the contract's `add_dkim_key`.
+ * and redc, 18 limbs each, 32 bytes big-endian). Same as the contract's `key_hash_of_modulus` (keys set at init or added by its keepers).
  */
 export async function dkimKeyHash(modulus: bigint): Promise<string> {
   const fields = [...limbs(modulus), ...limbs(redc(modulus))];
@@ -276,3 +276,64 @@ export function modulusFromDkimRecord(record: string): bigint {
   throw new Error("Only 2048-bit RSA DKIM keys are supported");
 }
 export { EMAIL_RECOVERY_BYTECODE_SHA256, EMAIL_RECOVERY_VK_BASE64 } from "./email-recovery-vk.js";
+
+/**
+ * The salt of a vault's mailbox guardians: derived from the vault, so the same mailbox gives
+ * another hash in another vault, and a recovery proof uses the salt the guardian was proved with
+ * without anyone keeping it. 31 bytes of sha256("euthyna:guardian-salt:v1:" + vault), a field.
+ */
+export async function guardianSalt(vault: string): Promise<string> {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(`euthyna:guardian-salt:v1:${vault}`)));
+  return `0x${Array.from(digest.subarray(0, 31), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** The subject a mailbox sends to become a vault's guardian. */
+export function guardianSubject(vault: string): string {
+  return `euthyna guardian vault:${vault}`;
+}
+
+/** The subject a guardian mailbox sends to approve a recovery (the first 16 hex of its challenge). */
+export function vaultRecoverySubject(vault: string, challenge: string): string {
+  return `euthyna recovery vault:${vault} ${challenge.slice(0, 16).toLowerCase()}`;
+}
+
+/** What a received email asks, read from its subject; null for anything else. */
+export function readRecoverySubject(subject: string): { kind: "guardian"; vault: string } | { kind: "recovery"; vault: string; code: string } | null {
+  const text = subject.trim().toLowerCase();
+  const guardian = /^euthyna guardian vault:([a-z0-9._-]{2,64})$/.exec(text);
+  if (guardian) return { kind: "guardian", vault: guardian[1]! };
+  const recovery = /^euthyna recovery vault:([a-z0-9._-]{2,64}) ([0-9a-f]{16})$/.exec(text);
+  if (recovery) return { kind: "recovery", vault: recovery[1]!, code: recovery[2]! };
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// The keepers of the DKIM keys (contracts/email-recovery/src/keepers.rs)
+// ---------------------------------------------------------------------------
+
+export type DkimKeeperChange =
+  | { AddKey: { domain: string; modulus_hex: string } }
+  | { RemoveKey: { domain: string; key_hash: string } }
+  | { SetKeepers: { keepers: string[]; threshold: number } };
+
+/** What the contract's `keeper_request` answers. */
+export type DkimKeeperRequest = { contract: string; action: string; nonce: string; expires_at: string; challenge: string; digest: string };
+
+/** The EIP-712 typed data a keeper's wallet signs (`eth_signTypedData_v4`), from `keeper_request`. */
+export function dkimKeeperTypedData(request: DkimKeeperRequest) {
+  return {
+    domain: { name: "Euthyna", version: "1" },
+    types: {
+      EIP712Domain: [{ name: "name", type: "string" }, { name: "version", type: "string" }],
+      DkimKeeperChange: [
+        { name: "contract", type: "string" },
+        { name: "action", type: "string" },
+        { name: "nonce", type: "uint64" },
+        { name: "expiresAt", type: "uint64" },
+        { name: "challenge", type: "bytes32" },
+      ],
+    },
+    primaryType: "DkimKeeperChange" as const,
+    message: { contract: request.contract, action: request.action, nonce: request.nonce, expiresAt: request.expires_at, challenge: `0x${request.challenge}` },
+  };
+}

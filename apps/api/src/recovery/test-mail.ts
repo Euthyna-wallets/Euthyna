@@ -11,7 +11,7 @@ import { Barretenberg, UltraHonkBackend } from "@aztec/bb.js";
 import { circuitInputs, modulusFromDkimRecord, newSalt, PROOF_TARGET } from "@euthyna/sdk/email-proof";
 import { Noir } from "@noir-lang/noir_js";
 
-const circuit = () => JSON.parse(readFileSync(resolve(import.meta.dirname, "../../../console/public/circuits/email_recovery.json"), "utf8")) as { bytecode: string };
+const circuit = () => JSON.parse(readFileSync(resolve(import.meta.dirname, "../../circuits/email_recovery.json"), "utf8")) as { bytecode: string };
 
 /** A DKIM key for a test mail domain, and its DNS record. */
 export function testMailDomain(domain = "mail.euthyna-test.dev", selector = "e2e") {

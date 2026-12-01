@@ -217,6 +217,10 @@ const schema = z.object({
   RECOVERY_CONTRACT_ID: z.string().optional(),
   /** The email-recovery contract that approves for a multisig vault's mailbox guardians. */
   VAULT_RECOVERY_CONTRACT_ID: z.string().optional(),
+  /** Where guardian mailboxes send their emails (Cloudflare Email Routing → workers/recovery-inbound). */
+  RECOVERY_ADDRESS: z.string().email().default("proof@recover.euthyna.io"),
+  /** Shared with the Worker that posts received emails to /v1/inbound/recovery; without it, none is accepted. */
+  RECOVERY_INBOUND_SECRET: z.string().min(32).optional(),
   /** contracts/sealed-orders; unset turns sealed orders off in the console. */
   SEALED_ORDERS_ACCOUNT_ID: z.string().optional(),
   /** Storage the relayer prepays for a vault's sealed orders when it hires an agent (0.1 NEAR: 5 orders; 0 = off). */

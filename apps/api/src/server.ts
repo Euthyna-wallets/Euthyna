@@ -40,6 +40,9 @@ import { NearRpc } from "./rob/near-tx.js";
 import { RobService } from "./rob/service.js";
 import { attachRugOClock, rugOClockLlm, scheduleRugOClock } from "./rob/rugoclock.js";
 import { dkimKeys } from "./recovery/email.js";
+import { InboundRecovery } from "./recovery/inbound.js";
+import { DkimKeepers } from "./recovery/keepers.js";
+import { proveEmail } from "./recovery/prover.js";
 import { RecoveryService } from "./recovery/service.js";
 import { InvoiceService, NOAH_WEBHOOK_KEYS } from "./bank/invoices.js";
 import { NoahClient } from "./bank/noah.js";
@@ -261,6 +264,34 @@ const ownerActions = new OwnerActions(prisma, {
   emailRecovery: env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "euthyna-recovery-v7.testnet" : null),
 }, () => new Date(), (vault) => omniroles.notice(vault, "vote"), quota);
 
+// Mailbox guardians of vaults: emails received at the recovery address, proved here, approved by
+// the email-recovery contract; and the keepers of its DKIM keys (contracts/email-recovery).
+const mailboxContract = env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "euthyna-recovery-v7.testnet" : null);
+const relayToContract = async (account: string, method: string, args: Record<string, unknown>) => relayOutcome(await near.relayCall(account, method, args, 300_000_000_000_000n));
+const mailboxRecovery = mailboxContract
+  ? {
+    inbound: new InboundRecovery({
+      contract: mailboxContract,
+      address: env.RECOVERY_ADDRESS,
+      view: (account, method, args) => near.viewFunction(account, method, args),
+      call: relayToContract,
+      knownVault: async (vault) => (await prisma.treasury.count({ where: { vaultAccountId: vault } })) > 0,
+      prove: proveEmail,
+      keys: dkimKeys({ testKeys: testDkimKeys }),
+      now: () => new Date(),
+    }),
+    keepers: new DkimKeepers({
+      contract: mailboxContract,
+      view: (account, method, args) => near.viewFunction(account, method, args),
+      call: relayToContract,
+      keys: dkimKeys({ testKeys: testDkimKeys }),
+      now: () => new Date(),
+    }),
+    inboundSecret: env.RECOVERY_INBOUND_SECRET ?? null,
+  }
+  : undefined;
+if (mailboxRecovery) ownerActions.mailboxes = mailboxRecovery.inbound;
+
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
 const publicView = <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args);
 const publicAccounts = new PrismaAccounts(
@@ -320,6 +351,7 @@ const app = createApp({
   publicBaseUrl: env.PUBLIC_API_URL ?? env.BETTER_AUTH_URL,
   marketTrustProxy: env.MARKET_TRUST_PROXY,
   recovery,
+  mailboxRecovery,
   bank,
   invoices,
   noahWebhookKey: noah ? (noah.sandbox ? NOAH_WEBHOOK_KEYS.sandbox : NOAH_WEBHOOK_KEYS.production) : undefined,
