@@ -101,13 +101,14 @@ describe("an account's bank account", () => {
     const started = await service.startOnboarding("org", "a1", { holder: "individual", email: "a@b.co" });
     expect(started.hosted_url).toBe("https://onboarding.sandbox.noah.com/x");
     expect(calls.find(([name]) => name === "prefill")![1]).toEqual({ id: customerIdOf(VAULT), body: { Type: "IndividualCustomerPrefill", Email: "a@b.co" } });
-    expect(calls.find(([name]) => name === "onboarding")![1]).toEqual({ id: customerIdOf(VAULT), input: { returnUrl: "https://console.euthyna.io/accounts/a1?bank=done", fiat: ["EUR"] } });
+    expect(calls.find(([name]) => name === "onboarding")![1]).toEqual({ id: customerIdOf(VAULT), input: { returnUrl: "https://console.euthyna.io/accounts/a1?bank=done", fiat: ["EUR"], customerType: "Individual" } });
   });
 
   it("starts the KYB for a company", async () => {
     const { service, calls } = bank(null);
     await service.startOnboarding("org", "a1", { holder: "business", company_name: "Acme SAS", country: "FR" });
     expect((calls.find(([name]) => name === "prefill")![1] as { body: unknown }).body).toEqual({ Type: "BusinessCustomerPrefill", CompanyName: "Acme SAS", RegistrationCountry: "FR" });
+    expect((calls.find(([name]) => name === "onboarding")![1] as { input: { customerType: string } }).input.customerType).toBe("Business");
   });
 
   it("refuses an IBAN before Noah approved the holder", async () => {

@@ -209,7 +209,7 @@ export class AccountBank {
       await noah.prefill(customerId, input.holder === "individual"
         ? { Type: "IndividualCustomerPrefill", Email: input.email! }
         : { Type: "BusinessCustomerPrefill", CompanyName: input.company_name!, RegistrationCountry: input.country! });
-      const session = await noah.onboarding(customerId, { returnUrl: `${this.deps.consoleOrigin.replace(/\/$/, "")}/accounts/${encodeURIComponent(accountId)}?bank=done`, fiat: ["EUR"] });
+      const session = await noah.onboarding(customerId, { returnUrl: `${this.deps.consoleOrigin.replace(/\/$/, "")}/accounts/${encodeURIComponent(accountId)}?bank=done`, fiat: ["EUR"], customerType: input.holder === "individual" ? "Individual" : "Business" });
       return { hosted_url: session.HostedURL ?? null, verification: await this.verification(customerId) };
     } catch (error) {
       if (error instanceof NoahError) throw new ApiError(error.status >= 500 ? 502 : 400, "partner_refused", error.message);

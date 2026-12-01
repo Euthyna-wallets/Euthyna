@@ -106,11 +106,15 @@ export class NoahClient {
     return this.call("POST", `/onboarding/${encodeURIComponent(customerId)}/prefill`, prefill);
   }
 
-  /** Noah's hosted onboarding session (`POST onboarding/:CustomerID`): a URL the person opens. */
-  onboarding(customerId: string, input: { returnUrl: string; fiat: string[] }): Promise<{ HostedURL?: string; OnboardingStatus?: string; MissingSteps?: string[] }> {
+  /**
+   * Noah's hosted onboarding session (`POST onboarding/:CustomerID`, Standard model): a URL the
+   * person opens. `CustomerType` is Individual (KYC, Noah's default) or Business (KYB).
+   */
+  onboarding(customerId: string, input: { returnUrl: string; fiat: string[]; customerType: "Individual" | "Business" }): Promise<{ HostedURL?: string; OnboardingStatus?: string; MissingSteps?: string[] }> {
     return this.call("POST", `/onboarding/${encodeURIComponent(customerId)}`, {
       Metadata: {},
       ReturnURL: input.returnUrl,
+      CustomerType: input.customerType,
       FiatOptions: input.fiat.map((code) => ({ FiatCurrencyCode: code })),
     });
   }
