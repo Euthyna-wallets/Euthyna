@@ -10,6 +10,10 @@ allowBuilds:
   esbuild: true
   secp256k1: true
   msgpackr-extract: false
+  # Optional native speedups of `ws`, pulled in by the HOT wallet module's Solana SDK; the console runs
+  # them in the browser, where they are never used.
+  bufferutil: false
+  utf-8-validate: false
 
 # Patched versions of transitive dependencies flagged by audits (pnpm audit, Dependabot).
 # Left as is: elliptic (no patched version exists), and decode-uri-component 0.2 under @meteorwallet/sdk's

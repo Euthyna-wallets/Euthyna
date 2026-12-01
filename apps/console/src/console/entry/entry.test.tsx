@@ -34,7 +34,9 @@ import type { Action } from "../api.js";
 import { SettingsPage } from "../pages/SettingsPage.js";
 import { eip712DomainFields, deviceRpId } from "../identity.js";
 import { kitParameters, Onboarding, slugOf, STEPS } from "./Onboarding.js";
-import { SIGN_IN_METHODS, SignIn } from "./SignIn.js";
+import { NO_PASSKEY } from "../identity.js";
+import { discoverEvm, safeIcon, walletOptions, type WalletOption } from "../wallet-discovery.js";
+import { SignIn } from "./SignIn.js";
 
 afterEach(() => {
   cleanup();
@@ -63,25 +65,68 @@ const wrap = (element: React.ReactElement, path = "/") =>
     </QueryClientProvider>,
   );
 
+const OPTIONS: WalletOption[] = [
+  { network: "evm", id: "io.rabby", name: "Rabby", icon: "data:image/svg+xml;base64,PHN2Zy8+", installed: true, installUrl: null },
+  { network: "evm", id: "io.metamask", name: "MetaMask", icon: null, installed: false, installUrl: "https://support.metamask.io/start/getting-started-with-metamask/" },
+  { network: "solana", id: "Phantom", name: "Phantom", icon: "data:image/png;base64,AAAA", installed: true, installUrl: null },
+  { network: "near", id: "meteor-wallet", name: "Meteor Wallet", icon: "data:image/png;base64,AAAA", installed: true, installUrl: null },
+];
+
 describe("sign-in", () => {
-  it("offers each wallet and a device key, in the design system", () => {
+  it("offers two actions only: a passkey, or a wallet", () => {
     wrap(<SignIn />);
     expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
-    expect(SIGN_IN_METHODS.map((method) => method.title)).toEqual(["MetaMask or Rabby", "Phantom", "NEAR wallet", "Key on this device"]);
-    for (const method of SIGN_IN_METHODS) expect(screen.getByText(method.title)).toBeTruthy();
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Sign in with a passkey", "Connect a wallet"]);
     expect(document.querySelector(".kl.kl-entry")).not.toBeNull();
-    // No word of the old screens.
-    expect(document.body.textContent).not.toMatch(/assembly|DAO|Atlantis|testnet|passkey/i);
+    expect(document.body.textContent).not.toMatch(/assembly|DAO|Atlantis|testnet/i);
   });
 
-  it("says what failed, and signs nothing else", async () => {
-    const evm = vi.fn(async () => {
-      throw new Error("No EVM wallet in this browser. Install MetaMask or Rabby, then try again.");
+  it("says in one line that a passkey is added after a first sign-in with a wallet", async () => {
+    wrap(<SignIn passkey={async () => { throw new Error(NO_PASSKEY); }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with a passkey" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NO_PASSKEY));
+    expect(NO_PASSKEY).toMatch(/after your first sign-in with a wallet/);
+  });
+
+  it("lists the wallets by network, detected first, with their own icons, and signs in with the one picked", async () => {
+    const wallet = vi.fn(async () => { throw new Error("stop"); });
+    wrap(<SignIn wallet={wallet} loadWallets={async () => OPTIONS} />);
+    fireEvent.click(screen.getByRole("button", { name: "Connect a wallet" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect a wallet" });
+    expect([...dialog.querySelectorAll("section")].map((section) => section.getAttribute("aria-label"))).toEqual(["Ethereum and EVM networks", "Solana", "NEAR"]);
+    // Each icon is the wallet's own, shown as an image (never inline SVG).
+    expect(dialog.querySelector('img[src^="data:image/svg+xml"]')).not.toBeNull();
+    expect(dialog.querySelector("svg")).toBeNull();
+    const install = screen.getByRole("link", { name: /MetaMask/ });
+    expect(install.getAttribute("href")).toBe("https://support.metamask.io/start/getting-started-with-metamask/");
+    expect(install.getAttribute("rel")).toBe("noopener noreferrer");
+    fireEvent.click(screen.getByRole("button", { name: /Phantom/ }));
+    await waitFor(() => expect(wallet).toHaveBeenCalledWith({ network: "solana", id: "Phantom", name: "Phantom" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("stop"));
+  });
+});
+
+describe("wallet discovery", () => {
+  it("merges the wallets announced with the known ones, the detected first, and keeps only image data URIs", () => {
+    const options = walletOptions({
+      evm: [{ info: { uuid: "u", name: "Rabby Wallet", icon: "data:image/svg+xml;base64,PHN2Zy8+", rdns: "io.rabby" }, provider: { request: async () => null } }],
+      solana: [{ name: "Phantom", icon: "javascript:alert(1)" as never }],
+      near: [{ id: "hot-wallet", name: "HOT Wallet", iconUrl: "https://storage.herewallet.app/logo.png", available: false, downloadUrl: "https://hot-labs.org/wallet" }],
     });
-    wrap(<SignIn signIn={{ evm }} />);
-    fireEvent.click(screen.getByText("MetaMask or Rabby"));
-    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/No EVM wallet/));
-    expect(evm).toHaveBeenCalledTimes(1);
+    expect(options.filter((option) => option.network === "evm").map((option) => [option.name, option.installed])).toEqual([["Rabby Wallet", true], ["MetaMask", false], ["Coinbase Wallet", false]]);
+    expect(options.find((option) => option.name === "Phantom")!.icon).toBeNull();
+    expect(options.filter((option) => option.network === "solana").map((option) => option.name)).toEqual(["Phantom", "Solflare", "Backpack"]);
+    expect(options.find((option) => option.name === "HOT Wallet")).toMatchObject({ installed: false, installUrl: "https://hot-labs.org/wallet" });
+    expect(safeIcon("data:text/html;base64,AAAA")).toBeNull();
+  });
+
+  it("listens for EIP-6963 announcements after asking for them", async () => {
+    const asked = vi.fn();
+    window.addEventListener("eip6963:requestProvider", asked);
+    const found = discoverEvm(10);
+    window.dispatchEvent(new CustomEvent("eip6963:announceProvider", { detail: { info: { uuid: "u", name: "Rabby Wallet", icon: "data:image/png;base64,AA", rdns: "io.rabby" }, provider: { request: async () => null } } }));
+    expect((await found).map((detail) => detail.info.rdns)).toContain("io.rabby");
+    expect(asked).toHaveBeenCalled();
   });
 });
 
@@ -106,10 +151,11 @@ describe("first setup", () => {
       "GET /accounts/acc-1": { id: "acc-1", name: "Treasury", status: "creating" },
       "GET /kits": { data: [] },
     });
+    localStorage.setItem("euthyna:wallet", JSON.stringify({ network: "evm", id: "io.rabby", name: "Rabby" }));
     const prove = vi.fn(async () => ({ kind: "signer" as const, signer: "evm:0x00000000000000000000000000000000000000aa", signature: "0x01" }));
     wrap(<Onboarding prove={prove} />, "/onboarding");
     fireEvent.change(await screen.findByPlaceholderText("Treasury"), { target: { value: "Treasury" } });
-    fireEvent.click(screen.getByRole("radio", { name: "MetaMask or Rabby" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Rabby" }));
     fireEvent.click(screen.getByRole("button", { name: "Open the account" }));
     await waitFor(() => expect(screen.getByRole("heading", { name: "Start from a kit" })).toBeTruthy());
     expect(prove).toHaveBeenCalledWith("evm", "Treasury", "c".repeat(44), "Treasury owner");

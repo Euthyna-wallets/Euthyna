@@ -17,20 +17,18 @@ import { createSiweMessage } from "viem/siwe";
 
 import { API_BASE } from "../api.js";
 import { authClient } from "../auth.js";
-import { connectNearWallet, nearAccounts, signNearMessage } from "../wallets.js";
+import { connectNearWallet, signNearMessage } from "../wallets.js";
+import type { Wallet as StandardWallet, WalletAccount } from "@wallet-standard/base";
+import { StandardConnect, type StandardConnectFeature } from "@wallet-standard/features";
+import { SolanaSignMessage, type SolanaSignMessageFeature } from "@solana/wallet-standard-features";
+import { discoverEvm, evmProvider, solanaWallet, type Eip1193, type WalletOption } from "./wallet-discovery.js";
 
 export type SignerKind = "near" | "evm" | "solana" | "device";
 /** What a wallet returned for a sign request, as the API takes it. */
 export type Signed = { signer: string; signature: string; authenticator_data?: string; client_data_json?: string };
 
-type Eip1193 = { request(input: { method: string; params?: unknown[] }): Promise<unknown> };
-type SolanaProvider = {
-  publicKey?: { toString(): string } | null;
-  connect(): Promise<{ publicKey: { toString(): string } }>;
-  signMessage(message: Uint8Array, display?: "utf8"): Promise<{ signature: Uint8Array } | Uint8Array>;
-};
-
 const LAST_KIND = "euthyna:sign-in-kind";
+const WALLET = "euthyna:wallet";
 const DEVICE_KEYS = "euthyna:device-keys";
 
 function storage(): Storage | null {
@@ -41,47 +39,79 @@ function storage(): Storage | null {
   }
 }
 
-/** How the person last signed in: the wallet the console asks to sign first. */
+/** The wallet picked in the console's wallet chooser: its network, its id there and its name. */
+export type ChosenWallet = Pick<WalletOption, "network" | "id" | "name">;
+
+export function chosenWallet(): ChosenWallet | null {
+  try {
+    const value = JSON.parse(storage()?.getItem(WALLET) ?? "null") as ChosenWallet | null;
+    return value && (value.network === "evm" || value.network === "solana" || value.network === "near") && typeof value.id === "string" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Picks the wallet the console connects and signs with, until another is picked. */
+export function chooseWallet(wallet: ChosenWallet) {
+  storage()?.setItem(WALLET, JSON.stringify({ network: wallet.network, id: wallet.id, name: wallet.name }));
+  storage()?.setItem(LAST_KIND, wallet.network);
+}
+
+/** How the person signs: with the wallet they picked, or a passkey. */
 export function lastKind(): SignerKind | null {
   const kind = storage()?.getItem(LAST_KIND);
   return kind === "near" || kind === "evm" || kind === "solana" || kind === "device" ? kind : null;
 }
-/** Chooses the wallet the console asks to sign owner actions with. */
-export function chooseKind(kind: SignerKind) {
-  remember(kind);
-}
 function remember(kind: SignerKind) {
   storage()?.setItem(LAST_KIND, kind);
 }
-
-function ethereum(): Eip1193 {
-  const provider = (globalThis as { ethereum?: Eip1193 }).ethereum;
-  if (!provider) throw new Error("No EVM wallet in this browser. Install MetaMask or Rabby, then try again.");
-  return provider;
+/** Signs owner actions with a passkey of this device, or back with the wallet picked. */
+export function chooseKind(kind: SignerKind) {
+  remember(kind);
 }
 
-function solana(): SolanaProvider {
-  const scope = globalThis as { phantom?: { solana?: SolanaProvider }; solana?: SolanaProvider };
-  const provider = scope.phantom?.solana ?? scope.solana;
-  if (!provider) throw new Error("No Solana wallet in this browser. Install Phantom, then try again.");
-  return provider;
+async function ethereum(): Promise<Eip1193> {
+  const chosen = chosenWallet();
+  if (chosen?.network === "evm") {
+    const provider = evmProvider(chosen.id) ?? ((await discoverEvm(), evmProvider(chosen.id)));
+    if (provider) return provider;
+    throw new Error(`${chosen.name} is not available in this browser. Open it, or connect another wallet.`);
+  }
+  throw new Error("Connect an EVM wallet first.");
+}
+
+function solana(): StandardWallet {
+  const chosen = chosenWallet();
+  const wallet = chosen?.network === "solana" ? solanaWallet(chosen.id) : null;
+  if (!wallet) throw new Error(chosen?.network === "solana" ? `${chosen.name} is not available in this browser. Open it, or connect another wallet.` : "Connect a Solana wallet first.");
+  return wallet;
 }
 
 async function evmAddress(): Promise<`0x${string}`> {
-  const accounts = (await ethereum().request({ method: "eth_requestAccounts" })) as string[];
+  const accounts = (await (await ethereum()).request({ method: "eth_requestAccounts" })) as string[];
   if (!accounts[0]) throw new Error("The wallet gave no address");
   return accounts[0] as `0x${string}`;
 }
 
+async function solanaAccount(): Promise<WalletAccount> {
+  const wallet = solana();
+  const connect = (wallet.features[StandardConnect] as StandardConnectFeature[typeof StandardConnect]).connect;
+  const { accounts } = await connect();
+  const account = accounts.find((item) => item.chains.some((chain) => chain.startsWith("solana:"))) ?? accounts[0];
+  if (!account) throw new Error("The wallet gave no account");
+  return account;
+}
+
 async function solanaAddress(): Promise<string> {
-  const provider = solana();
-  const connected = await provider.connect();
-  return connected.publicKey.toString();
+  return (await solanaAccount()).address;
 }
 
 async function solanaSign(text: string): Promise<Uint8Array> {
-  const result = await solana().signMessage(new TextEncoder().encode(text), "utf8");
-  return result instanceof Uint8Array ? result : result.signature;
+  const account = await solanaAccount();
+  const sign = (solana().features[SolanaSignMessage] as SolanaSignMessageFeature[typeof SolanaSignMessage]).signMessage;
+  const [output] = await sign({ account, message: new TextEncoder().encode(text) });
+  if (!output) throw new Error("The wallet gave no signature");
+  return output.signature;
 }
 
 async function authPost<T>(path: string, body: unknown): Promise<T> {
@@ -97,7 +127,8 @@ async function authPost<T>(path: string, body: unknown): Promise<T> {
 }
 
 export async function signInNear(): Promise<void> {
-  const accounts = (await nearAccounts().catch(() => [])).length ? await nearAccounts() : await connectNearWallet();
+  const chosen = chosenWallet();
+  const accounts = await connectNearWallet(chosen?.network === "near" ? chosen.id : undefined);
   const accountId = accounts[0];
   if (!accountId) throw new Error("The NEAR wallet gave no account");
   const challenge = await authPost<{ message: string; nonceBase64: string; recipient: string }>("/near/challenge", { accountId });
@@ -109,7 +140,7 @@ export async function signInNear(): Promise<void> {
 
 export async function signInEvm(): Promise<void> {
   const address = await evmAddress();
-  const chainId = Number.parseInt(String(await ethereum().request({ method: "eth_chainId" })), 16) || 1;
+  const chainId = Number.parseInt(String(await (await ethereum()).request({ method: "eth_chainId" })), 16) || 1;
   const nonce = await authClient.siwe.nonce({});
   if (nonce.error || !nonce.data) throw new Error(nonce.error?.message ?? "No sign-in nonce");
   const message = createSiweMessage({
@@ -122,7 +153,7 @@ export async function signInEvm(): Promise<void> {
     statement: "Sign in to Euthyna",
     issuedAt: new Date(),
   });
-  const signature = (await ethereum().request({ method: "personal_sign", params: [message, address] })) as string;
+  const signature = (await (await ethereum()).request({ method: "personal_sign", params: [message, address] })) as string;
   const verified = await authClient.siwe.verify({ message, signature });
   if (verified.error) throw new Error(verified.error.message ?? "Sign-in refused");
   remember("evm");
@@ -136,10 +167,21 @@ export async function signInSolana(): Promise<void> {
   remember("solana");
 }
 
+/** Shown when no passkey answers: one is added in Settings, after a first sign-in with a wallet. */
+export const NO_PASSKEY = "No passkey for Euthyna on this device yet: add one in Settings after your first sign-in with a wallet.";
+
 export async function signInDevice(): Promise<void> {
-  const result = await authClient.signIn.passkey();
-  if (result?.error) throw new Error(result.error.message ?? "This device has no key for Euthyna yet. Sign in with a wallet, then add one in Settings.");
+  const result = await authClient.signIn.passkey().catch(() => ({ error: { message: NO_PASSKEY } }));
+  if (result?.error) throw new Error(NO_PASSKEY);
   remember("device");
+}
+
+/** Connects the wallet picked and signs in with it (EIP-4361, a Solana text or NEP-413). */
+export async function signInWith(wallet: ChosenWallet): Promise<void> {
+  chooseWallet(wallet);
+  if (wallet.network === "evm") return signInEvm();
+  if (wallet.network === "solana") return signInSolana();
+  return signInNear();
 }
 
 /** The relying party of device keys: the console's parent domain (as the API's), localhost as is. */
@@ -191,7 +233,8 @@ export async function currentSigner(kind: SignerKind): Promise<string> {
       return keys[keys.length - 1]!.signer;
     }
     case "near": {
-      const accounts = (await nearAccounts().catch(() => [])).length ? await nearAccounts() : await connectNearWallet();
+      const chosen = chosenWallet();
+      const accounts = await connectNearWallet(chosen?.network === "near" ? chosen.id : undefined);
       if (!accounts[0]) throw new Error("The NEAR wallet gave no account");
       return accounts[0];
     }
@@ -213,7 +256,7 @@ export async function signRequestWith(request: SignRequest, expected?: string): 
     case "typed_data": {
       const address = await evmAddress();
       const typed = request.typed_data as { domain: unknown; types: Record<string, unknown>; primaryType: string; message: unknown };
-      const signature = (await ethereum().request({
+      const signature = (await (await ethereum()).request({
         method: "eth_signTypedData_v4",
         params: [address, JSON.stringify({ ...typed, types: { EIP712Domain: eip712DomainFields(typed.domain), ...typed.types } }, (_key, value: unknown) => (typeof value === "bigint" ? value.toString() : value))],
       })) as string;

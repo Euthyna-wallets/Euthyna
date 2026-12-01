@@ -8,10 +8,11 @@ import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 
 import { authClient } from "../auth.js";
-import { WalletProvider, useWallets } from "../lib/wallet-context.js";
+import { WalletProvider } from "../lib/wallet-context.js";
 import { setDemoWalletScope } from "../lib/wallet-store.js";
 import { AccountProvider, useAccounts } from "./account-context.js";
-import { chooseKind, lastKind, type SignerKind } from "./identity.js";
+import { WalletPicker } from "./entry/WalletPicker.js";
+import { chooseKind, chooseWallet, chosenWallet, lastKind, type SignerKind } from "./identity.js";
 import { usePendingCount } from "./pending.js";
 import { Button } from "./ui.js";
 
@@ -25,46 +26,34 @@ export const NAV: Array<{ label?: string; items: Array<{ to: string; label: stri
   { items: [{ to: "/settings", label: "Settings" }] },
 ];
 
-const SIGNING: Array<{ kind: SignerKind; label: string }> = [
-  { kind: "evm", label: "MetaMask or Rabby" },
-  { kind: "solana", label: "Phantom" },
-  { kind: "near", label: "NEAR wallet" },
-  { kind: "device", label: "Key on this device" },
-];
-
-/** The wallet owner actions are signed with: by default the one the person signed in with. */
+/** What owner actions are signed with: the wallet picked (by default the one signed in with) or a passkey. */
 function WalletControl() {
-  const wallets = useWallets();
-  const [kind, setKind] = useState<SignerKind>(lastKind() ?? "near");
+  const [kind, setKind] = useState<SignerKind | null>(lastKind());
+  const [wallet, setWallet] = useState(chosenWallet());
+  const [picking, setPicking] = useState(false);
   return (
     <div className="kl-row" aria-label="Signing wallet">
-      <label className="kl-row">
-        <span className="kl-label">Sign with</span>
-        <select
-          className="kl-select"
-          style={{ width: "auto", minHeight: 32 }}
-          value={kind}
-          onChange={(event) => {
-            const next = event.target.value as SignerKind;
-            chooseKind(next);
-            setKind(next);
+      <span className="kl-label">Sign with</span>
+      <span className="kl-code">{kind === "device" ? "A passkey of this device" : wallet ? wallet.name : "No wallet yet"}</span>
+      <Button size="small" onClick={() => setPicking(true)}>
+        Change
+      </Button>
+      {kind !== "device" ? (
+        <Button size="small" onClick={() => { chooseKind("device"); setKind("device"); }}>
+          Use a passkey
+        </Button>
+      ) : null}
+      {picking ? (
+        <WalletPicker
+          title="Sign with"
+          onClose={() => setPicking(false)}
+          onPick={(option) => {
+            chooseWallet({ network: option.network, id: option.id, name: option.name });
+            setWallet(chosenWallet());
+            setKind(option.network);
+            setPicking(false);
           }}
-        >
-          {SIGNING.map((item) => (
-            <option key={item.kind} value={item.kind}>
-              {item.label}
-            </option>
-          ))}
-        </select>
-      </label>
-      {kind === "near" ? (
-        wallets.nearConnected && wallets.nearAccountId ? (
-          <span className="kl-code">{wallets.nearAccountId}</span>
-        ) : (
-          <Button size="small" disabled={wallets.connecting} onClick={() => void wallets.connectNear()}>
-            Connect
-          </Button>
-        )
+        />
       ) : null}
     </div>
   );

@@ -1,6 +1,5 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import "@near-wallet-selector/modal-ui/styles.css";
 // The console's design system (Klaros Console): every screen sits inside `.kl`.
 import "./styles/console.css";
 import { enforceWalletStoragePolicy } from "./lib/wallet-store.js";

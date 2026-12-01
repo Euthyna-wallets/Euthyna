@@ -103,7 +103,7 @@ function PeopleCard() {
               <span className="kl-code">
                 {person.wallets.map((item) => `${WALLET_LABEL[item.kind]} ${item.id}`).join(" · ") || "No wallet"}
               </span>
-              {person.device_keys ? <span className="kl-sub">{`${person.device_keys} device key${person.device_keys > 1 ? "s" : ""}`}</span> : null}
+              {person.device_keys ? <span className="kl-sub">{`${person.device_keys} passkey${person.device_keys > 1 ? "s" : ""}`}</span> : null}
             </span>
             {person.signed_in ? null : <Verdict kind="outline">Not signed in yet</Verdict>}
             {person.role === "owner" || person.you ? (
@@ -163,7 +163,7 @@ function SecurityCard() {
   const add = useMutation({
     mutationFn: async () => {
       const result = await authClient.passkey.addPasskey({ name: label.trim() || "This device" });
-      if (result?.error) throw new Error(result.error.message ?? "No key was added");
+      if (result?.error) throw new Error(result.error.message ?? "No passkey was added");
     },
     onSuccess: () => {
       setLabel("");
@@ -178,10 +178,10 @@ function SecurityCard() {
     onSuccess: () => void keys.refetch(),
   });
   return (
-    <Card title="Your device keys">
+    <Card title="Your passkeys">
       <div className="kl-card-body">
         <p className="kl-muted" style={{ margin: 0 }}>
-          Sign in without your wallet, with Face ID, Touch ID, Windows Hello or a security key. A key only signs you in: it owns no account.
+          Sign in without your wallet, with Face ID, Touch ID, Windows Hello or a security key. A passkey only signs you in: it owns no account.
         </p>
       </div>
       {keys.isLoading ? <Loading /> : null}
@@ -189,7 +189,7 @@ function SecurityCard() {
         {(keys.data ?? []).map((key) => (
           <li key={key.id}>
             <span className="kl-text">
-              <strong>{key.name || "Device key"}</strong>
+              <strong>{key.name || "Passkey"}</strong>
               {key.createdAt ? <span className="kl-sub">Added {new Date(key.createdAt).toLocaleDateString()}</span> : null}
             </span>
             <Button size="small" variant="danger" onClick={() => remove.mutate(key.id)} disabled={remove.isPending}>
@@ -206,7 +206,7 @@ function SecurityCard() {
             </Field>
           </div>
           <Button type="submit" disabled={add.isPending}>
-            Add a key on this device
+            Add a passkey on this device
           </Button>
         </div>
         <ErrorLine error={add.error ?? remove.error ?? keys.error} />
@@ -218,7 +218,7 @@ function SecurityCard() {
 export function SettingsPage() {
   return (
     <>
-      <PageHead eyebrow="Settings" title="Settings" lead="Your organization, the people who may sign in to its console, and your own keys." />
+      <PageHead eyebrow="Settings" title="Settings" lead="Your organization, the people who may sign in to its console, and your passkeys." />
       <div className="kl-grid-2">
         <div className="kl-stack">
           <OrganizationCard />
