@@ -801,8 +801,8 @@ export class NearVaultGateway implements VaultGateway {
       contractId: this.vaultAccountId,
       methodName,
       args,
-      gas,
-      attachedDeposit: "0",
+      gas: BigInt(gas),
+      attachedDeposit: 0n,
     });
   }
 }

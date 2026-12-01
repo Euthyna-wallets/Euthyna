@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 import { KeyPair, Near, keyStores, transactions } from "near-api-js";
-import { serializeNep413, setupWalletSelector, type SignedMessage, type WalletSelector } from "@near-wallet-selector/core";
+import { internalActionToNaj, serializeNep413, setupWalletSelector, type SignedMessage, type WalletSelector } from "@near-wallet-selector/core";
 import { setupHotWallet } from "@near-wallet-selector/hot-wallet";
 import { setupIntearWallet } from "@near-wallet-selector/intear-wallet";
 import { setupMeteorWallet } from "@near-wallet-selector/meteor-wallet";
@@ -169,8 +169,25 @@ async function transactionWallet(): Promise<E2eNearWallet> {
   const injected = e2eNear();
   if (injected) return injected;
   if (demoWalletsEnabled()) return generatedNear();
-  // Wallet Selector exposes the same transaction methods; the local interface also covers the E2E signer.
-  return (await nearSelector()).wallet() as unknown as E2eNearWallet;
+  return selectorTransactions(await (await nearSelector()).wallet(chosenNearModule));
+}
+
+/**
+ * Wallet Selector 10 takes near-api-js actions (`@near-js/transactions`), no longer its own
+ * `{ type, params }` objects: they are converted here with its own `internalActionToNaj`.
+ */
+export function selectorTransactions(wallet: {
+  signAndSendTransaction(input: { signerId?: string; receiverId?: string; actions: unknown[] }): Promise<unknown>;
+  signAndSendTransactions(input: { transactions: Array<{ signerId?: string; receiverId: string; actions: unknown[] }> }): Promise<unknown>;
+}): E2eNearWallet {
+  const naj = (actions: WalletAction[]) => actions.map((action) => internalActionToNaj(action as Parameters<typeof internalActionToNaj>[0]));
+  return {
+    getAccounts: async () => [],
+    signAndSendTransaction: async (input) =>
+      (await wallet.signAndSendTransaction({ ...input, actions: naj(input.actions) })) as Awaited<ReturnType<E2eNearWallet["signAndSendTransaction"]>>,
+    signAndSendTransactions: async (input) =>
+      (await wallet.signAndSendTransactions({ transactions: input.transactions.map((item) => ({ ...item, actions: naj(item.actions) })) })) as Awaited<ReturnType<E2eNearWallet["signAndSendTransactions"]>>,
+  };
 }
 
 /** NEP-413 signature from the connected NEAR wallet (sign-in). */
