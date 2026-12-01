@@ -1,0 +1,174 @@
+/**
+ * The public API (api/openapi.yaml) as the console reaches it: under `/v1/console/api`, with the
+ * signed-in member's session. Every write takes an Idempotency-Key, so a retried click proposes
+ * one action, not two.
+ */
+import type { MultisigAction } from "@euthyna/sdk/owner-actions";
+
+import { api } from "../api.js";
+
+const BASE = "/v1/console/api";
+
+function newKey(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** Errors of the public API have one shape: `{ error: { code, message } }`. */
+async function call<T>(path: string, init?: RequestInit & { idempotent?: boolean }): Promise<T> {
+  const headers: Record<string, string> = init?.idempotent ? { "idempotency-key": newKey() } : {};
+  try {
+    return await api<T>(`${BASE}${path}`, { ...init, headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) } });
+  } catch (error) {
+    throw error instanceof Error && error.message === "[object Object]" ? new Error("The request was refused") : error;
+  }
+}
+
+const json = (body: unknown) => JSON.stringify(body);
+
+export type Account = {
+  id: string;
+  name: string;
+  status: "creating" | "active" | "paused" | "failed";
+  vault: string;
+  multisig: string;
+  code_hash: string | null;
+  wallets: { network: string; chain_id: number | null; address: string | null; label: string | null; status: "requested" | "active" }[];
+  created_at: string;
+};
+
+export type Action = {
+  id: string;
+  account_id: string;
+  kind: string;
+  summary: string;
+  status: "awaiting_signatures" | "relayed" | "executed" | "failed" | "expired";
+  threshold: number;
+  multisig: string;
+  proposal_id: number | null;
+  payloads: Array<
+    | { owner_id: string; kind: "delegate"; receiver_id: string; actions: Array<{ method_name: string; args: unknown; gas: string; deposit: string }> }
+    | { owner_id: string; kind: "message"; message: string; recipient: string; nonce: string }
+  >;
+  signatures: { owner_id: string; at: string | null }[];
+  rule_change: { state: "queued" | "executed" | "vetoed" | "expired"; execute_after: string } | null;
+  transactions: string[];
+  failure: string | null;
+  owner_action: { vault: string; action_id: string; expires_at_ns: string; action: MultisigAction } | null;
+  created_at: string;
+  expires_at: string;
+};
+
+export type Agent = { id: string; name: string; address: string; status: "creating" | "active" | "revoked"; roles: string[]; created_at: string };
+
+export type Role = {
+  name: string;
+  enabled: boolean;
+  members: { account: string; kind: "agent" | "human"; active: boolean; starts_at: string | null; ends_at: string | null; max_uses: number | null; used_uses: number; reserved_uses: number }[];
+  evm: { network: string; target: string; function: string | null; allow_value: boolean; conditions: unknown[] }[];
+  solana: { asset: string; recipients: string[]; allowance: string }[];
+  near: { token: string; receivers: string[]; allowance: string; min_per_transfer: string; max_per_transfer: string }[];
+  bank: { allowance: string; max_per_payout: string } | null;
+  delay: { above: string; seconds: number } | null;
+  co_sign: { above: string; role: string } | null;
+  velocity: { limit: string; window_seconds: number } | null;
+  evm_fees: { gas_limit: string; max_fee_per_gas: string; max_priority_fee_per_gas: string; max_total_fee: string };
+  allowances: { key: string; balance: string; refill: string; max_refill: string; period_seconds: number; reserved: string }[];
+};
+
+export type Owners = {
+  multisig: string;
+  threshold: number;
+  owners: { id: string; kind: "wallet"; label: string; address: string }[];
+  /** Only when the vault is its own multisig. */
+  owner_change_delay_seconds?: number;
+};
+
+export type Recovery = {
+  guardians: Array<{ kind: "key"; public_key: string } | { kind: "email"; identity: string; contract: string }>;
+  threshold: number;
+  delay_seconds: number;
+  nonce: number;
+  pending: { execute_after: string; state: string } | null;
+};
+
+export type Operation = {
+  id: string;
+  account_id: string | null;
+  agent_id: string | null;
+  kind: string | null;
+  status: "prepared" | "queued" | "signed" | "sent" | "confirmed" | "reverted" | "cancelling" | "cancelled" | "expired" | "refused" | "failed";
+  reference: string;
+  network: string | null;
+  transaction: string | null;
+  refusal: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Kit = { id: string; name: string; description: string; networks: string[]; roles: { name: string; summary: string }[]; parameters: Record<string, unknown> };
+export type Payee = { address: string; label: string };
+export type Check = { allowed: boolean; role?: string | null; reason: string | null; refused_by?: string | null; requires_delay: boolean; requires_cosign: boolean; wallet_busy: boolean };
+export type Webhook = { id: string; url: string; events: string[]; created_at: string };
+export type ApiKey = { id: string; name: string; prefix: string; rights: string[]; created_at: string; expires_at: string; last_used_at: string | null };
+
+export type RoleBlocksInput = {
+  blocks: unknown[];
+  keep_budgets?: string[];
+  delay: { above: string; seconds: number } | null;
+  co_sign: { above: string; role: string } | null;
+  velocity: { limit: string; window_seconds: number } | null;
+};
+
+const enc = encodeURIComponent;
+
+export const consoleApi = {
+  accounts: () => call<{ data: Account[]; next_cursor: string | null }>("/accounts?limit=100"),
+  account: (id: string) => call<Account>(`/accounts/${enc(id)}`),
+  actions: (accountId: string) => call<{ data: Action[]; unreadable: number }>(`/accounts/${enc(accountId)}/actions?limit=30`),
+  action: (id: string) => call<Action>(`/actions/${enc(id)}`),
+  sign: (id: string, ownerId: string, signature: string) => call<Action>(`/actions/${enc(id)}/signatures`, { method: "POST", body: json({ owner_id: ownerId, signature }) }),
+  agents: (accountId: string) => call<{ data: Agent[] }>(`/accounts/${enc(accountId)}/agents`),
+  check: (accountId: string, agentId: string, request: unknown) => call<Check>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/check`, { method: "POST", body: json(request) }),
+  suspend: (accountId: string, agentId: string) => call<Action>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/suspension`, { method: "PUT", body: "{}", idempotent: true }),
+  grant: (accountId: string, agentId: string, role: string) => call<Action>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/memberships/${enc(role)}`, { method: "PUT", body: "{}", idempotent: true }),
+  revoke: (accountId: string, agentId: string, role: string) => call<Action>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/memberships/${enc(role)}`, { method: "DELETE", idempotent: true }),
+  roles: (accountId: string) => call<{ data: Role[] }>(`/accounts/${enc(accountId)}/roles`),
+  role: (accountId: string, name: string) => call<Role>(`/accounts/${enc(accountId)}/roles/${enc(name)}`),
+  putRoleBlocks: (accountId: string, name: string, input: RoleBlocksInput) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}/blocks`, { method: "PUT", body: json(input), idempotent: true }),
+  putRoleRaw: (accountId: string, name: string, raw: unknown) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "PUT", body: json(raw), idempotent: true }),
+  deleteRole: (accountId: string, name: string) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "DELETE", idempotent: true }),
+  kits: () => call<{ data: Kit[] }>("/kits"),
+  applyKit: (accountId: string, kitId: string, profile: string, parameters: Record<string, unknown>) => call<Action>(`/accounts/${enc(accountId)}/kits/${enc(kitId)}`, { method: "PUT", body: json({ profile, parameters }), idempotent: true }),
+  payees: (accountId: string) => call<{ data: Payee[] }>(`/accounts/${enc(accountId)}/payees`),
+  addPayee: (accountId: string, payee: Payee) => call<Action>(`/accounts/${enc(accountId)}/payees`, { method: "POST", body: json(payee), idempotent: true }),
+  removePayee: (accountId: string, address: string) => call<Action>(`/accounts/${enc(accountId)}/payees/${enc(address)}`, { method: "DELETE", idempotent: true }),
+  owners: (accountId: string) => call<Owners>(`/accounts/${enc(accountId)}/owners`),
+  removeOwner: (accountId: string, ownerId: string) => call<Action>(`/accounts/${enc(accountId)}/owners/${enc(ownerId)}`, { method: "DELETE", idempotent: true }),
+  setThreshold: (accountId: string, threshold: number) => call<Action>(`/accounts/${enc(accountId)}/threshold`, { method: "PUT", body: json({ threshold }), idempotent: true }),
+  setOwnerDelay: (accountId: string, seconds: number) => call<Action>(`/accounts/${enc(accountId)}/owner-delay`, { method: "PUT", body: json({ seconds }), idempotent: true }),
+  recovery: (accountId: string) => call<Recovery>(`/accounts/${enc(accountId)}/recovery`),
+  setRecovery: (accountId: string, recovery: { guardians: Array<{ kind: "key"; public_key: string } | { kind: "email"; identity: string }>; threshold: number; delay_seconds: number }) =>
+    call<Action>(`/accounts/${enc(accountId)}/recovery`, { method: "PUT", body: json(recovery), idempotent: true }),
+  removeRecovery: (accountId: string) => call<Action>(`/accounts/${enc(accountId)}/recovery`, { method: "DELETE", idempotent: true }),
+  cancelRecovery: (accountId: string) => call<Action>(`/accounts/${enc(accountId)}/recovery/cancel`, { method: "POST", body: "{}", idempotent: true }),
+  operations: (accountId?: string) => call<{ data: Operation[]; next_cursor: string | null }>(`/operations?limit=50${accountId ? `&account_id=${enc(accountId)}` : ""}`),
+  webhooks: () => call<{ data: Webhook[] }>("/webhooks"),
+  addWebhook: (url: string, events: string[]) => call<Webhook & { secret?: string }>("/webhooks", { method: "POST", body: json({ url, events }), idempotent: true }),
+  removeWebhook: (id: string) => call<unknown>(`/webhooks/${enc(id)}`, { method: "DELETE" }),
+  keys: () => api<{ data: ApiKey[] }>("/v1/console/api-keys"),
+  createKey: (name: string, rights: string[], expiresInDays: number) => api<ApiKey & { secret: string }>("/v1/console/api-keys", { method: "POST", body: json({ name, rights, expires_in_days: expiresInDays }) }),
+  revokeKey: (id: string) => fetchNoBody(`/v1/console/api-keys/${enc(id)}`),
+};
+
+async function fetchNoBody(path: string): Promise<void> {
+  const { API_BASE } = await import("../api.js");
+  const response = await fetch(`${API_BASE}${path}`, { method: "DELETE", credentials: "include", headers: { "content-type": "application/json" } });
+  if (!response.ok && response.status !== 204) throw new Error(`The key could not be revoked (${response.status})`);
+}
+
+/** Holds the action an owner change or a rule change became, until the owners sign it in Requests. */
+export function proposed(action: Action): string {
+  return action.status === "awaiting_signatures"
+    ? `Proposed: “${action.summary}”. It waits for ${action.threshold} owner signature${action.threshold > 1 ? "s" : ""} in Requests.`
+    : `“${action.summary}”: ${action.status.replace("_", " ")}.`;
+}
