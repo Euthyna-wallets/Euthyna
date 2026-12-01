@@ -1,5 +1,5 @@
 [workspace]
-members = ["vault", "nomos", "omniroles-conditions", "dao-factory", "mock-mpc", "test-ft", "leash", "shares", "registry", "email-recovery", "sealed-orders", "owner", "tests"]
+members = ["vault", "nomos", "omniroles-conditions", "dao-factory", "mock-mpc", "test-ft", "leash", "shares", "registry", "email-recovery", "sealed-orders", "owner", "hyperliquid", "tests"]
 exclude = ["vendor"]
 resolver = "2"
 
