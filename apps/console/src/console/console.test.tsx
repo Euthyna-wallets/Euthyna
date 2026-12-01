@@ -13,7 +13,7 @@ vi.mock("../lib/wallet-context.js", () => ({
   useWallets: () => ({ nearAccountId: "ana.testnet", nearConnected: true, connecting: false, connectNear: async () => {}, refresh: async () => {} }),
 }));
 import type { Account, Action, Agent, Role } from "./api.js";
-import { verdictOf } from "./pages/JournalPage.js";
+import { actionVerdictOf, verdictOf } from "./pages/JournalPage.js";
 import { buildMembers, MembersPage } from "./pages/MembersPage.js";
 import { opIdBytes, RequestsPage } from "./pages/RequestsPage.js";
 import { RoleEditorPage, newBlock, safeguardsInput } from "./pages/RolesPage.js";
@@ -311,5 +311,9 @@ describe("the journal", () => {
     expect(verdictOf("confirmed")).toEqual({ kind: "allow", label: "Done" });
     expect(verdictOf("refused").kind).toBe("deny");
     expect(verdictOf("queued")).toEqual({ kind: "hold", label: "Delay" });
+    expect(actionVerdictOf({ status: "executed", rule_change: null })).toEqual({ kind: "allow", label: "Done" });
+    expect(actionVerdictOf({ status: "relayed", rule_change: { state: "queued", execute_after: "2026-12-02T00:00:00Z" } })).toEqual({ kind: "hold", label: "Delay" });
+    expect(actionVerdictOf({ status: "awaiting_signatures", rule_change: null }).kind).toBe("hold");
+    expect(actionVerdictOf({ status: "expired", rule_change: null }).kind).toBe("deny");
   });
 });
