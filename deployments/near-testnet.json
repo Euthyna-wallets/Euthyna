@@ -268,10 +268,12 @@
   "vault_audit_fixes": {
     "observed_at": "2026-12-01T18:00:00Z",
     "nomos": "euthyna-accounts.testnet",
-    "version_code_hash": "7XmyUn9FmhmaFbphb49eBJxqSFYG4xVUKUXc9GsCsCCA",
+    "version_code_hash": "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E",
     "wasm_size": 1161113,
-    "sha256_hex": "610865d8d12023ba63cf2fa2989726a854a56610e7f7f7c42a3457e62580c493",
-    "source_commit": "56ba63b",
+    "sha256_hex": "a9b983355a1c31eafb9e93dfc57ae9edaad66a945929902d121644c265ce9679",
+    "source_commit": "8b776df",
+    "earlier_build": "7XmyUn9FmhmaFbphb49eBJxqSFYG4xVUKUXc9GsCsCCA (56ba63b, same vault source)",
+    "test_vault": "a04crx1796150405.euthyna-accounts.testnet",
     "fixes": ["A-01", "A-02", "A-04", "A-06"]
   }
 }
