@@ -556,7 +556,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   const railSchema = z.enum(["base", "solana"]);
   app.get("/accounts/:account_id/bank", right("read"), async (context) =>
     context.json(await bank().view(context.get("integrator").organizationId, accountParam(context))));
-  app.get("/accounts/:account_id/bank/rails", right("read"), async (context) => context.json({ data: await bank().rails() }));
+  app.get("/accounts/:account_id/bank/rails", right("read"), async (context) => context.json({ data: await bank().rails(context.get("integrator").organizationId, accountParam(context)) }));
   app.post("/accounts/:account_id/bank/onboarding", right("admin"), async (context) => {
     const input = parse(await context.req.text(), onboardingSchema);
     return context.json(await bank().startOnboarding(context.get("integrator").organizationId, accountParam(context), input));

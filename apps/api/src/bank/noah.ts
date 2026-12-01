@@ -131,8 +131,10 @@ export class NoahClient {
   }
 
   /** Payout channels for a country and currency (SEPA, Pix, ACH, local rails…). */
-  sellChannels(input: { country: string; fiatCurrency: string; cryptoCurrency: string }): Promise<{ Items?: Array<{ ID: string; PaymentMethodType: string; Limits?: { MinLimit?: string; MaxLimit?: string }; ProcessingSeconds?: number; Rate?: string }> }> {
-    return this.call("GET", `/channels/sell?Country=${encodeURIComponent(input.country)}&FiatCurrency=${encodeURIComponent(input.fiatCurrency)}&CryptoCurrency=${encodeURIComponent(input.cryptoCurrency)}`);
+  /** Payout channels; with `fiatAmount`, Noah prices it (`Calculated.TotalFee`); with `customerId`, only what that customer may use. */
+  sellChannels(input: { country: string; fiatCurrency: string; cryptoCurrency: string; fiatAmount?: string; customerId?: string }): Promise<{ Items?: Array<{ ID: string; PaymentMethodType: string; Limits?: { MinLimit?: string; MaxLimit?: string }; ProcessingSeconds?: number; Rate?: string; Calculated?: { TotalFee?: string } }> }> {
+    const query = new URLSearchParams({ Country: input.country, FiatCurrency: input.fiatCurrency, CryptoCurrency: input.cryptoCurrency, ...(input.fiatAmount ? { FiatAmount: input.fiatAmount } : {}), ...(input.customerId ? { CustomerID: input.customerId } : {}) });
+    return this.call("GET", `/channels/sell?${query.toString()}`);
   }
 
   /** Sandbox only: an incoming SEPA transfer on the IBAN. */

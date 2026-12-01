@@ -37,7 +37,7 @@ function fakeNoah(status: string | null) {
       return { Items: [{ ID: "t1", PublicID: `0x${"a".repeat(64)}`, Created: "2026-12-01T00:00:00Z", Status: "Settled", Direction: "In", Amount: "10", CryptoCurrency: "EURC_TEST", Network: "BaseTestSepolia" }] };
     },
     async sellChannels() {
-      return { Items: [{ ID: "ch-sepa", PaymentMethodType: "BankSepa", Limits: { MinLimit: "1", MaxLimit: "10000" }, ProcessingSeconds: 3600, Rate: "1" }] };
+      return { Items: [{ ID: "ch-sepa", PaymentMethodType: "BankSepa", Limits: { MinLimit: "1", MaxLimit: "10000" }, ProcessingSeconds: 3600, Rate: "1", Calculated: { TotalFee: "0.5" } }] };
     },
     async simulateDeposit(paymentMethodId: string, amount: string) {
       calls.push(["simulateDeposit", { paymentMethodId, amount }]);
@@ -166,6 +166,13 @@ describe("an account's bank account", () => {
     await service.openIban("org", "a1", "base");
     expect(await service.simulateDeposit("org", "a1", "base", "10")).toEqual({ deposit_id: "dep-1" });
     expect(calls.find(([name]) => name === "simulateDeposit")![1]).toEqual({ paymentMethodId: "pm-1", amount: "10" });
+  });
+
+  it("shows the payout rails with their limits, delay, rate and fee", async () => {
+    const { service } = bank("Approved");
+    const rails = await service.rails("org", "a1");
+    expect(rails.find((rail) => rail.id === "sepa")).toEqual({ id: "sepa", country: "FR", currency: "EUR", method: "BankSepa", channel_id: "ch-sepa", minimum: "1", maximum: "10000", seconds: 3600, rate: "1", fee_per_100: "0.5" });
+    expect(rails.find((rail) => rail.id === "ach")).toMatchObject({ channel_id: null });
   });
 
   it("shows the vault's payees and payouts", async () => {

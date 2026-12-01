@@ -257,14 +257,21 @@ export class AccountBank {
     return this.view(organizationId, accountId);
   }
 
-  /** The partner's payout rails from this account's euros (fees, limits, delays): public data. */
-  async rails(): Promise<Array<{ id: string; country: string; currency: string; method: string; channel_id: string | null; minimum: string | null; maximum: string | null; seconds: number | null; rate: string | null }>> {
+  /**
+   * The partner's payout rails from this account's euros: limits, delay, rate, and the fee Noah
+   * prices for 100 units of the rail's currency. With the account's customer once it exists, so
+   * only rails it may use are offered.
+   */
+  async rails(organizationId: string, accountId: string): Promise<Array<{ id: string; country: string; currency: string; method: string; channel_id: string | null; minimum: string | null; maximum: string | null; seconds: number | null; rate: string | null; fee_per_100: string | null }>> {
+    const account = await this.accountOf(organizationId, accountId);
     const noah = this.noah();
+    const customerId = customerIdOf(account.vault);
+    const customer = (await this.verification(customerId).catch(() => "none")) === "approved" ? { customerId } : {};
     const crypto = noah.sandbox ? "EURC_TEST" : "EURC";
     const wanted = [["sepa", "FR", "EUR", "BankSepa"], ["ach", "US", "USD", "BankAch"], ["uk", "GB", "GBP", "BankLocal"], ["pix", "BR", "BRL", "IdentifierPix"]] as const;
     return Promise.all(wanted.map(async ([id, country, currency, method]) => {
-      const channel = (await noah.sellChannels({ country, fiatCurrency: currency, cryptoCurrency: crypto }).catch(() => ({ Items: [] }))).Items?.find((item) => item.PaymentMethodType === method);
-      return { id, country, currency, method, channel_id: channel?.ID ?? null, minimum: channel?.Limits?.MinLimit ?? null, maximum: channel?.Limits?.MaxLimit ?? null, seconds: channel?.ProcessingSeconds ?? null, rate: channel?.Rate ?? null };
+      const channel = (await noah.sellChannels({ country, fiatCurrency: currency, cryptoCurrency: crypto, fiatAmount: "100", ...customer }).catch(() => ({ Items: [] }))).Items?.find((item) => item.PaymentMethodType === method);
+      return { id, country, currency, method, channel_id: channel?.ID ?? null, minimum: channel?.Limits?.MinLimit ?? null, maximum: channel?.Limits?.MaxLimit ?? null, seconds: channel?.ProcessingSeconds ?? null, rate: channel?.Rate ?? null, fee_per_100: channel?.Calculated?.TotalFee ?? null };
     }));
   }
 
