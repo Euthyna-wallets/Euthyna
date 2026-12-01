@@ -21,7 +21,7 @@
     "@euthyna/db": "workspace:^",
     "@euthyna/sdk": "workspace:^",
     "@hono/node-server": "^1.14.4",
-    "@near-wallet-selector/core": "^9.1.0",
+    "@near-wallet-selector/core": "10.1.4",
     "@noble/ed25519": "^2.2.3",
     "better-auth": "1.7.29",
     "bs58": "^5",

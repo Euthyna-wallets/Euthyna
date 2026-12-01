@@ -188,6 +188,20 @@ export async function verifyEmailCode(email: string, code: string): Promise<stri
   return result.token;
 }
 
+/** Signed in: the code checked links the address to this account; it then shows as its email. */
+export async function linkEmailCode(email: string, code: string): Promise<string> {
+  const result = await authPost<{ linked?: boolean; email?: string }>("/email/verify-code", { email, code });
+  if (!result.linked || !result.email) throw new Error("That code is wrong or has expired. Ask for a new one.");
+  return result.email;
+}
+
+/** The account's email, if one was verified: a wallet's account starts with a placeholder (`….invalid`). */
+export function linkedEmail(user: { email?: string | null; emailVerified?: boolean | null } | null | undefined): string | null {
+  const email = user?.email ?? null;
+  if (!email || !user?.emailVerified || /\.invalid$/i.test(email)) return null;
+  return email;
+}
+
 /** Sign-up, step 3: the passkey is made on this device; the account and the session come with it. */
 export async function createAccountWithPasskey(token: string): Promise<void> {
   const result = await authClient.passkey

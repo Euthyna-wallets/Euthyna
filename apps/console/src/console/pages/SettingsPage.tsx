@@ -8,6 +8,7 @@ import { useState } from "react";
 
 import { api } from "../../api.js";
 import { authClient } from "../../auth.js";
+import { linkEmailCode, linkedEmail, sendEmailCode } from "../identity.js";
 import { Address, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tag, Verdict } from "../ui.js";
 
 export type Person = {
@@ -239,13 +240,121 @@ function SecurityCard() {
   );
 }
 
+export type EmailSteps = { send: (email: string) => Promise<void>; link: (email: string, code: string) => Promise<string> };
+const EMAIL_STEPS: EmailSteps = { send: sendEmailCode, link: linkEmailCode };
+
+/** The account's email: a code to the address, then the code back links it. Changing it is the same path. */
+export function EmailCard({ current, steps = EMAIL_STEPS, onLinked }: { current: string | null; steps?: EmailSteps; onLinked?: (email: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [address, setAddress] = useState("");
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [linked, setLinked] = useState<string | null>(null);
+  const shown = linked ?? current;
+  const send = useMutation({
+    mutationFn: async () => {
+      const email = address.trim().toLowerCase();
+      await steps.send(email);
+      return email;
+    },
+    onSuccess: (email) => {
+      setSentTo(email);
+      setCode("");
+    },
+  });
+  const verify = useMutation({
+    mutationFn: async () => steps.link(sentTo ?? "", code.trim()),
+    onSuccess: (email) => {
+      setLinked(email);
+      setEditing(false);
+      setSentTo(null);
+      setAddress("");
+      setCode("");
+      onLinked?.(email);
+    },
+  });
+  const open = editing || !shown;
+  return (
+    <Card title="Email">
+      <div className="kl-card-body">
+        {shown ? (
+          <div className="kl-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+            <span className="kl-text" style={{ minWidth: 0 }}>
+              <strong style={{ overflowWrap: "anywhere" }}>{shown}</strong>
+              <span className="kl-sub">Verified</span>
+            </span>
+            {!editing ? (
+              <Button size="small" onClick={() => setEditing(true)}>
+                Change
+              </Button>
+            ) : null}
+          </div>
+        ) : (
+          <p className="kl-muted" style={{ margin: 0 }}>
+            No email yet. A verified email lets you sign in with a passkey from a new device and receive what needs you.
+          </p>
+        )}
+      </div>
+      {open && !sentTo ? (
+        <form className="kl-card-body" style={{ borderTop: "1px solid var(--border)" }} onSubmit={(event) => { event.preventDefault(); send.mutate(); }}>
+          <div className="kl-row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+            <div style={{ flex: "1 1 220px", minWidth: 0 }}>
+              <Field label={shown ? "New email" : "Email"}>
+                <input type="email" required value={address} maxLength={254} autoComplete="email" onChange={(event) => setAddress(event.target.value)} placeholder="you@company.com" />
+              </Field>
+            </div>
+            <Button type="submit" disabled={send.isPending || !address.trim()}>
+              Send a code
+            </Button>
+            {editing ? (
+              <Button type="button" onClick={() => { setEditing(false); setAddress(""); }}>
+                Cancel
+              </Button>
+            ) : null}
+          </div>
+          <ErrorLine error={send.error} />
+        </form>
+      ) : null}
+      {sentTo ? (
+        <form className="kl-card-body" style={{ borderTop: "1px solid var(--border)" }} onSubmit={(event) => { event.preventDefault(); verify.mutate(); }}>
+          <p className="kl-muted" style={{ margin: 0, overflowWrap: "anywhere" }}>
+            We sent a six-digit code to {sentTo}. It works once, for ten minutes.
+          </p>
+          <div className="kl-row" style={{ alignItems: "flex-end", flexWrap: "wrap" }}>
+            <div style={{ flex: "1 1 160px", minWidth: 0 }}>
+              <Field label="Code">
+                <input inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" maxLength={6} required value={code} onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))} />
+              </Field>
+            </div>
+            <Button type="submit" variant="primary" disabled={verify.isPending || code.trim().length !== 6}>
+              Verify
+            </Button>
+            <Button type="button" onClick={() => { setSentTo(null); setCode(""); }}>
+              Use another email
+            </Button>
+          </div>
+          <ErrorLine error={verify.error} />
+        </form>
+      ) : null}
+    </Card>
+  );
+}
+
+function AccountEmail() {
+  const session = authClient.useSession();
+  const queryClient = useQueryClient();
+  const user = session.data?.user as { email?: string | null; emailVerified?: boolean | null } | undefined;
+  return <EmailCard current={linkedEmail(user)} onLinked={() => { void session.refetch?.(); void queryClient.invalidateQueries(); }} />;
+}
+
 export function SettingsPage() {
   return (
     <>
-      <PageHead eyebrow="Settings" title="Settings" lead="Your organization, the people who may sign in to its console, and your passkeys." />
+      <PageHead eyebrow="Settings" title="Settings" lead="Your organization, the people who may sign in to its console, your email and your passkeys." />
       <div className="kl-grid-2">
         <div className="kl-stack">
           <OrganizationCard />
+          <AccountEmail />
           <SecurityCard />
         </div>
         <PeopleCard />

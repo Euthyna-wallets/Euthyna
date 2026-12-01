@@ -409,8 +409,8 @@ export class NearClient {
       contractId,
       methodName,
       args,
-      gas,
-      attachedDeposit: "0",
+      gas: BigInt(gas),
+      attachedDeposit: 0n,
     }));
     return outcome.transaction.hash;
   }
