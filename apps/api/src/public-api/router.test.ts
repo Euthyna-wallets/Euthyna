@@ -155,6 +155,9 @@ class MemoryActions {
   async get(organizationId: string, id: string) {
     return organizationId === "acme" && id === "act-1" ? ({ id, status: "awaiting_signatures" } as never) : null;
   }
+  async list(organizationId: string, accountId: string) {
+    return organizationId === "acme" && accountId === "a1" ? { data: [{ id: "act-1", status: "awaiting_signatures" } as never], unreadable: 0 } : null;
+  }
   signed: unknown[] = [];
   async sign(organizationId: string, id: string, ownerId: string, signed: unknown) {
     this.signed.push(signed);
@@ -652,5 +655,90 @@ describe("code hash", () => {
     expect(await reader("empty.testnet")).toBeNull();
     expect(await reader("gone.testnet")).toBeNull();
     expect(account("a1").code_hash).toBeNull();
+  });
+});
+
+describe("the console's mount and the console's routes", () => {
+  const consoleApp = (rights: Array<"read" | "operations" | "admin">, extra: Record<string, unknown> = {}) => {
+    const actions = new MemoryActions();
+    const at = new Date("2026-12-01T00:00:00Z");
+    const app = publicApi({
+      keys: new MemoryKeys(),
+      idempotency: new MemoryIdempotency(),
+      accounts: new MemoryAccounts({ acme: [account("a1")] }),
+      operations: new MemoryOperations(),
+      roles: new MemoryRoles(),
+      agents: new MemoryAgents(),
+      creation: new MemoryCreation(),
+      actions,
+      limiter: new MemoryRateLimiter(1000, 60_000),
+      ...extra,
+    }, {
+      identify: async (headers) => (headers.get("cookie") === "session=ok"
+        ? { id: "console:u1", organizationId: "acme", name: "ana@acme.test", prefix: "console", rights, createdAt: at, expiresAt: at, lastUsedAt: null }
+        : null),
+    });
+    const call = (path: string, init: RequestInit & { signedIn?: boolean } = {}) =>
+      app.request(path, { ...init, headers: { ...(init.signedIn === false ? {} : { cookie: "session=ok" }), ...(init.body ? { "content-type": "application/json" } : {}), ...init.headers } });
+    return { call, actions };
+  };
+
+  it("names the caller by the session, never by a key", async () => {
+    const { call } = consoleApp(["read"]);
+    expect((await call("/accounts", { signedIn: false })).status).toBe(401);
+    expect((await call("/accounts", { signedIn: false, headers: { authorization: "Bearer eut_anything" } })).status).toBe(401);
+    expect((await call("/accounts")).status).toBe(200);
+  });
+
+  it("gives a member without admin rights reads only", async () => {
+    const { call } = consoleApp(["read"]);
+    const put = await call("/accounts/a1/roles/ops/blocks", { method: "PUT", headers: { "idempotency-key": "idem-blocks-1" }, body: JSON.stringify({ blocks: [{ kind: "wrap", budget: { amount: "1", periodDays: 1 } }] }) });
+    expect(put.status).toBe(403);
+  });
+
+  it("lists the account's actions, newest first", async () => {
+    const { call } = consoleApp(["read"]);
+    expect(await (await call("/accounts/a1/actions")).json()).toEqual({ data: [{ id: "act-1", status: "awaiting_signatures" }], unreadable: 0 });
+    expect((await call("/accounts/a2/actions")).status).toBe(404);
+  });
+
+  it("compiles a role written as blocks into one owners' action, safeguards included", async () => {
+    const { call, actions } = consoleApp(["read", "admin"]);
+    const body = {
+      blocks: [{ kind: "wrap", budget: { amount: "2", periodDays: 1 } }],
+      delay: { above: "1000000000000000000", seconds: 86_400 },
+      co_sign: { above: "500000000000000000", role: "finance" },
+      velocity: null,
+    };
+    const response = await call("/accounts/a1/roles/treasury-defi/blocks", { method: "PUT", headers: { "idempotency-key": "idem-blocks-2" }, body: JSON.stringify(body) });
+    expect(response.status).toBe(202);
+    const made = actions.created[0]!;
+    expect(made.kind).toBe("role.put");
+    const setRole = (made.changes as Array<Record<string, { config: Record<string, unknown> }>>).find((change) => "SetRole" in change)!.SetRole!;
+    expect(setRole.config).toMatchObject({ operation_delay_threshold: "1000000000000000000", operation_delay_ns: 86_400_000_000_000, co_sign_threshold: "500000000000000000", co_signer_role: "finance", velocity: null });
+  });
+
+  it("refuses blocks the SDK cannot compile, and a role that co-signs itself", async () => {
+    const { call } = consoleApp(["read", "admin"]);
+    const put = (idem: string, body: unknown) => call("/accounts/a1/roles/treasury-defi/blocks", { method: "PUT", headers: { "idempotency-key": idem }, body: JSON.stringify(body) });
+    expect((await put("idem-blocks-3", { blocks: [{ kind: "teleport" }] })).status).toBe(400);
+    expect((await put("idem-blocks-4", { blocks: [{ kind: "wrap", budget: { amount: "1", periodDays: 1 } }], co_sign: { above: "1", role: "treasury-defi" } })).status).toBe(400);
+    expect((await put("idem-blocks-5", { blocks: [{ kind: "payments", token: "0x0000000000000000000000000000000000000001", recipients: [{ address: "0x0000000000000000000000000000000000000002", label: "x" }], budget: { amount: "5", periodDays: 1 } }] })).status).toBe(400);
+  });
+
+  it("asks the account whether an agent's call would pass", async () => {
+    const seen: unknown[] = [];
+    const { call } = consoleApp(["read"], {
+      check: async (organizationId: string, accountId: string, agentId: string, request: unknown) => {
+        seen.push({ organizationId, accountId, agentId, request });
+        return agentId === "ag1" ? { allowed: false, reason: "over budget" } : null;
+      },
+    });
+    const request = { kind: "call", network: "eip155:84532", to: "0x0000000000000000000000000000000000000001", reference: "try" };
+    const answer = await call("/accounts/a1/agents/ag1/check", { method: "POST", body: JSON.stringify(request) });
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ allowed: false, reason: "over budget" });
+    expect(seen).toEqual([{ organizationId: "acme", accountId: "a1", agentId: "ag1", request }]);
+    expect((await call("/accounts/a1/agents/nobody/check", { method: "POST", body: JSON.stringify(request) })).status).toBe(404);
   });
 });

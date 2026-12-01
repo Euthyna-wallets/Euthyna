@@ -4,7 +4,14 @@ import { useEffect, useRef } from "react";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { authClient } from "./auth.js";
-import { Layout } from "./components/Layout.js";
+import { Shell } from "./console/Shell.js";
+import { AccountPage, AccountsPage } from "./console/pages/AccountsPage.js";
+import { OwnersPage, PayeesPage } from "./console/pages/AuthorityPages.js";
+import { KeysPage, WebhooksPage } from "./console/pages/DeveloperPages.js";
+import { JournalPage } from "./console/pages/JournalPage.js";
+import { MembersPage } from "./console/pages/MembersPage.js";
+import { RequestsPage } from "./console/pages/RequestsPage.js";
+import { RoleEditorPage, RolesPage as RolesV2Page } from "./console/pages/RolesPage.js";
 import { queryClient } from "./lib/query.js";
 import { AgentsPage } from "./routes/AgentsPage.js";
 import { GovernancePage } from "./routes/GovernancePage.js";
@@ -12,9 +19,6 @@ import { SharesPage } from "./routes/SharesPage.js";
 import { OnboardingScreen } from "./routes/OnboardingPage.js";
 import { SignIn } from "./routes/SignIn.js";
 import { WalletPage } from "./routes/WalletPage.js";
-import { OverviewPage } from "./routes/OverviewPage.js";
-import { ActivityPage } from "./routes/ActivityPage.js";
-import { RolesPage } from "./routes/RolesPage.js";
 import { SuppliersPage } from "./routes/SuppliersPage.js";
 import { SettingsPage } from "./routes/SettingsPage.js";
 import { CompanyPublicPage } from "./routes/public/CompanyPublicPage.js";
@@ -30,15 +34,9 @@ import { RecoverPage } from "./routes/public/RecoverPage.js";
 /** While the session loads: the night with the mark, never a blank or legacy screen. */
 function Splash({ error }: { error?: string }) {
   return (
-    <div className="splash" role={error ? "alert" : "status"} aria-busy={!error}>
-      <svg width="44" height="44" viewBox="0 0 1024 1024" aria-hidden="true">
-        <circle cx="512" cy="512" r="307" fill="none" stroke="#F3EFE6" strokeWidth="102" />
-        <rect x="297" y="461" width="430" height="102" fill="#C9890C" />
-        <rect x="41" y="461" width="72" height="102" fill="#C9890C" />
-        <rect x="911" y="461" width="72" height="102" fill="#C9890C" />
-      </svg>
-      <b>EUTHYNA</b>
-      <span>{error ? `Could not reach the console: ${error}` : "Opening the assembly…"}</span>
+    <div className="kl" role={error ? "alert" : "status"} aria-busy={!error} style={{ minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 12 }}>
+      <b style={{ font: "500 20px/1 var(--font-sans)", letterSpacing: "-0.03em", color: "var(--text)" }}>Euthyna</b>
+      <span className="kl-muted">{error ? `Could not reach the console: ${error}` : "Opening the console…"}</span>
     </div>
   );
 }
@@ -94,21 +92,35 @@ export function App() {
             <Route path="/choose-path" element={<Navigate to="/onboarding" replace />} />
             {/* Setup is a full screen of its own (design-handoff/app 07 and 17), outside the console shell. */}
             <Route path="/onboarding" element={<OnboardingScreen />} />
-            <Route element={<Layout />}>
-              <Route path="/overview" element={<OverviewPage />} />
+            <Route element={<Shell />}>
+              {/* Work: every day. */}
+              <Route path="/requests" element={<RequestsPage />} />
+              <Route path="/members" element={<MembersPage />} />
+              <Route path="/journal" element={<JournalPage />} />
+              {/* Authority: what owners decide, signed. */}
+              <Route path="/accounts" element={<AccountsPage />} />
+              <Route path="/accounts/:id" element={<AccountPage />} />
+              <Route path="/authority/roles" element={<RolesV2Page />} />
+              <Route path="/authority/roles/:name" element={<RoleEditorPage />} />
+              <Route path="/authority/payees" element={<PayeesPage />} />
+              <Route path="/authority/owners" element={<OwnersPage />} />
+              <Route path="/developers/keys" element={<KeysPage />} />
+              <Route path="/developers/webhooks" element={<WebhooksPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              {/* Accounts still owned by a DAO, and agent pairing: the earlier screens, kept as they work. */}
               <Route path="/agents" element={<AgentsPage />} />
-              <Route path="/roles" element={<RolesPage />} />
-              <Route path="/activity" element={<ActivityPage />} />
               <Route path="/wallet" element={<WalletPage />} />
               <Route path="/selling" element={<MarketConsolePage />} />
-              <Route path="/mandate" element={<Navigate to="/roles" replace />} />
-              <Route path="/payments" element={<Navigate to="/activity" replace />} />
               <Route path="/governance" element={<GovernancePage />} />
               <Route path="/shares" element={<SharesPage />} />
-              <Route path="/settings" element={<SettingsPage />} />
               <Route path="/suppliers" element={<SuppliersPage />} />
+              <Route path="/overview" element={<Navigate to="/requests" replace />} />
+              <Route path="/activity" element={<Navigate to="/journal" replace />} />
+              <Route path="/roles" element={<Navigate to="/authority/roles" replace />} />
+              <Route path="/mandate" element={<Navigate to="/authority/roles" replace />} />
+              <Route path="/payments" element={<Navigate to="/journal" replace />} />
               <Route path="/decisions" element={<Navigate to="/governance" replace />} />
-              <Route path="*" element={<Navigate to="/overview" replace />} />
+              <Route path="*" element={<Navigate to="/requests" replace />} />
             </Route>
           </Route>
         </Routes>
