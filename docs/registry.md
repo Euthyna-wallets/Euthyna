@@ -58,6 +58,9 @@ fetched from Nomos. Accounts made through the API are their own multisig.
 | Publish the vault (`publish_version`, 85.13 NEAR attached) | version `FCcoVE2YQDiwy5rq1qVcyZiSaSSokgQXBnTznRfN4oAV` | `7nKyT9LwJ6Qy7VjsEPL6RM2JZbbMrEAbqq3eyUVPNyWP` |
 
 | Publish the vault with guardian recovery (`publish_version`, 88.51 NEAR) | version `H4AzVDs5aWxzJZoFtv2m4XTokWDKBQtt3zBjNKdieCnu` (884,966 bytes) | `Cd6CLAwZiDGTT3vvYdEPEP7UkkXMbtx9FDFEuTUnRZWZ` |
+| Publish the vault with EVM, Solana and passkey owners (`publish_version`, 88.76 NEAR); superseded the same day | version `79Ko1Fc9qH2hwt89CFqDCXBBQyLgzc7NJ7ZW92HPoTZD` (887,574 bytes) | `4a6XUHh1JqxYTpMvEK9zfcMwRpDGtn8aQL3UckEASMdh` |
+| Publish the vault with owners declared agents (`publish_version`, 90.40 NEAR) | version `Dn5dCJYunFJVzuwUknEAgZ5XV29wt4z6mZTRAPFFVkP` (903,989 bytes) | `HmJF9NMB6xgm6AVwB1EUaVCkEDmvhoKhZx6nPssJSeYV` |
+| End to end on `Dn5dCJYu…`: a vault owned by a passkey, a Phantom key and a MetaMask key (2 of 3); per kind, another vault's, malformed, expired and replayed approvals refused; wallet guardians, a recovery vetoed; an agent's key added as a declared agent, the agents-alone rules refused (34 checks) | `wmx4d5n2u.euthyna-accounts.testnet` | `6qmg3SYctimCtNWsh8TqfvNv7TXFSaS1CUzHizQPcEE6` (passkey + Phantom) |
 
 Mailbox guardians are approved by `euthyna-recovery-v7.testnet` (`contracts/res/email_recovery.wasm`, no
 access key, keeper `euthyna-vaults-owner.testnet`, 60 s), with the DKIM keys DNS served on 2026-12-01 for
