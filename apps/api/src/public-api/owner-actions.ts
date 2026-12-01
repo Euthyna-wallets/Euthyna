@@ -1014,8 +1014,9 @@ export class OwnerActions {
         ...input,
         kind: MOVE,
         summary: `Make the vault its own multisig: ${threshold} of ${proofs.length} owners' keys decide`,
-        // Then the vault moves to that version's global code, behind the rule delay.
-        calls: [{ method: "adopt_owners", owners }, ...(upgrade ? [{ method: "queue_rule_change" as const, change: upgrade }] : [])],
+        // The DAO queues the move to that version's global code (behind the rule delay) while it is
+        // still the owner, then hands over: the other order is refused by the vault (ERR_OWNER_ONLY).
+        calls: [...(upgrade ? [{ method: "queue_rule_change" as const, change: upgrade }] : []), { method: "adopt_owners", owners }],
       }),
     };
   }
