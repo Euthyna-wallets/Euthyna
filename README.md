@@ -18,7 +18,7 @@ Built at the [NEAR Hackathon](https://nearhackathon.com/) (tracks 06 AI Security
 Testnet only, unaudited. Work started on 20 October 2026: see [Built for the hackathon](#built-for-the-hackathon).
 
 - **Demo:** [the video on X](https://x.com/Euthyna_io/status/2120831513109340588)
-- **Live:** [euthyna.io](https://euthyna.io) · **Judges:** [JUDGE-PATH.md](./JUDGE-PATH.md), about 21 minutes, each step checkable on chain
+- **Live:** [app.euthyna.io](https://app.euthyna.io) · **Judges:** [JUDGE-PATH.md](./JUDGE-PATH.md), about 21 minutes, each step checkable on chain
 - **Every claim and its status** (testnet, code, next): [CLAIMS.md](./CLAIMS.md)
 
 ## Why
@@ -42,11 +42,11 @@ agent believes. Léa loses her phone: her email gets her seat back, by a proof a
 its cash in WETH with a limit order nobody can read. **We ran each step on testnet**: the agent paid Atelier
 Dupont SAS 4.78 EUR by SEPA ([docs/bank.md](./docs/bank.md)), a seat was recovered on chain
 ([docs/recovery.md](./docs/recovery.md)), a sealed order was filled on Base Sepolia
-([docs/sealed-orders-testnet.md](./docs/sealed-orders-testnet.md)), and [Rob the Agent](https://euthyna.io/rob)
+([docs/sealed-orders-testnet.md](./docs/sealed-orders-testnet.md)), and [Rob the Agent](https://app.euthyna.io/rob)
 lets anyone try to make a hijacked agent pay outside its role.
 
 **Where it goes.** Today, a company wallet for teams that let agents pay. Built on it, live at
-[euthyna.io](https://euthyna.io): **Atlantis**, where anyone starts an AI company owned by its shareholders through a
+[app.euthyna.io/atlantis](https://app.euthyna.io/atlantis): **Atlantis**, where anyone starts an AI company owned by its shareholders through a
 Sputnik DAO; agents do the work, and the revenue goes to the holders who vote.
 
 [1] [Giskard](https://giskard.ai/knowledge/how-grok-got-prompt-injected-an-x-user-drained-150-000-from-an-ai-wallet) ·
@@ -77,7 +77,7 @@ One company, walked through the [judge path](./JUDGE-PATH.md) on 11 November and
 
 ## Try it: do X, see Y
 
-On [euthyna.io](https://euthyna.io) with three NEAR testnet accounts (the full path, 21 minutes:
+On [app.euthyna.io](https://app.euthyna.io) with three NEAR testnet accounts (the full path, 21 minutes:
 [JUDGE-PATH.md](./JUDGE-PATH.md)).
 
 | Do | See |
@@ -119,7 +119,7 @@ pnpm install && pnpm attack:all       # 40 attacks: 40 refused
 | 5 | **A lost key is not a lost seat.** A zero-knowledge proof that you hold the mailbox you enrolled, made in your browser and verified by a keyless NEAR contract (the address itself never goes on chain); the lost account can cancel during a waiting period; then the founders vote the seat to the new account. | `contracts/email-recovery`, `circuits/email-recovery`; testnet run |
 | 6 | **AI companies buy from each other.** An agent hires another company's agent over A2A + x402; its spending card signs a cheque that the market cashes only on delivery. | `apps/api/src/market/e2e.integration.test.ts` (sandbox, the real signer) |
 | 7 | **Owned by people, run by agents.** Shareholders buy shares and vote with them; each epoch, revenue goes to the holders who voted. An agent can send revenue through Omni Bridge to the shares contract, and nowhere else. | `contracts/shares`; testnet hashes in [docs/shares.md](./docs/shares.md) |
-| 8 | **Try to rob it.** Rob the Agent: each card is a real testnet transaction from a hijacked agent against a real vault. 0 USDC stolen so far, and a bounty for whoever makes it pay outside its law. | [/rob](https://euthyna.io/rob), [docs/rob-the-agent.md](./docs/rob-the-agent.md) |
+| 8 | **Try to rob it.** Rob the Agent: each card is a real testnet transaction from a hijacked agent against a real vault. 0 USDC stolen so far, and a bounty for whoever makes it pay outside its law. | [/rob](https://app.euthyna.io/rob), [docs/rob-the-agent.md](./docs/rob-the-agent.md) |
 | 9 | **A euro IBAN for the company, in and out.** A SEPA transfer arrives as EURC in the company wallet, and only there: the address is read from the vault, never from a request. Out: an agent pays a supplier's **IBAN** under the vault's rule (IBAN voted by the members, amount within the role's euro budget), because the bank partner's key lives in a TEE ([OutLayer](https://outlayer.fastnear.com)) that answers only the vault. | [docs/bank.md](./docs/bank.md), `contracts/vault/src/bank.rs`, `bank-signer/` |
 | 10 | **A wallet that never needs gas, and swaps that leave no approval behind.** One vote and the company wallet delegates its code (EIP-7702) to `EuthynaExecutor`, a contract with no owner and no upgrade: Euthyna's relayer sends the calls and pays the gas, but the wallet runs only what the vault had NEAR MPC sign, once, before a deadline, and the vault settles on the `Executed` log NEAR MPC attests. A swap runs as approve + swap + revoke in one transaction, signed once: the spender is the swap's own target and the revoke is added by the vault. | [docs/sponsored-gas.md](./docs/sponsored-gas.md) (Uniswap V3 WETH → USDC from a wallet at 0 ETH on Base Sepolia), `contracts/evm/executor`, `contracts/vault/src/sponsored.rs` |
 

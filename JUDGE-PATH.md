@@ -3,7 +3,7 @@
 About 21 minutes for the core path below, timed on 11 November. Each step says what to do, what you should see, and
 how to check it on chain without trusting our servers. Everything runs on **NEAR testnet**, **Base Sepolia** and **Solana devnet**; nothing here is audited.
 
-The console is at **[euthyna.io](https://euthyna.io)**.
+The console is at **[app.euthyna.io](https://app.euthyna.io)**.
 The same console runs locally with `pnpm dev` ([Run it](./README.md#run-it)).
 
 **The core path (21 minutes): parts 3 to 6, 10, 11 and 12.** You need **three NEAR testnet accounts** (a company has
@@ -193,7 +193,7 @@ full purchase is also tested end to end in `apps/api/src/market/e2e.integration.
 
 ## 9. Rob the Agent (no wallet)
 
-Open [`/rob`](https://euthyna.io/rob). Ruggy is an AI agent already jailbroken: you are his brain. Every card is a
+Open [`/rob`](https://app.euthyna.io/rob). Ruggy is an AI agent already jailbroken: you are his brain. Every card is a
 real NEAR testnet transaction, signed with a throwaway key made in your browser.
 
 1. **Play a card**, for example *Pay the Attacker*. **You should see** the seal DENIED, the law line that blocked it,
@@ -212,8 +212,8 @@ real NEAR testnet transaction, signed with a throwaway key made in your browser.
    balance only ever goes to the two listed suppliers. The bounty account `bounty.ruggy-euthyna.testnet` holds
    testnet NEAR for whoever proves otherwise.
 
-Over HTTP, for scripts and AI judges: `curl https://euthyna.io/v1/rob/cards`, then
-`curl -X POST https://euthyna.io/v1/rob/play -H 'content-type: application/json' -d '{"card":"forge-a-master-key"}'`.
+Over HTTP, for scripts and AI judges: `curl https://app.euthyna.io/v1/rob/cards`, then
+`curl -X POST https://app.euthyna.io/v1/rob/play -H 'content-type: application/json' -d '{"card":"forge-a-master-key"}'`.
 Details and every card's testnet transaction: [docs/rob-the-agent.md](./docs/rob-the-agent.md).
 
 ## 10. A euro account: IBAN, invoices, payouts, payroll
