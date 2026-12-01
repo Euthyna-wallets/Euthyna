@@ -179,6 +179,16 @@ class MemoryActions {
     if (organizationId !== "acme" || accountId !== "a1") return null;
     return { signer, challenge: "00".repeat(32), request: { kind: "solana_message" as const, text: "x" } };
   }
+  async vetoRequest(organizationId: string, accountId: string, queueId: string, signer: string) {
+    if (organizationId !== "acme" || accountId !== "a1") return null;
+    this.calls.push({ method: "vetoRequest", input: { queueId, signer } });
+    return { queue_id: queueId, expires_at_ns: "1", challenge: "00".repeat(32), request: { kind: "solana_message" as const, text: "x" } };
+  }
+  async humanVeto(input: Record<string, unknown>) {
+    if (input.organizationId !== "acme" || input.accountId !== "a1") return null;
+    this.calls.push({ method: "humanVeto", input });
+    return { transaction: "t", queue_id: input.queueId as string, state: "vetoed" as const };
+  }
   async removeOwner(input: Record<string, unknown>) {
     return this.record("removeOwner", input);
   }
@@ -412,6 +422,16 @@ describe("public API v1", () => {
     expect((await threshold(JSON.stringify({ threshold: 2 }), "thresh-001")).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "setThreshold", input: { threshold: 2 } });
     expect((await threshold(JSON.stringify({ threshold: 0 }), "thresh-002")).status).toBe(400);
+    expect((await threshold(JSON.stringify({ threshold: 1, agents_alone: true }), "thresh-004")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "setThreshold", input: { threshold: 1, agentsAlone: true } });
+    // A person owner's veto: its request, then its signature, relayed.
+    const queue = "ab".repeat(32);
+    const solana = "solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu";
+    expect((await call("/accounts/a1/owner-vetoes/request", { method: "POST", key: admin, body: JSON.stringify({ queue_id: queue, signer: solana }) })).status).toBe(200);
+    expect((await call("/accounts/a1/owner-vetoes/request", { method: "POST", key: admin, body: JSON.stringify({ queue_id: "ab", signer: solana }) })).status).toBe(400);
+    expect((await call("/accounts/a1/owner-vetoes", { method: "POST", key: admin, body: JSON.stringify({ queue_id: queue, expires_at_ns: "1", owner_id: solana, signature: "c2ln" }) })).status).toBe(200);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "humanVeto", input: { queueId: queue, ownerId: solana } });
+    expect((await call("/accounts/a1/owner-vetoes", { method: "POST", key: reader, body: JSON.stringify({ queue_id: queue, expires_at_ns: "1", owner_id: solana, signature: "c2ln" }) })).status).toBe(403);
     expect((await call("/accounts/a1/threshold", { method: "PUT", key: reader, body: "{}", headers: { "idempotency-key": "thresh-003" } })).status).toBe(403);
     expect((await call("/accounts/a1/agents/ag-1/suspension", { method: "PUT", key: admin, headers: { "idempotency-key": "susp-0001" } })).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "suspend", input: { member: "agent-1.testnet" } });

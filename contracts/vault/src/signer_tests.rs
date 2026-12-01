@@ -494,10 +494,303 @@ fn vectors_for_the_sdk() {
         hex::encode(crate::signers::eip712_digest(VAULT, "Approve", &[7; 32]))
     );
     println!(
+        "VECTOR agents {}",
+        v.owner_challenge(
+            "ab".repeat(32),
+            U64(1_800_000_000_000_000_000),
+            OwnerAction::SetOwnersWithAgents {
+                owners: Owners {
+                    owners: vec![Wallet::near(1).signer(), Wallet::metamask(3).signer()],
+                    threshold: 1,
+                },
+                agents: crate::owners::OwnerAgents {
+                    agents: vec![Wallet::metamask(3).signer()],
+                    agents_alone: true,
+                },
+            }
+        )
+    );
+    println!("VECTOR veto {}", v.owner_veto_challenge([5; 32], U64(1_800_000_000_000_000_000)));
+    println!(
         "VECTOR recovery {}",
         v.recovery_challenge(Owners {
             owners: vec![Wallet::metamask(3).signer(), Wallet::passkey(4).signer()],
             threshold: 1
         })
+    );
+}
+
+// ---- Owners declared agents ----
+
+use crate::owners::OwnerAgents;
+
+/// Runs `action` signed by `wallets` (each a distinct owner), at `now`; panics as the vault does.
+fn act_as(
+    v: &mut Vault,
+    wallets: &[&Wallet],
+    action: OwnerAction,
+    seed: u8,
+    now: u64,
+) -> Option<Promise> {
+    let id = hex::encode([seed; 32]);
+    let c = challenge(v, &id, u64::MAX, &action);
+    let approvals = wallets.iter().map(|w| w.approve(c, Spoil::None)).collect();
+    context("relayer.testnet", now);
+    v.owner_act(id, U64(u64::MAX), action, approvals)
+}
+
+fn with_agents(owners: &[&Wallet], threshold: u32, agents: &[&Wallet], alone: bool) -> OwnerAction {
+    OwnerAction::SetOwnersWithAgents {
+        owners: Owners {
+            owners: owners.iter().map(|w| w.signer()).collect(),
+            threshold,
+        },
+        agents: OwnerAgents {
+            agents: agents.iter().map(|w| w.signer()).collect(),
+            agents_alone: alone,
+        },
+    }
+}
+
+fn refused(
+    v: &mut Vault,
+    wallets: &[&Wallet],
+    action: OwnerAction,
+    seed: u8,
+    now: u64,
+    error: &str,
+) {
+    panics(
+        std::panic::AssertUnwindSafe(|| {
+            drop(act_as(v, wallets, action, seed, now));
+        }),
+        error,
+    );
+}
+
+const DAYS3: u64 = 72 * 3_600;
+
+#[test]
+fn agents_deciding_alone_need_the_opt_in_a_person_and_72_hours() {
+    let (person, a1, a2) = (Wallet::near(1), Wallet::near(2), Wallet::near(3));
+    let mut v = vault(&[&person], 1);
+    // Two agents of three owners, two decide: the agents alone reach the threshold.
+    refused(
+        &mut v,
+        &[&person],
+        with_agents(&[&person, &a1, &a2], 2, &[&a1, &a2], false),
+        1,
+        2,
+        "ERR_AGENTS_ALONE_NOT_ALLOWED",
+    );
+    refused(
+        &mut v,
+        &[&person],
+        with_agents(&[&person, &a1, &a2], 2, &[&a1, &a2], true),
+        2,
+        2,
+        "ERR_AGENTS_ALONE_DELAY",
+    );
+    refused(
+        &mut v,
+        &[&person],
+        with_agents(&[&a1, &a2], 1, &[&a1, &a2], true),
+        3,
+        2,
+        "ERR_NO_HUMAN_OWNER",
+    );
+    // An agent is an owner, never twice.
+    refused(
+        &mut v,
+        &[&person],
+        with_agents(&[&person], 1, &[&a1], false),
+        4,
+        2,
+        "ERR_AGENT_NOT_AN_OWNER",
+    );
+    // With 72 hours first, and the opt-in, it is queued behind them.
+    act_as(
+        &mut v,
+        &[&person],
+        OwnerAction::SetOwnerDelay {
+            seconds: U64(DAYS3),
+        },
+        5,
+        3,
+    );
+    act_as(
+        &mut v,
+        &[&person],
+        with_agents(&[&person, &a1, &a2], 2, &[&a1, &a2], true),
+        6,
+        4,
+    );
+    let queued = v.list_rule_changes(None, Some(1))[0].clone();
+    assert!(matches!(
+        queued.change,
+        RuleChange::SetOwnersWithAgents { .. }
+    ));
+    assert_eq!(v.get_owners().unwrap().owners, vec![person.signer()]);
+    context("anyone.testnet", 4 + DAYS3 * 1_000_000_000);
+    drop(v.execute_rule_change(queued.queue_id));
+    assert_eq!(v.get_owner_agents().agents, vec![a1.signer(), a2.signer()]);
+    assert!(v.get_owner_agents().agents_alone);
+    let later = 10 + DAYS3 * 1_000_000_000;
+    // Now the agents cannot shorten the delay, drop the person, or name themselves guardians.
+    refused(
+        &mut v,
+        &[&a1, &a2],
+        OwnerAction::SetOwnerDelay {
+            seconds: U64(3_600),
+        },
+        7,
+        later,
+        "ERR_AGENTS_ALONE_DELAY",
+    );
+    refused(
+        &mut v,
+        &[&a1, &a2],
+        OwnerAction::SetOwners {
+            owners: Owners {
+                owners: vec![a1.signer(), a2.signer()],
+                threshold: 2,
+            },
+        },
+        8,
+        later,
+        "ERR_NO_HUMAN_OWNER",
+    );
+    let guardian = |w: &Wallet| OwnerAction::SetRecovery {
+        recovery: Some(RecoverySettings {
+            guardians: vec![Guardian::Key {
+                public_key: w.signer(),
+            }],
+            threshold: 1,
+            delay_seconds: U64(3_600),
+        }),
+    };
+    refused(
+        &mut v,
+        &[&a1, &a2],
+        guardian(&a1),
+        9,
+        later,
+        "ERR_GUARDIAN_IS_AN_AGENT",
+    );
+    // A plain change of owners keeps who is an agent: no laundering an agent into a person.
+    let stranger = Wallet::near(9);
+    act_as(
+        &mut v,
+        &[&a1, &a2],
+        OwnerAction::SetOwners {
+            owners: Owners {
+                owners: vec![person.signer(), a1.signer(), a2.signer(), stranger.signer()],
+                threshold: 2,
+            },
+        },
+        10,
+        later,
+    );
+    let entry = v.list_rule_changes(None, Some(1))[0].clone();
+    // An agent cannot veto it; the person can, alone, during the 72 hours.
+    let veto = |w: &Wallet, v: &Vault| {
+        let c: [u8; 32] = hex::decode(v.owner_veto_challenge(entry.queue_id, U64(u64::MAX)))
+            .unwrap()
+            .try_into()
+            .unwrap();
+        w.approve(c, Spoil::None)
+    };
+    let agent_veto = veto(&a1, &v);
+    panics(
+        std::panic::AssertUnwindSafe(|| v.human_veto(entry.queue_id, U64(u64::MAX), agent_veto)),
+        "ERR_AGENT_CANNOT_VETO",
+    );
+    let stranger_veto = veto(&stranger, &v);
+    panics(
+        std::panic::AssertUnwindSafe(|| v.human_veto(entry.queue_id, U64(u64::MAX), stranger_veto)),
+        "ERR_NOT_AN_OWNER",
+    );
+    let person_veto = veto(&person, &v);
+    context("relayer.testnet", later + 1);
+    v.human_veto(entry.queue_id, U64(u64::MAX), person_veto.clone());
+    assert_eq!(
+        v.list_rule_changes(None, Some(1))[0].state,
+        RuleChangeState::Vetoed
+    );
+    panics(
+        std::panic::AssertUnwindSafe(|| v.human_veto(entry.queue_id, U64(u64::MAX), person_veto)),
+        "ERR_RULE_NOT_QUEUED",
+    );
+    context("anyone.testnet", later + DAYS3 * 1_000_000_000);
+    panics(
+        std::panic::AssertUnwindSafe(|| drop(v.execute_rule_change(entry.queue_id))),
+        "",
+    );
+    assert_eq!(v.get_owners().unwrap().owners.len(), 3);
+}
+
+#[test]
+fn agents_below_the_threshold_change_nothing_and_a_guardian_is_never_declared_an_agent() {
+    let (person, a1) = (Wallet::near(1), Wallet::near(2));
+    let mut v = vault(&[&person], 1);
+    // One agent of two owners, two decide: no opt-in, no delay needed.
+    act_as(
+        &mut v,
+        &[&person],
+        with_agents(&[&person, &a1], 2, &[&a1], false),
+        1,
+        2,
+    );
+    assert_eq!(v.get_owner_agents().agents, vec![a1.signer()]);
+    // A plain threshold of one would let the agent decide alone: refused without the opt-in.
+    refused(
+        &mut v,
+        &[&person, &a1],
+        OwnerAction::SetOwners {
+            owners: Owners {
+                owners: vec![person.signer(), a1.signer()],
+                threshold: 1,
+            },
+        },
+        2,
+        3,
+        "ERR_AGENTS_ALONE_NOT_ALLOWED",
+    );
+    // A key guardian, then declared an agent: refused.
+    let g = Wallet::near(5);
+    act_as(
+        &mut v,
+        &[&person, &a1],
+        OwnerAction::SetRecovery {
+            recovery: Some(RecoverySettings {
+                guardians: vec![Guardian::Key {
+                    public_key: g.signer(),
+                }],
+                threshold: 1,
+                delay_seconds: U64(3_600),
+            }),
+        },
+        3,
+        3,
+    );
+    refused(
+        &mut v,
+        &[&person, &a1],
+        with_agents(&[&person, &a1, &g], 3, &[&a1, &g], false),
+        4,
+        4,
+        "ERR_GUARDIAN_IS_AN_AGENT",
+    );
+    // Nobody vetoes alone while the agents cannot decide alone.
+    let mut tmp = vault(&[&person], 1);
+    let id = [7u8; 32];
+    let c: [u8; 32] = hex::decode(tmp.owner_veto_challenge(id, U64(u64::MAX)))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let approval = person.approve(c, Spoil::None);
+    panics(
+        std::panic::AssertUnwindSafe(|| tmp.human_veto(id, U64(u64::MAX), approval)),
+        "ERR_AGENTS_NOT_ALONE",
     );
 }

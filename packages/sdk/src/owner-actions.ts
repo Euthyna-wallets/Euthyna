@@ -15,7 +15,18 @@ export type MultisigAction =
   | { SetOwners: { owners: { owners: string[]; threshold: number } } }
   | { SetOwnerDelay: { seconds: string } }
   | { SetRecovery: { recovery: RecoverySettings | null } }
-  | "CancelRecovery";
+  | "CancelRecovery"
+  | { SetOwnersWithAgents: { owners: { owners: string[]; threshold: number }; agents: OwnerAgents } };
+
+/**
+ * Which owners are agents, as declared (the vault cannot tell a person's key from an agent's).
+ * When they alone reach the threshold: `agents_alone`, a person among the owners and owner changes
+ * behind 72 hours, which that person may veto alone (`human_veto`).
+ */
+export interface OwnerAgents {
+  agents: string[];
+  agents_alone: boolean;
+}
 
 /** Who may recover the owners of a multisig vault (contracts/vault/src/recovery.rs). */
 export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
@@ -43,6 +54,7 @@ export interface MessagePayload {
 
 const DOMAIN = "euthyna:vault-owners:v1";
 const RECOVERY_DOMAIN = "euthyna:vault-recovery:v1";
+const VETO_DOMAIN = "euthyna:vault-owner-veto:v1";
 
 class Writer {
   private parts: number[] = [];
@@ -100,6 +112,15 @@ function action(writer: Writer, value: MultisigAction) {
     writer.u32(value.SetOwners.owners.threshold);
   } else if (value === "CancelRecovery") {
     writer.u8(4);
+  } else if ("SetOwnersWithAgents" in value) {
+    writer.u8(5);
+    const { owners, agents } = value.SetOwnersWithAgents;
+    writer.u32(owners.owners.length);
+    for (const key of owners.owners) publicKey(writer, key);
+    writer.u32(owners.threshold);
+    writer.u32(agents.agents.length);
+    for (const key of agents.agents) publicKey(writer, key);
+    writer.u8(agents.agents_alone ? 1 : 0);
   } else if ("SetOwnerDelay" in value) {
     writer.u8(2);
     writer.u64(BigInt(value.SetOwnerDelay.seconds));
@@ -153,6 +174,18 @@ export function checkOwnerPayload(inClear: OwnerActionInClear, payload: MessageP
   }
 }
 
+/** What a person owner signs to veto a queued owner change alone (`human_veto`). */
+export function ownerVetoChallenge(vault: string, queueId: Uint8Array | number[], expiresAtNs: bigint | number | string): Uint8Array {
+  const writer = new Writer();
+  writer.string(VETO_DOMAIN);
+  writer.string(vault);
+  const id = Uint8Array.from(queueId);
+  if (id.length !== 32) throw new Error("queue_id: 32 bytes");
+  writer.bytes(id);
+  writer.u64(BigInt(expiresAtNs));
+  return fromHex(sha256(writer.done()).slice(2));
+}
+
 /** The challenge guardians approve to make `owners` the owners, at the vault's recovery `nonce`. */
 export function recoveryChallenge(vault: string, nonce: bigint | number | string, owners: { owners: string[]; threshold: number }): Uint8Array {
   const writer = new Writer();
@@ -204,6 +237,11 @@ export function describeOwnerAction(value: MultisigAction): string[] {
     if (!recovery) return ["Remove the guardians: no recovery"];
     const names = recovery.guardians.map((guardian) => ("Key" in guardian ? guardian.Key.public_key : `the mailbox ${guardian.Email.identity.slice(0, 12)}… (ZK Email, ${guardian.Email.contract})`));
     return [`Guardians: ${names.join(", ")}; ${recovery.threshold} of ${names.length} may replace the owners after ${recovery.delay_seconds} s`];
+  }
+  if ("SetOwnersWithAgents" in value) {
+    const { owners, agents } = value.SetOwnersWithAgents;
+    const who = owners.owners.map((owner) => (agents.agents.includes(owner) ? `${owner} (agent)` : owner));
+    return [`Owners become ${who.join(", ")}; ${owners.threshold} of ${owners.owners.length} decide${agents.agents_alone ? "; the agents may decide alone (owner changes wait 72 h, a person may veto)" : ""}`];
   }
   if ("SetOwners" in value) {
     const { owners, threshold } = value.SetOwners.owners;

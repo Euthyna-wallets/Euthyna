@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 import { chequeChain } from "../market/near-market.js";
 import { relayAction } from "../market/cheque.js";
 import { ApiError } from "./errors.js";
-import { checkOwnerPayload, checkSignRequest, evmSignature, evmSigner, ownerChallenge, passkeyApproval, passkeySigner, signerProofChallenge, solanaApprovalMessage, solanaSigner, toBase58, type Approval, type SignRequest } from "@euthyna/sdk/owner-actions";
+import { checkOwnerPayload, checkSignRequest, type MultisigAction, evmSignature, evmSigner, ownerChallenge, passkeyApproval, passkeySigner, signerProofChallenge, solanaApprovalMessage, solanaSigner, toBase58, type Approval, type SignRequest } from "@euthyna/sdk/owner-actions";
 import { generateKeyPairSync, sign as nodeSign, type KeyObject } from "node:crypto";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 
@@ -45,7 +45,7 @@ const NEAR = 10n ** 24n;
 const BOND = NEAR / 10n;
 
 /** Just the tables the service touches, in memory. */
-function memoryDb(treasury: { id: string; organizationId: string; daoAccountId: string; vaultAccountId: string }) {
+function memoryDb(treasury: { id: string; organizationId: string; daoAccountId: string; vaultAccountId: string }, agentRows: { nearPublicKey: string; nearSealedPublicKey: string | null }[] = []) {
   const actions = new Map<string, Record<string, unknown>>();
   const matches = (row: Record<string, unknown>, where: Record<string, unknown>): boolean =>
     Object.entries(where).every(([key, value]) => {
@@ -59,7 +59,7 @@ function memoryDb(treasury: { id: string; organizationId: string; daoAccountId: 
       findFirst: async ({ where }: { where: Record<string, unknown> }) => (matches(treasury, where) ? treasury : null),
       update: async ({ data }: { data: Record<string, unknown> }) => Object.assign(treasury, data),
     },
-    agent: { findFirst: async () => null },
+    agent: { findFirst: async () => null, findMany: async () => agentRows },
     ownerAction: {
       create: async ({ data }: { data: Record<string, unknown> }) => {
         const row = { id: randomUUID(), proposalId: null, proposingSince: null, transactions: [], failure: null, createdAt: new Date(), ...data };
@@ -432,7 +432,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     };
     const settle = () => new Promise((done) => setTimeout(done, 2_500));
 
-    expect(await service.ownersOf("acme", "acc-m")).toEqual({ multisig: ids.vault, threshold: 2, owners: [pk(keys.alice), pk(keys.bob)].map((id) => ({ id, kind: "wallet", label: id, address: id, signer_kind: "near" })), owner_change_delay_seconds: 0 });
+    expect(await service.ownersOf("acme", "acc-m")).toEqual({ multisig: ids.vault, threshold: 2, owners: [pk(keys.alice), pk(keys.bob)].map((id) => ({ id, kind: "wallet", label: id, address: id, signer_kind: "near", member_kind: "human" })), owner_change_delay_seconds: 0, agents_alone: false });
     // A role, approved by both: one transaction, after both signatures.
     const role = (await service.create({ ...base, kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", roleWriteSchema.parse({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } })) }))!;
     expect(role).toMatchObject({ status: "awaiting_signatures", threshold: 2, multisig: ids.vault });
@@ -619,7 +619,8 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       emailRecovery: null,
     };
     const treasury = { id: "acc-w", organizationId: "acme", daoAccountId: ids.vault, vaultAccountId: ids.vault };
-    const service = new OwnerActions(memoryDb(treasury), chain, () => new Date(), () => {});
+    const agentRows: { nearPublicKey: string; nearSealedPublicKey: string | null }[] = [];
+    const service = new OwnerActions(memoryDb(treasury, agentRows), chain, () => new Date(), () => {});
     const base = { organizationId: "acme", accountId: "acc-w", keyId: "k" };
     const decide = async (action: ActionView, wallets: Wallet[]) => {
       let current = action;
@@ -712,5 +713,34 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     expect((await decide((await service.cancelRecovery(base))!, [evm])).status).toBe("executed");
     expect((await service.recoveryOf("acme", "acc-w"))!.pending).toMatchObject({ state: "vetoed" });
     expect((await service.ownersOf("acme", "acc-w"))!.owners.map((owner) => owner.id)).toEqual([pass.signer, sol.signer, evm.signer, second.signer]);
+
+    // An agent of the organization becomes an owner: the vault holds it as one (a declaration).
+    const agent = KeyPair.fromRandom("ed25519");
+    agentRows.push({ nearPublicKey: agent.getPublicKey().toString(), nearSealedPublicKey: null });
+    expect((await decide((await service.setThreshold({ ...base, threshold: 2 }))!, [evm])).status).toBe("executed");
+    const agentProof = (await service.signerProofRequest("acme", "acc-w", agent.getPublicKey().toString())) as { request: Extract<SignRequest, { kind: "message" }> };
+    const nep413 = (payload: Extract<SignRequest, { kind: "message" }>, key: KeyPair) =>
+      Buffer.from(key.sign(createHash("sha256").update(serializeNep413({ message: payload.message, recipient: payload.recipient, nonce: Buffer.from(payload.nonce, "base64") })).digest()).signature).toString("base64");
+    const addAgent = (await service.addSigner({ ...base, signer: agent.getPublicKey().toString(), proof: { signature: nep413(agentProof.request, agent) } }))!;
+    expect(addAgent.owner_action?.action).toHaveProperty("SetOwnersWithAgents");
+    expect((await decide(addAgent, [evm, pass])).status).toBe("executed");
+    const withAgent = (await service.ownersOf("acme", "acc-w"))!;
+    expect(withAgent.owners.map((owner) => ("member_kind" in owner ? owner.member_kind : null))).toEqual(["human", "human", "human", "human", "agent"]);
+    // The agent alone would reach a threshold of one: refused without the opt-in, then without 72 h.
+    await expect(service.setThreshold({ ...base, threshold: 1 })).rejects.toMatchObject({ code: "agents_alone_required" });
+    await expect(service.setThreshold({ ...base, threshold: 1, agentsAlone: true })).rejects.toMatchObject({ code: "owner_delay_too_short" });
+    // The vault refuses it too, should anyone ask it directly.
+    const direct = { vault: ids.vault, action_id: "7a".repeat(32), expires_at_ns: String(now() + 600_000_000_000n), action: { SetOwnersWithAgents: { owners: { owners: withAgent.owners.map((owner) => owner.id), threshold: 1 }, agents: { agents: [agent.getPublicKey().toString()], agents_alone: true } } } as MultisigAction };
+    const directChallenge = Buffer.from(ownerChallenge(direct)).toString("hex");
+    const directApprovals = await Promise.all([evm, pass].map(async (wallet) => {
+      const request = (await import("@euthyna/sdk/owner-actions")).signRequest(wallet.signer, ids.vault, directChallenge, "m");
+      const signed = await wallet.sign(request);
+      return wallet === pass
+        ? { public_key: pass.signer, message: "", signature: (await import("@euthyna/sdk/owner-actions")).passkeySignature(Buffer.from(signed.signature, "base64")), authenticator_data: (signed as { authenticator_data: string }).authenticator_data, client_data_json: (signed as { client_data_json: string }).client_data_json }
+        : { public_key: evm.signer, message: "m", signature: evmSignature(signed.signature) };
+    }));
+    expect((await ownerAct({ action_id: direct.action_id, expires_at_ns: direct.expires_at_ns, action: direct.action, approvals: directApprovals })).failure).toBe("ERR_AGENTS_ALONE_DELAY");
+    // A guardian is a person: an agent's key is refused.
+    await expect(service.setRecovery({ ...base, recovery: { guardians: [{ kind: "key", public_key: agent.getPublicKey().toString() }], threshold: 1, delay_seconds: 3_600 } })).rejects.toMatchObject({ code: "guardian_is_an_agent" });
   }, 600_000);
 });

@@ -698,12 +698,111 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 20
+                agents_alone:
+                  type: boolean
+                  description: |
+                    Allow the owners that are agents to reach the threshold
+                    alone. Refused (`agents_alone_required`) when they would
+                    and it is not said; also refused without a person among
+                    the owners (`human_owner_required`) or while owner changes
+                    wait less than 72 h (`owner_delay_too_short`).
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/owner-vetoes/request:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Owners]
+      operationId: ownerVetoRequest
+      summary: What a person owner signs to veto a queued owner change alone
+      description: |
+        While the owners that are agents reach the threshold alone, any one
+        owner who is a person may veto, alone, a change of the owners, their
+        delay or the guardians waiting for its delay (at least 72 h). The
+        request is the veto's challenge in the owner's wallet form; it
+        expires in 15 minutes.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [queue_id, signer]
+              properties:
+                queue_id:
+                  type: string
+                  description: The queued change, 32 bytes hex.
+                signer:
+                  $ref: '#/components/schemas/Signer'
+      responses:
+        '200':
+          description: The veto to sign
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queue_id, expires_at_ns, challenge, request]
+                properties:
+                  queue_id:
+                    type: string
+                  expires_at_ns:
+                    type: string
+                  challenge:
+                    type: string
+                  request:
+                    $ref: '#/components/schemas/Payload'
+        4XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/owner-vetoes:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Owners]
+      operationId: ownerVeto
+      summary: Send a person owner's veto (Euthyna pays the gas)
+      description: |
+        The vault checks the signature itself, that the signer is an owner
+        not declared an agent, and that the change is an owner change it
+        queued. `agent_cannot_veto` (403), `relay_refused` (422).
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [queue_id, expires_at_ns, owner_id, signature]
+              properties:
+                queue_id:
+                  type: string
+                expires_at_ns:
+                  type: string
+                owner_id:
+                  $ref: '#/components/schemas/Signer'
+                signature:
+                  type: string
+                authenticator_data:
+                  type: string
+                client_data_json:
+                  type: string
+      responses:
+        '200':
+          description: Vetoed
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+        4XX:
           $ref: '#/components/responses/Error'
 
   /v1/actions/{action_id}:
@@ -2027,6 +2126,9 @@ components:
           const: signer
         signer:
           $ref: '#/components/schemas/Signer'
+        agents_alone:
+          type: boolean
+          description: As for `PUT threshold`, when the new owner is an agent's key.
         proof:
           type: object
           additionalProperties: false
@@ -2088,6 +2190,18 @@ components:
                 type: string
                 enum: [near, evm, solana, passkey]
                 description: When the vault is its own multisig, how this owner signs.
+              member_kind:
+                type: string
+                enum: [human, agent]
+                description: |
+                  When the vault is its own multisig: whether the vault holds
+                  this owner as an agent. It is a declaration (an owner is an
+                  agent when Euthyna knows its key as an agent's, and the
+                  owners approved the change that said so): a key on chain
+                  cannot prove whether a person or an agent holds it.
+        agents_alone:
+          type: boolean
+          description: Whether the owners let the agents among them reach the threshold alone.
 
     Action:
       type: object

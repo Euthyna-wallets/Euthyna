@@ -80,6 +80,19 @@ fn read_u64(key: &[u8]) -> u64 {
         .unwrap_or(0)
 }
 
+pub(crate) fn current_settings() -> Option<RecoverySettings> {
+    settings()
+}
+
+/// A guardian is never an owner declared an agent.
+pub(crate) fn refuse_agent_guardians(value: &RecoverySettings, agents: &[Signer]) {
+    for guardian in &value.guardians {
+        if let Guardian::Key { public_key } = guardian {
+            require!(!agents.contains(public_key), "ERR_GUARDIAN_IS_AN_AGENT");
+        }
+    }
+}
+
 fn settings() -> Option<RecoverySettings> {
     env::storage_read(KEY_SETTINGS).map(|bytes| {
         borsh::from_slice(&bytes).unwrap_or_else(|_| env::panic_str("ERR_RECOVERY_STATE"))
@@ -121,6 +134,7 @@ pub(crate) fn store_settings(value: Option<RecoverySettings>) {
     match value {
         Some(value) => {
             validate_settings(&value);
+            refuse_agent_guardians(&value, &crate::owners::owner_agents().agents);
             env::storage_write(KEY_SETTINGS, &borsh::to_vec(&value).unwrap());
         }
         None => {
@@ -270,6 +284,12 @@ impl Vault {
             ));
             return None;
         }
+        // The owners it would make: refused now rather than when due.
+        crate::owners::validate_members(
+            &owners,
+            &crate::owners::kept_agents(&owners),
+            crate::owners::owner_delay_seconds(),
+        );
         env::storage_remove(&approvals_key(challenge));
         env::storage_write(KEY_NONCE, &(read_u64(KEY_NONCE) + 1).to_le_bytes());
         let queued = self.enqueue_rule_change_after(

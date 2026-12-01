@@ -485,6 +485,12 @@ pub enum RuleChange {
     SetRecovery {
         recovery: Option<crate::recovery::RecoverySettings>,
     },
+    /// The owners, the threshold and which of them are agents. Queued only by `owner_act`, behind
+    /// the owners' delay, under the council's veto (and a person owner's, `human_veto`).
+    SetOwnersWithAgents {
+        owners: crate::owners::Owners,
+        agents: crate::owners::OwnerAgents,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

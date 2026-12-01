@@ -4,7 +4,7 @@ import { hashTypedData, sha256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 
-import { checkSignRequest, ownerChallenge, recoveryChallenge, type MultisigAction } from "./owner-actions.js";
+import { checkSignRequest, describeOwnerAction, ownerChallenge, ownerVetoChallenge, recoveryChallenge, type MultisigAction } from "./owner-actions.js";
 import {
   eip712Approval,
   eip712Digest,
@@ -50,6 +50,10 @@ describe("signers, as the vault reads them", () => {
   it("computes the vault's challenges and EIP-712 digest", () => {
     expect(hex(ownerChallenge({ vault, action_id: "ab".repeat(32), expires_at_ns: "1800000000000000000", action: owners }))).toBe("b0f882d331c909391864974365f05a3d200e34e76dcd915fd83a06b2fce0d019");
     expect(hex(recoveryChallenge(vault, 0, { owners: [evmSigner(metamask.address), passkey], threshold: 1 }))).toBe("cd244c0361e66029bb26c74f003893b344657520a49947a0a776285e6b2c882d");
+    const agents: MultisigAction = { SetOwnersWithAgents: { owners: { owners: [near, evmSigner(metamask.address)], threshold: 1 }, agents: { agents: [evmSigner(metamask.address)], agents_alone: true } } };
+    expect(hex(ownerChallenge({ vault, action_id: "ab".repeat(32), expires_at_ns: "1800000000000000000", action: agents }))).toBe("13931f0bd07ef18c091cf1e79acd7748b5450eec54da27e36ccd868ec5ef07c0");
+    expect(describeOwnerAction(agents)[0]).toMatch(/0x3325.* \(agent\); 1 of 2 decide; the agents may decide alone/);
+    expect(hex(ownerVetoChallenge(vault, new Array(32).fill(5), "1800000000000000000"))).toBe("66d2445d81a485d1e0b9989806a010446f84949c64865dc598b674002a8b9611");
     const challenge = "07".repeat(32);
     expect(hex(eip712Digest(vault, "Approve", challenge))).toBe("86cb95543e65eb834caae5229147cfb140e28134f4debf81228ae17df28fbde5");
     // What MetaMask hashes (eth_signTypedData_v4) is the same digest.

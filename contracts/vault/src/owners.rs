@@ -22,6 +22,11 @@ const DOMAIN: &str = "euthyna:vault-owners:v1";
 const KEY_OWNERS: &[u8] = b"own:s";
 const KEY_USED: &[u8] = b"own:u:";
 const KEY_DELAY: &[u8] = b"own:d";
+const KEY_AGENTS: &[u8] = b"own:a";
+const VETO_DOMAIN: &str = "euthyna:vault-owner-veto:v1";
+/// When agents alone reach the threshold, owner changes wait at least this long, so that a human
+/// owner can veto them (`human_veto`).
+pub const AGENTS_ALONE_MIN_DELAY_SECONDS: u64 = 72 * 3_600;
 /// The longest an owner change may wait.
 const MAX_DELAY_SECONDS: u64 = 90 * 86_400;
 const MAX_OWNERS: usize = 20;
@@ -46,6 +51,17 @@ const OWNER_METHODS: [&str; 6] = [
 pub struct Owners {
     pub owners: Vec<Signer>,
     pub threshold: u32,
+}
+
+/// Which owners are agents (AI agents' keys), as declared by whoever proposed the owners: the vault
+/// cannot tell a person's key from an agent's, so this is a declaration the owners approve, not a
+/// proof. When the agents alone reach the threshold, the owners must have said so (`agents_alone`),
+/// at least one owner is a person, and owner changes wait at least 72 hours.
+#[near(serializers = [borsh, json])]
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct OwnerAgents {
+    pub agents: Vec<Signer>,
+    pub agents_alone: bool,
 }
 
 /// A call to this vault, as its owner, with no deposit.
@@ -75,6 +91,8 @@ pub enum OwnerAction {
     },
     /// Cancels the recovery waiting for its delay, at once.
     CancelRecovery,
+    /// Replaces the owners, the threshold and which owners are agents; behind the owners' delay.
+    SetOwnersWithAgents { owners: Owners, agents: OwnerAgents },
 }
 
 #[derive(BorshSerialize)]
@@ -116,18 +134,88 @@ pub(crate) fn validate_owners(owners: &Owners) {
     );
 }
 
+pub(crate) fn owner_agents() -> OwnerAgents {
+    read(KEY_AGENTS).unwrap_or_default()
+}
+
+/// The agents a plain change of owners keeps: those still owners, with the same opt-in.
+pub(crate) fn kept_agents(owners: &Owners) -> OwnerAgents {
+    let current = owner_agents();
+    OwnerAgents {
+        agents: current
+            .agents
+            .into_iter()
+            .filter(|agent| owners.owners.contains(agent))
+            .collect(),
+        agents_alone: current.agents_alone,
+    }
+}
+
+fn agents_decide_alone(owners: &Owners, agents: &OwnerAgents) -> bool {
+    !agents.agents.is_empty() && agents.agents.len() as u32 >= owners.threshold
+}
+
+/// Refuses owners whose agents could decide alone without the owners' opt-in, without a person
+/// among the owners or without 72 hours for that person to veto; and an agent as a guardian.
+pub(crate) fn validate_members(owners: &Owners, agents: &OwnerAgents, delay_seconds: u64) {
+    for (index, agent) in agents.agents.iter().enumerate() {
+        require!(owners.owners.contains(agent), "ERR_AGENT_NOT_AN_OWNER");
+        require!(
+            !agents.agents[..index].contains(agent),
+            "ERR_DUPLICATE_AGENT"
+        );
+    }
+    if agents_decide_alone(owners, agents) {
+        require!(agents.agents_alone, "ERR_AGENTS_ALONE_NOT_ALLOWED");
+        require!(
+            owners.owners.len() > agents.agents.len(),
+            "ERR_NO_HUMAN_OWNER"
+        );
+        require!(
+            delay_seconds >= AGENTS_ALONE_MIN_DELAY_SECONDS,
+            "ERR_AGENTS_ALONE_DELAY"
+        );
+    }
+    if let Some(recovery) = crate::recovery::current_settings() {
+        crate::recovery::refuse_agent_guardians(&recovery, &agents.agents);
+    }
+}
+
 pub(crate) fn store_owners(owners: &Owners) {
+    store_owners_with_agents(owners, &kept_agents(owners));
+}
+
+pub(crate) fn store_owners_with_agents(owners: &Owners, agents: &OwnerAgents) {
     validate_owners(owners);
+    validate_members(owners, agents, owner_delay_seconds());
     env::storage_write(KEY_OWNERS, &borsh::to_vec(owners).unwrap());
+    if agents.agents.is_empty() && !agents.agents_alone {
+        env::storage_remove(KEY_AGENTS);
+    } else {
+        env::storage_write(KEY_AGENTS, &borsh::to_vec(agents).unwrap());
+    }
+}
+
+/// Whether the owners' agents alone reach the threshold now.
+pub(crate) fn agents_alone_now() -> bool {
+    read::<Owners>(KEY_OWNERS).is_some_and(|owners| agents_decide_alone(&owners, &owner_agents()))
 }
 
 pub(crate) fn store_delay(seconds: u64) {
-    require!(seconds <= MAX_DELAY_SECONDS, "ERR_OWNER_DELAY");
+    check_delay(seconds);
     env::storage_write(KEY_DELAY, &seconds.to_le_bytes());
     env::log_str(&format!("OMNIROLES_OWNER_DELAY:{seconds}"));
 }
 
-fn owner_delay_seconds() -> u64 {
+fn check_delay(seconds: u64) {
+    require!(seconds <= MAX_DELAY_SECONDS, "ERR_OWNER_DELAY");
+    require!(
+        !agents_alone_now() || seconds >= AGENTS_ALONE_MIN_DELAY_SECONDS,
+        "ERR_AGENTS_ALONE_DELAY"
+    );
+}
+
+pub(crate) fn owner_delay_seconds() -> u64 {
     env::storage_read(KEY_DELAY)
         .map(|bytes| {
             u64::from_le_bytes(
@@ -245,17 +333,25 @@ impl Vault {
             }
             OwnerAction::SetOwners { owners } => {
                 validate_owners(&owners);
+                validate_members(&owners, &kept_agents(&owners), owner_delay_seconds());
                 self.owner_change(RuleChange::SetOwners { owners });
                 None
             }
+            OwnerAction::SetOwnersWithAgents { owners, agents } => {
+                validate_owners(&owners);
+                validate_members(&owners, &agents, owner_delay_seconds());
+                self.owner_change(RuleChange::SetOwnersWithAgents { owners, agents });
+                None
+            }
             OwnerAction::SetOwnerDelay { seconds } => {
-                require!(seconds.0 <= MAX_DELAY_SECONDS, "ERR_OWNER_DELAY");
+                check_delay(seconds.0);
                 self.owner_change(RuleChange::SetOwnerDelay { seconds });
                 None
             }
             OwnerAction::SetRecovery { recovery } => {
                 if let Some(recovery) = &recovery {
                     crate::recovery::validate_settings(recovery);
+                    crate::recovery::refuse_agent_guardians(recovery, &owner_agents().agents);
                 }
                 self.owner_change(RuleChange::SetRecovery { recovery });
                 None
@@ -265,6 +361,74 @@ impl Vault {
                 None
             }
         }
+    }
+
+    /// Which owners are agents (declared), and whether the owners let them decide alone.
+    pub fn get_owner_agents(&self) -> OwnerAgents {
+        owner_agents()
+    }
+
+    /// What a person owner signs to veto a queued owner change (hex): see `human_veto`.
+    pub fn owner_veto_challenge(&self, queue_id: QueueId, expires_at_ns: U64) -> String {
+        hex::encode(veto_challenge(&queue_id, expires_at_ns.0))
+    }
+
+    /// While the agents alone reach the threshold, any one owner who is a person vetoes a change
+    /// of the owners, their delay or the guardians waiting for its delay, by its own signature.
+    pub fn human_veto(&mut self, queue_id: QueueId, expires_at_ns: U64, approval: OwnerApproval) {
+        let owners: Owners =
+            read(KEY_OWNERS).unwrap_or_else(|| env::panic_str("ERR_NOT_A_MULTISIG"));
+        require!(
+            self.owner_id == env::current_account_id(),
+            "ERR_NOT_A_MULTISIG"
+        );
+        require!(agents_alone_now(), "ERR_AGENTS_NOT_ALONE");
+        require!(
+            env::block_timestamp() < expires_at_ns.0,
+            "ERR_ACTION_EXPIRED"
+        );
+        require!(
+            owners.owners.contains(&approval.public_key),
+            "ERR_NOT_AN_OWNER"
+        );
+        require!(
+            !owner_agents().agents.contains(&approval.public_key),
+            "ERR_AGENT_CANNOT_VETO"
+        );
+        let vault = env::current_account_id();
+        approval.public_key.verify(
+            &approval,
+            veto_challenge(&queue_id, expires_at_ns.0),
+            vault.as_str(),
+        );
+        let mut entry = self
+            .rule_changes
+            .get(&queue_id)
+            .cloned()
+            .unwrap_or_else(|| env::panic_str("ERR_RULE_CHANGE_NOT_FOUND"));
+        require!(
+            entry.state == RuleChangeState::Queued,
+            "ERR_RULE_NOT_QUEUED"
+        );
+        require!(
+            entry.proposed_by == vault
+                && matches!(
+                    entry.change,
+                    RuleChange::SetOwners { .. }
+                        | RuleChange::SetOwnersWithAgents { .. }
+                        | RuleChange::SetOwnerDelay { .. }
+                        | RuleChange::SetRecovery { .. }
+                ),
+            "ERR_NOT_AN_OWNER_CHANGE"
+        );
+        entry.state = RuleChangeState::Vetoed;
+        entry.vetoed_by = Some(vault);
+        self.rule_changes.insert(queue_id, entry);
+        env::log_str(&format!(
+            "OMNIROLES_OWNER_VETO:{}:{}",
+            hex::encode(queue_id),
+            approval.public_key
+        ));
     }
 
     /// How long a change to the owners waits, in seconds (0: at once).
@@ -331,6 +495,28 @@ impl Vault {
             .unwrap(),
         )
     }
+}
+
+#[derive(BorshSerialize)]
+#[borsh(crate = "near_sdk::borsh")]
+struct VetoChallenge<'a> {
+    domain: &'a str,
+    vault: &'a str,
+    queue_id: QueueId,
+    expires_at_ns: u64,
+}
+
+fn veto_challenge(queue_id: &QueueId, expires_at_ns: u64) -> [u8; 32] {
+    let vault = env::current_account_id();
+    env::sha256_array(
+        borsh::to_vec(&VetoChallenge {
+            domain: VETO_DOMAIN,
+            vault: vault.as_str(),
+            queue_id: *queue_id,
+            expires_at_ns,
+        })
+        .unwrap(),
+    )
 }
 
 #[cfg(test)]
