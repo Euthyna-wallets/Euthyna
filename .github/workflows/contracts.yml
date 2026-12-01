@@ -71,9 +71,12 @@ jobs:
           set -o pipefail
           # A test file whose sandbox stopped answering (seen in CI only, never twice in a row) runs once
           # more on its own; a test that fails again fails the job. Both runs are in the summary.
-          cargo test -p tests --tests --no-fail-fast -- --test-threads=1 2>&1 | tee /tmp/sandbox-results.log || true
+          first=0
+          cargo test -p tests --tests --no-fail-fast -- --test-threads=1 2>&1 | tee /tmp/sandbox-results.log || first=1
           failed=$(grep -o 'to rerun pass `-p tests --test [a-z_]*`' /tmp/sandbox-results.log | awk '{print $NF}' | tr -d '`' | sort -u)
+          # A failure that names no test file (a build error) is not retried.
           status=0
+          [ "$first" = 0 ] || [ -n "$failed" ] || status=1
           for test in $failed; do
             echo "::warning::$test failed; running it once more on its own"
             echo "Running retry of $test" >> /tmp/sandbox-results.log
