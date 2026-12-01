@@ -154,6 +154,62 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/accounts/creation-request:
+    post:
+      tags: [Accounts]
+      operationId: creationRequest
+      summary: What an owner that is not a NEAR account signs to own a new account
+      description: |
+        For an owner that is an EVM or Solana wallet or a key on a person's
+        device: the request its wallet signs, in its own form (EIP-712 typed
+        data, a Solana text, a WebAuthn challenge). It is the new vault's proof
+        challenge for this signer, bound to the creation challenge: a proof
+        serves once, for this account only. The signature then goes in
+        `owners[]` of `POST /v1/accounts` as `{ kind: signer, signer, signature }`.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, challenge, signer]
+              properties:
+                name:
+                  type: string
+                  maxLength: 64
+                challenge:
+                  type: string
+                  description: From `POST /v1/accounts/creation-challenge`.
+                signer:
+                  type: string
+                  description: 'evm:0x…, solana:<base58> or passkey:<rp id>:<base64url key>'
+      responses:
+        '200':
+          description: The request to sign
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [signer, request]
+                properties:
+                  signer:
+                    type: string
+                    description: The signer in its canonical form.
+                  request:
+                    description: One of the signing forms of `Payload` (typed data, a Solana text, WebAuthn), without `owner_id`.
+                    type: object
+                    required: [kind]
+                    properties:
+                      kind:
+                        type: string
+                        enum: [typed_data, solana_message, webauthn]
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
   /v1/accounts/creation-challenge:
     post:
       tags: [Accounts]
@@ -2102,21 +2158,42 @@ components:
           minItems: 1
           maxItems: 20
           items:
-            type: object
-            additionalProperties: false
-            required: [kind, address, public_key, signature]
-            properties:
-              kind:
-                const: wallet
-              address:
-                type: string
-                description: The owner's wallet address.
-              public_key:
-                type: string
-                description: ed25519:…, a full-access key of the account
-              signature:
-                type: string
-                description: NEP-413 signature, base64
+            oneOf:
+              - type: object
+                additionalProperties: false
+                description: A NEAR account, proved with NEP-413.
+                required: [kind, address, public_key, signature]
+                properties:
+                  kind:
+                    const: wallet
+                  address:
+                    type: string
+                    description: The owner's NEAR account.
+                  public_key:
+                    type: string
+                    description: ed25519:…, a full-access key of the account
+                  signature:
+                    type: string
+                    description: NEP-413 signature, base64
+              - type: object
+                additionalProperties: false
+                description: An EVM or Solana wallet or a key on a person's device, proved over `POST /v1/accounts/creation-request`.
+                required: [kind, signer, signature]
+                properties:
+                  kind:
+                    const: signer
+                  signer:
+                    type: string
+                    description: 'evm:0x…, solana:<base58> or passkey:<rp id>:<base64url key>'
+                  signature:
+                    type: string
+                    description: As the wallet returned it (0x hex for EVM, base64 otherwise).
+                  authenticator_data:
+                    type: string
+                    description: A device key's authenticator data, base64.
+                  client_data_json:
+                    type: string
+                    description: A device key's client data, base64.
         threshold:
           type: integer
           minimum: 1

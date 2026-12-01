@@ -4,13 +4,14 @@
  * Developers and Settings. Visual reference: the Klaros Console design system.
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 
 import { authClient } from "../auth.js";
 import { WalletProvider, useWallets } from "../lib/wallet-context.js";
 import { setDemoWalletScope } from "../lib/wallet-store.js";
 import { AccountProvider, useAccounts } from "./account-context.js";
+import { chooseKind, lastKind, type SignerKind } from "./identity.js";
 import { usePendingCount } from "./pending.js";
 import { Button } from "./ui.js";
 
@@ -24,18 +25,47 @@ export const NAV: Array<{ label?: string; items: Array<{ to: string; label: stri
   { items: [{ to: "/settings", label: "Settings" }] },
 ];
 
+const SIGNING: Array<{ kind: SignerKind; label: string }> = [
+  { kind: "evm", label: "MetaMask or Rabby" },
+  { kind: "solana", label: "Phantom" },
+  { kind: "near", label: "NEAR wallet" },
+  { kind: "device", label: "Key on this device" },
+];
+
+/** The wallet owner actions are signed with: by default the one the person signed in with. */
 function WalletControl() {
   const wallets = useWallets();
+  const [kind, setKind] = useState<SignerKind>(lastKind() ?? "near");
   return (
     <div className="kl-row" aria-label="Signing wallet">
-      <span className="kl-label">Wallet</span>
-      {wallets.nearConnected && wallets.nearAccountId ? (
-        <span className="kl-code">{wallets.nearAccountId}</span>
-      ) : (
-        <Button size="small" disabled={wallets.connecting} onClick={() => void wallets.connectNear()}>
-          Connect wallet
-        </Button>
-      )}
+      <label className="kl-row">
+        <span className="kl-label">Sign with</span>
+        <select
+          className="kl-select"
+          style={{ width: "auto", minHeight: 32 }}
+          value={kind}
+          onChange={(event) => {
+            const next = event.target.value as SignerKind;
+            chooseKind(next);
+            setKind(next);
+          }}
+        >
+          {SIGNING.map((item) => (
+            <option key={item.kind} value={item.kind}>
+              {item.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {kind === "near" ? (
+        wallets.nearConnected && wallets.nearAccountId ? (
+          <span className="kl-code">{wallets.nearAccountId}</span>
+        ) : (
+          <Button size="small" disabled={wallets.connecting} onClick={() => void wallets.connectNear()}>
+            Connect
+          </Button>
+        )
+      ) : null}
     </div>
   );
 }

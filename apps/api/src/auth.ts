@@ -1,11 +1,16 @@
+import { randomBytes } from "node:crypto";
+
 import { apiKey } from "@better-auth/api-key";
+import { passkey } from "@better-auth/passkey";
 import { prismaAdapter } from "@better-auth/prisma-adapter";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
-import { organization } from "better-auth/plugins";
+import { organization, siwe } from "better-auth/plugins";
+import { verifyMessage } from "viem";
 import type { PrismaClient } from "@euthyna/db";
 
 import type { Env } from "./env.js";
 import { nearSignIn, type NearSignInOptions } from "./near-auth.js";
+import { solanaSignIn } from "./solana-auth.js";
 
 export const AGENT_API_KEY_CONFIG_ID = "agent";
 
@@ -34,8 +39,24 @@ export interface MandateAuth {
 
 export type AuthEnvironment = Pick<Env, "BETTER_AUTH_SECRET" | "BETTER_AUTH_URL" | "CONSOLE_ORIGIN">;
 
+/** An ERC-4361 nonce: 24 alphanumeric characters from 16 random bytes. */
+export function siweNonce(): string {
+  return randomBytes(16).toString("hex").slice(0, 24);
+}
+
 /**
- * People sign in with their NEAR wallet (see near-auth.ts); agents use API keys.
+ * The relying party of keys made on a person's device: the parent domain of the console
+ * (app.euthyna.io gives euthyna.io), so the same key works on every Euthyna name; localhost as is.
+ */
+export function deviceKeyRpId(consoleOrigin: string): string {
+  const host = new URL(consoleOrigin).hostname;
+  const labels = host.split(".");
+  return labels.length > 2 ? labels.slice(-2).join(".") : host;
+}
+
+/**
+ * People sign in with their wallet (NEAR, NEP-413 in near-auth.ts; EVM, EIP-4361; Solana in
+ * solana-auth.ts) or a key on their device they added once signed in; agents use API keys.
  * The console is served from its own origin; the API origin only hosts `/api/auth`.
  */
 export function buildAuthOptions(
@@ -53,6 +74,16 @@ export function buildAuthOptions(
     plugins: [
       organization(),
       ...(near ? [nearSignIn(near)] : []),
+      siwe({
+        domain: new URL(env.CONSOLE_ORIGIN).host,
+        anonymous: true,
+        getNonce: async () => siweNonce(),
+        verifyMessage: async ({ message, signature, address }) =>
+          verifyMessage({ address: address as `0x${string}`, message, signature: signature as `0x${string}` }).catch(() => false),
+      }),
+      solanaSignIn({ origin: env.CONSOLE_ORIGIN }),
+      // Added once signed in (Settings, Security): a key never opens a first session by itself.
+      passkey({ rpID: deviceKeyRpId(env.CONSOLE_ORIGIN), rpName: "Euthyna", origin: env.CONSOLE_ORIGIN }),
       apiKey({
         configId: AGENT_API_KEY_CONFIG_ID,
         references: "user",

@@ -27,9 +27,46 @@ model User {
   invitations      Invitation[]
   agent            Agent?                  @relation("AgentIdentity")
   nearSponsorships NearWalletSponsorship[]
+  walletAddresses  WalletAddress[]
+  passkeys         Passkey[]
 
   @@unique([email])
   @@map("user")
+}
+
+/// An EVM wallet a person signs in with (Better Auth's siwe plugin, EIP-4361).
+model WalletAddress {
+  id        String   @id
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  address   String
+  chainId   Int
+  isPrimary Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+  @@index([address])
+  @@map("walletAddress")
+}
+
+/// A key on a person's device they sign in with (Better Auth's passkey plugin, WebAuthn).
+model Passkey {
+  id           String    @id
+  name         String?
+  publicKey    String
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  credentialID String
+  counter      Int
+  deviceType   String
+  backedUp     Boolean
+  transports   String?
+  createdAt    DateTime? @default(now())
+  aaguid       String?
+
+  @@index([userId])
+  @@index([credentialID])
+  @@map("passkey")
 }
 
 model Session {

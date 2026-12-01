@@ -6,7 +6,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
-import { omni } from "../../omniroles-api.js";
+import { peopleApi, type Person } from "./SettingsPage.js";
 import { useAccounts } from "../account-context.js";
 import { consoleApi, proposed, type Account, type Agent, type Check, type Role } from "../api.js";
 import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tabs, Tag, Verdict, short, when } from "../ui.js";
@@ -25,6 +25,13 @@ export type Member = {
 };
 
 /** Who holds what, from the accounts' roles and owners: nothing here is the console's own record. */
+/** How the vault and roles name a person: their NEAR account, else their EVM or Solana signer. */
+export function personAddress(person: Pick<Person, "wallets">): string | null {
+  const wallet = person.wallets[0];
+  if (!wallet) return null;
+  return wallet.kind === "near" ? wallet.id : wallet.kind === "evm" ? `evm:${wallet.id.toLowerCase()}` : `solana:${wallet.id}`;
+}
+
 export function buildMembers(input: {
   people: Array<{ id: string; nearAccountId: string | null; name: string | null; role: string }>;
   accounts: Array<{ account: Account; agents: Agent[]; roles: Role[]; owners: string[] }>;
@@ -191,7 +198,7 @@ type Filter = "all" | "people" | "agents" | "authority";
 
 export function MembersPage() {
   const { accounts } = useAccounts();
-  const people = useQuery({ queryKey: ["omni-members"], queryFn: omni.members, staleTime: 60_000 });
+  const people = useQuery({ queryKey: ["people"], queryFn: peopleApi.list, staleTime: 60_000 });
   const agents = useQueries({ queries: accounts.map((account) => ({ queryKey: ["c-agents", account.id], queryFn: () => consoleApi.agents(account.id) })) });
   const roles = useQueries({ queries: accounts.map((account) => ({ queryKey: ["c-roles", account.id], queryFn: () => consoleApi.roles(account.id) })) });
   const owners = useQueries({ queries: accounts.map((account) => ({ queryKey: ["c-owners", account.id], queryFn: () => consoleApi.owners(account.id), retry: false })) });
@@ -200,7 +207,7 @@ export function MembersPage() {
   const members = useMemo(
     () =>
       buildMembers({
-        people: people.data?.members ?? [],
+        people: (people.data?.data ?? []).map((person) => ({ id: person.id, nearAccountId: personAddress(person), name: person.name, role: person.role })),
         accounts: accounts.map((account, index) => ({
           account,
           agents: agents[index]?.data?.data ?? [],
@@ -220,7 +227,12 @@ export function MembersPage() {
         eyebrow="Work"
         title="Members"
         lead="People and agents, under the same roles and rules. Approving and owning an account are rights the owners give."
-        actions={<Link className="kl-btn kl-btn-primary" to="/agents">Add an agent</Link>}
+        actions={
+          <>
+            <Link className="kl-btn" to="/settings">Add a person</Link>
+            <Link className="kl-btn kl-btn-primary" to="/members/new-agent">Add an agent</Link>
+          </>
+        }
       />
       <Tabs<Filter>
         label="Member filters"

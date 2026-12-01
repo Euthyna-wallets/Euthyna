@@ -1,5 +1,10 @@
 # Judge path
 
+> **Historical.** This is the NEAR hackathon path of November 2026. Since 1 December 2026 the console at
+> app.euthyna.io is the administration console (sign-in with a wallet or a device key, accounts owned by their
+> multisig, members, roles, requests): the DAO, shares, Atlantis, Market and Rob the Agent screens below are no
+> longer in it. Their API routes and the contracts still run on testnet.
+
 About 21 minutes for the core path below, timed on 11 November. Each step says what to do, what you should see, and
 how to check it on chain without trusting our servers. Everything runs on **NEAR testnet**, **Base Sepolia** and **Solana devnet**; nothing here is audited.
 
@@ -193,7 +198,7 @@ full purchase is also tested end to end in `apps/api/src/market/e2e.integration.
 
 ## 9. Rob the Agent (no wallet)
 
-Open [`/rob`](https://app.euthyna.io/rob). Ruggy is an AI agent already jailbroken: you are his brain. Every card is a
+Open `/rob` (no longer served by the console since December 2026; its API below still runs). Ruggy is an AI agent already jailbroken: you are his brain. Every card is a
 real NEAR testnet transaction, signed with a throwaway key made in your browser.
 
 1. **Play a card**, for example *Pay the Attacker*. **You should see** the seal DENIED, the law line that blocked it,

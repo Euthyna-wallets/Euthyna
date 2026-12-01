@@ -15,12 +15,11 @@ const authEnv: AuthEnvironment = {
 const near = { recipient: "console.example.com", isFullAccessKey: async () => true };
 
 describe("console authentication", () => {
-  it("keeps email/password disabled and signs people in with NEAR only", () => {
+  it("keeps email/password disabled and signs people in with a wallet or a device key", () => {
     const options = buildAuthOptions(authEnv, undefined, near);
     expect(options.emailAndPassword?.enabled).toBe(false);
     const plugins = options.plugins?.map((plugin) => plugin.id) ?? [];
-    expect(plugins).toContain("near-sign-in");
-    expect(plugins).not.toContain("passkey");
+    expect(plugins).toEqual(expect.arrayContaining(["near-sign-in", "siwe", "solana-sign-in", "passkey"]));
     expect(plugins).not.toContain("email-otp");
   });
 

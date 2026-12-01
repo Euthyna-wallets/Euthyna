@@ -4,17 +4,11 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.hoisted(() => {
-  const store = new Map<string, string>();
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    value: { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear(), key: () => null, length: 0 },
-  });
-});
+const session = vi.hoisted(() => ({ current: { isPending: true, data: null } as { isPending: boolean; data: unknown } }));
 
 vi.mock("./auth.js", () => ({
   authClient: {
-    useSession: () => ({ isPending: true, data: null }),
+    useSession: () => session.current,
     organization: { list: async () => ({ data: [] }) },
   },
 }));
@@ -34,7 +28,17 @@ const at = (path: string) =>
 
 describe("app.euthyna.io", () => {
   it("opens the console at its root, behind the sign-in gate", () => {
+    session.current = { isPending: true, data: null };
     at("/");
     expect(screen.getByText("Opening the console…")).toBeTruthy();
+  });
+
+  it("asks a signed-out person to sign in, on every path, the old public pages included", () => {
+    session.current = { isPending: false, data: null };
+    for (const path of ["/", "/requests", "/atlantis", "/rob", "/market", "/governance"]) {
+      at(path);
+      expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
+      cleanup();
+    }
   });
 });
