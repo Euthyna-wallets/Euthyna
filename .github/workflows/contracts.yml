@@ -38,33 +38,8 @@ jobs:
           tar --no-same-owner -xzf /tmp/near-sandbox.tar.gz -C /tmp/mandateos-near-2.14.0
           ulimit -n 65535
           "$NEAR_SANDBOX_BIN_PATH" --version
-      - name: Record checked-in contract hashes
-        run: |
-          sha256sum contracts/res/vault.wasm contracts/res/nomos.wasm contracts/res/dao_factory.wasm contracts/res/mock_mpc.wasm contracts/res/test_ft.wasm contracts/res/leash.wasm contracts/res/shares.wasm contracts/res/registry.wasm contracts/res/email_recovery.wasm contracts/res/sealed_orders.wasm contracts/res/owner.wasm > /tmp/checked-in-contracts.sha256
-      - name: Build all contracts with cargo near
-        id: build
-        working-directory: contracts
-        run: bash build.sh
-      - name: Retain the exact built contracts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: contract-wasm
-          if-no-files-found: error
-          path: |
-            contracts/res/vault.wasm
-            contracts/res/nomos.wasm
-            contracts/res/dao_factory.wasm
-            contracts/res/mock_mpc.wasm
-            contracts/res/test_ft.wasm
-            contracts/res/leash.wasm
-            contracts/res/shares.wasm
-            contracts/res/registry.wasm
-            contracts/res/email_recovery.wasm
-            contracts/res/sealed_orders.wasm
-            contracts/res/owner.wasm
-      - name: Require checked-in WASM to match the build
-        run: |
-          sha256sum --check /tmp/checked-in-contracts.sha256
+      # The wasm under contracts/res are checked by contracts-wasm.yml (reproducible builds);
+      # the sandbox suite below runs those exact bytes.
       - name: Known vulnerabilities in dependencies (RustSec)
         working-directory: contracts
         run: |

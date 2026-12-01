@@ -45,7 +45,11 @@ async fn nomos_creates_keyless_vaults_and_only_the_dao_upgrades_them() -> Result
         .transact()
         .await?;
     assert!(format!("{:?}", refused.into_result().unwrap_err()).contains("ERR_OWNER_ONLY"));
-    let burn: String = nomos.view("publish_deposit").args_json(json!({"size": VAULT_WASM.len().to_string()})).await?.json()?;
+    let burn: String = nomos
+        .view("publish_deposit")
+        .args_json(json!({"size": VAULT_WASM.len().to_string()}))
+        .await?
+        .json()?;
     let published = euthyna
         .call(nomos.id(), "publish_version")
         .args(VAULT_WASM.to_vec())
@@ -93,9 +97,16 @@ async fn nomos_creates_keyless_vaults_and_only_the_dao_upgrades_them() -> Result
     let vault_id: near_workspaces::AccountId = format!("acme.{}", nomos.id()).parse()?;
     let details = worker.view_account(&vault_id).await?;
     let near_workspaces::ContractState::GlobalHash(code_hash) = details.contract_state else {
-        anyhow::bail!("vault does not run a global contract: {:?}", details.contract_state);
+        anyhow::bail!(
+            "vault does not run a global contract: {:?}",
+            details.contract_state
+        );
     };
-    assert_eq!(code_hash.to_string(), hash, "vault runs the published global code");
+    assert_eq!(
+        code_hash.to_string(),
+        hash,
+        "vault runs the published global code"
+    );
     assert!(
         worker.view_access_keys(&vault_id).await?.is_empty(),
         "no key on the vault"

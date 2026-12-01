@@ -8,6 +8,8 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.100.0"
+# NEP-330: reproducible builds record this repository and the commit they were built from.
+repository = "https://github.com/Euthyna-wallets/Euthyna"
 
 [workspace.dependencies]
 anyhow = "1.0"

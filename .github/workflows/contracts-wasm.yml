@@ -1,0 +1,80 @@
+name: Contract wasm (reproducible)
+# contracts/res holds the deployed bytes. They come from `cargo near build
+# reproducible-wasm` (NEP-330), in the Docker image each contract pins by digest.
+#
+# - On a pull request or main: rebuild the commit contracts/res/BUILD names and
+#   require the same bytes, and that no contract source changed since it.
+# - When a contract changed since then (or by hand, Actions > Run workflow):
+#   build the branch's HEAD and upload contracts/res as the contract-wasm
+#   artifact, to commit as it is; the run fails until it is committed.
+on:
+  pull_request:
+    paths: ["contracts/**", ".github/workflows/contracts-wasm.yml"]
+  push:
+    branches: [main]
+    paths: ["contracts/**", ".github/workflows/contracts-wasm.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_NEAR_VERSION: 0.23.0
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The branch head, not the merge commit: cargo near builds a commit the repository serves.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install cargo-near
+        run: |
+          curl --proto '=https' --tlsv1.2 --fail -LsSf "https://github.com/near/cargo-near/releases/download/cargo-near-v${CARGO_NEAR_VERSION}/cargo-near-installer.sh" | sh
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Versions
+        working-directory: contracts
+        run: |
+          cargo near --version
+          rustc --version
+          docker --version
+      - name: Rebuild the commit contracts/res was built from
+        id: verify
+        if: github.event_name != 'workflow_dispatch'
+        working-directory: contracts
+        run: |
+          set +e
+          bash build-reproducible.sh --verify
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # 2: res/ is out of date; the next step builds this branch for it.
+          [ "$code" = 0 ] || [ "$code" = 2 ]
+      - name: Build this branch
+        id: build
+        if: github.event_name == 'workflow_dispatch' || steps.verify.outputs.code == '2'
+        working-directory: contracts
+        run: bash build-reproducible.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outcome == 'success'
+        with:
+          name: contract-wasm
+          if-no-files-found: error
+          path: |
+            contracts/res/BUILD
+            contracts/res/vault.wasm
+            contracts/res/nomos.wasm
+            contracts/res/dao_factory.wasm
+            contracts/res/mock_mpc.wasm
+            contracts/res/test_ft.wasm
+            contracts/res/leash.wasm
+            contracts/res/shares.wasm
+            contracts/res/registry.wasm
+            contracts/res/email_recovery.wasm
+            contracts/res/sealed_orders.wasm
+            contracts/res/owner.wasm
+      - name: contracts/res is out of date
+        if: steps.verify.outputs.code == '2'
+        run: |
+          echo "::error::A contract changed since contracts/res was built. Commit the contract-wasm artifact of this run into contracts/res."
+          exit 1
