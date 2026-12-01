@@ -74,7 +74,7 @@ async function request<T>(url: string, init: RequestInit & { json?: unknown } = 
 }
 /** The console's own routes: the session cookie, from the console's origin. */
 export const app = <T,>(path: string, init: RequestInit & { json?: unknown } = {}) =>
-  request<T>(`${APP}${path}`, { ...init, headers: { origin: APP, ...(state.cookie ? { cookie: state.cookie } : {}), ...(init.headers as Record<string, string> | undefined) } });
+  request<T>(`${APP}${path}`, { ...init, headers: { origin: APP, ...(init.method && init.method !== "GET" ? { "content-type": "application/json" } : {}), ...(state.cookie ? { cookie: state.cookie } : {}), ...(init.headers as Record<string, string> | undefined) } });
 let idem = 0;
 /** The public API with the organization's key. */
 export const api = <T,>(path: string, init: RequestInit & { json?: unknown } = {}) =>
@@ -230,13 +230,24 @@ Object.assign(steps, {
       check(!other.allowed, "another spender allowed");
       return `allowed under ${small.role}; refused: ${large.reason} / ${other.reason}`;
     });
-    await step("suspend the agent at once: the same call is refused", async () => {
-      const suspension = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.agentId}/suspension`, { method: "PUT", json: {} });
+  },
+  async suspend() {
+    await step("suspend the agent (owners, rule delay): the same call is then refused", async () => {
+      let suspension: { id: string } | null = null;
+      for (let attempt = 0; attempt < 3 && !suspension; attempt += 1) {
+        suspension = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.agentId}/suspension`, { method: "PUT", json: {} }).catch(async (error: HttpError) => {
+          if (error.status !== 503 || attempt === 2) throw error;
+          await wait(5000);
+          return null;
+        });
+      }
+      check(suspension, "no suspension");
       const done = await signAction(suspension.id);
       check(done.status === "executed", `suspension ${done.status} ${done.failure ?? ""}`);
       const after = await until("suspended", () => checkCall(String(state.agentId), approve(50_000_000n)), (now) => !now.allowed, 120);
       return `refused after suspension: ${after.reason}`;
     });
+  
   },
   async payees() {
     await step("add a payee (owner action) and read it back", async () => {
@@ -320,14 +331,14 @@ Object.assign(steps, {
   },
   async webhooks() {
     await step("webhooks: add an endpoint, list it, remove it", async () => {
-      const added = await api<{ id: string; secret?: string }>("/webhooks", { method: "POST", json: { url: "https://example.com/euthyna-e2e", events: ["operation.confirmed"] } });
-      check(added.secret, "no signing secret returned");
-      const list = await api<{ data: Array<{ id: string }> }>("/webhooks");
+      const added = await api<{ id: string }>("/webhooks", { method: "POST", json: { url: "https://example.com/euthyna-e2e", events: ["operation.confirmed"] } });
+      const list = await api<{ data: Array<{ id: string }>; verification_key: string }>("/webhooks");
       check(list.data.some((hook) => hook.id === added.id), "not listed");
+      check(/^whpk_/.test(list.verification_key ?? ""), `verification key ${list.verification_key}`);
       await api(`/webhooks/${added.id}`, { method: "DELETE" });
       const refused = await api("/webhooks", { method: "POST", json: { url: "http://127.0.0.1/hook", events: ["operation.confirmed"] } }).then(() => "accepted", (error: HttpError) => `${error.status}`);
       check(refused.startsWith("4"), `a private URL: ${refused}`);
-      return `added ${added.id}, listed, removed; a private URL refused (${refused})`;
+      return `added ${added.id}, listed with key ${list.verification_key.slice(0, 12)}…, removed; a private URL refused (${refused})`;
     });
   },
   async invitations() {

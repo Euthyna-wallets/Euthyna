@@ -585,7 +585,7 @@ export function createApp({
     url.pathname = url.pathname.replace(/^\/v1/, "");
     return integratorApp.fetch(new Request(url, context.req.raw));
   };
-  for (const path of ["/v1/keys", "/v1/keys/*", "/v1/kits", "/v1/protocols", "/v1/accounts", "/v1/accounts/*", "/v1/actions/*", "/v1/webhooks", "/v1/webhooks/*"]) app.use(path, onlyPublicApi);
+  for (const path of ["/v1/keys", "/v1/keys/*", "/v1/kits", "/v1/protocols", "/v1/vault-versions", "/v1/accounts", "/v1/accounts/*", "/v1/actions/*", "/v1/webhooks", "/v1/webhooks/*"]) app.use(path, onlyPublicApi);
 
   // An agent that acts on its vault without this server (a payout, a call in an unguarded role)
   // says so: the jobs read that vault now instead of on their next round.
