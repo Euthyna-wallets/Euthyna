@@ -485,3 +485,67 @@ export function registryView(network: "mainnet" | "testnet" | "all" = "all"): Ar
     .filter((entry) => entry.deployments.length > 0)
     .map((entry) => ({ ...entry, chains: [...new Set(entry.deployments.map((deployment) => deployment.chain))] }));
 }
+
+const stable = (value: unknown): string =>
+  JSON.stringify(value, (_key, item) =>
+    item && typeof item === "object" && !Array.isArray(item)
+      ? Object.fromEntries(Object.entries(item as Record<string, unknown>).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)))
+      : item);
+
+const sameAddress = (a: string, b: string): boolean => {
+  try {
+    return getAddress(a) === getAddress(b);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Whether a contract-call block is exactly one of the registry's reviewed actions that move no
+ * value out of the account (`budget: "none"`: a withdrawal, a redemption, an unstake paid back to
+ * it). Only those may go without a budget (audit A-05); `token` arguments may name any subset of
+ * the action's own tokens.
+ */
+export function returnsToAccount(block: RoleBlock): boolean {
+  for (const entry of REGISTRY) {
+    for (const deployment of entry.deployments) {
+      for (const action of deployment.actions) {
+        if (action.budget !== "none" || action.kind !== block.kind) continue;
+        const target = deployment.contracts.find((item) => item.label === action.contract);
+        if (!target) continue;
+        if (block.kind === "near-call" && action.kind === "near-call") {
+          if (
+            block.contract === target.address && block.method === action.method && block.maxDeposit === action.maxDeposit &&
+            block.maxGasTgas === action.maxGasTgas && block.conditions.length === 0 && block.chargeFrom === undefined
+          ) return true;
+        }
+        if (block.kind === "solana-program" && action.kind === "solana-program") {
+          const { kind: _kind, program, budget: _budget, ...rest } = block;
+          if (program === target.address && stable(rest) === stable(action.template)) return true;
+        }
+        if (block.kind === "evm-call" && action.kind === "evm-call") {
+          const chainId = CHAINS[deployment.chain].chainId;
+          if (block.chainId !== chainId || !sameAddress(block.target, target.address) || block.signature !== action.signature) continue;
+          if (block.approve !== undefined || (block.value ?? "none") !== "none" || block.args.length !== action.args.length) continue;
+          const offered = (symbols: string[] | undefined) =>
+            (symbols ?? []).map((symbol) => deployment.tokens.find((item) => item.symbol === symbol)?.address).filter((a): a is string => !!a);
+          const matches = (arg: unknown, expected: unknown): boolean => {
+            if (expected === "token" || expected === "token-out") {
+              const allowed = offered(expected === "token" ? action.tokens : action.tokensOut);
+              return typeof arg === "object" && arg !== null && "oneOf" in arg && Array.isArray(arg.oneOf) && arg.oneOf.length > 0 &&
+                arg.oneOf.every((item: unknown) => typeof item === "string" && allowed.some((a) => sameAddress(a, item)));
+            }
+            if (typeof expected === "object" && expected !== null && "tuple" in expected) {
+              const inner = (expected as { tuple: unknown[] }).tuple;
+              return typeof arg === "object" && arg !== null && "tuple" in arg && Array.isArray(arg.tuple) &&
+                arg.tuple.length === inner.length && inner.every((item, i) => matches((arg.tuple as unknown[])[i], item));
+            }
+            return stable(arg) === stable(expected);
+          };
+          if (action.args.every((expected, i) => matches(block.args[i], expected))) return true;
+        }
+      }
+    }
+  }
+  return false;
+}

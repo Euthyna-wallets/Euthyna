@@ -9,6 +9,7 @@
  *
  * Browser-safe: depends on viem only.
  */
+import { returnsToAccount } from "./protocols.js";
 import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "./solana.js";
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, parseUnits, sha256, toBytes, toFunctionSelector, toHex, type AbiFunction, type AbiParameter, type Hex } from "viem";
 
@@ -737,7 +738,7 @@ export type RoleBlock =
     }
   /**
    * Call a NEAR contract's method as the vault, with conditions on its JSON arguments. The budget
-   * (optional) is in base units of what `chargeFrom` reads: the deposit (yoctoNEAR) or an argument.
+   * (required unless a reviewed withdrawal, audit A-05) is in base units of what `chargeFrom` reads: the deposit (yoctoNEAR) or an argument.
    */
   | {
       kind: "near-call";
@@ -752,7 +753,7 @@ export type RoleBlock =
     }
   /**
    * Call one Solana instruction from the company wallet. Addresses in base58, the discriminator in
-   * hex; the budget (optional) in base units of the u64 at `chargeOffset`.
+   * hex; the budget (required unless a reviewed withdrawal, audit A-05) in base units of the u64 at `chargeOffset`.
    */
   | {
       kind: "solana-program";
@@ -916,6 +917,12 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
       });
       return allowance;
     };
+    // Audit A-05: every block that may move value has a cumulative budget per period. Only the
+    // registry's reviewed actions that pay back to the account (withdraw, redeem, unstake) go without.
+    if (block.kind === "hyperliquid" && !block.budget) throw new Error("a Hyperliquid block needs a notional budget per period");
+    if ((block.kind === "near-call" || block.kind === "solana-program" || block.kind === "evm-call") && !block.budget && !returnsToAccount(block)) {
+      throw new Error(`${label}: a block that can move value needs a budget per period (only the registry's withdrawals go without)`);
+    }
     if (block.kind === "near-call") {
       nearCalls.push(compileNearCall(block, block.budget ? budgetOf(block.budget, 0, key) : null));
       return;
