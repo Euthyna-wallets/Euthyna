@@ -57,6 +57,15 @@ fetched from Nomos. Accounts made through the API are their own multisig.
 | Create `euthyna-accounts.testnet` (faucet), deploy `contracts/res/nomos.wasm`, `new` with owner `euthyna-vaults-owner.testnet`, delete its only key | no access key | |
 | Publish the vault (`publish_version`, 85.13 NEAR attached) | version `FCcoVE2YQDiwy5rq1qVcyZiSaSSokgQXBnTznRfN4oAV` | `7nKyT9LwJ6Qy7VjsEPL6RM2JZbbMrEAbqq3eyUVPNyWP` |
 
+| Publish the vault with guardian recovery (`publish_version`, 88.51 NEAR) | version `H4AzVDs5aWxzJZoFtv2m4XTokWDKBQtt3zBjNKdieCnu` (884,966 bytes) | `Cd6CLAwZiDGTT3vvYdEPEP7UkkXMbtx9FDFEuTUnRZWZ` |
+
+Mailbox guardians are approved by `euthyna-recovery-v7.testnet` (`contracts/res/email_recovery.wasm`, no
+access key, keeper `euthyna-vaults-owner.testnet`, 60 s), with the DKIM keys DNS served on 2026-12-01 for
+Gmail and Googlemail (`20251104`, `20260707`), Outlook (`selector1`, `selector2`), Hotmail and Live
+(`selector1`), iCloud and me.com (`1a1hai`), Yahoo (`s2048`), Proton (`protonmail`, `protonmail2`), and,
+testnet only, `yopmail.com` and the end-to-end runs' test domains. `euthyna-recovery-v6.testnet` keeps the
+founders' seats of DAO-owned accounts.
+
 The earlier factory `euthyna-vaults.testnet` keeps serving its versions' code to
 the vaults it created (`contracts/res/nomos_v1_CpT2v3ir.wasm`, the build deployed
 there); they upgrade by fetching it, as before.
