@@ -74,7 +74,7 @@ describe("recovery by email", () => {
   });
 
   it("has the keeper sign the change the API prepared, then relays it", async () => {
-    const overview = { contract: "email-recovery.mandateos.testnet", keepers: { keepers: ["evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb"], threshold: 1, nonce: "0" }, keys: [{ domain: "gmail.com", usable: ["aa".repeat(32)] }], pending: [] };
+    const overview = { contract: "email-recovery-2.mandateos.testnet", keepers: { keepers: ["evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb"], threshold: 1, nonce: "0" }, keys: [{ domain: "gmail.com", usable: ["aa".repeat(32)] }], pending: [] };
     const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
       if (url.endsWith("/v1/recovery/dkim")) return json(overview);
       if (url.endsWith("/v1/recovery/dkim/request")) return json({ request: { contract: "c", action: "a", nonce: "0", expires_at: "9", challenge: "0x" }, typed_data: {} });

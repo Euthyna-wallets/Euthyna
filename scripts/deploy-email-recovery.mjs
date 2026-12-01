@@ -52,5 +52,11 @@ const outcome = await account.signAndSendTransaction({
 });
 const failure = outcome.status?.Failure ?? outcome.receipts_outcome.find((receipt) => receipt.outcome.status.Failure)?.outcome.status.Failure;
 if (failure) throw new Error(`${target}: ${JSON.stringify(failure)}`);
-const access = await near.connection.provider.query({ request_type: "view_access_key_list", finality: "final", account_id: target });
+// The account is final a block or two after the transaction: wait for it before reading its keys.
+let access = null;
+for (let attempt = 0; attempt < 10 && !access; attempt += 1) {
+  access = await near.connection.provider.query({ request_type: "view_access_key_list", finality: "final", account_id: target }).catch(() => null);
+  if (!access) await new Promise((resolve) => setTimeout(resolve, 2_000));
+}
+if (!access) throw new Error(`${target}: deployed (${outcome.transaction.hash}) but its keys could not be read`);
 console.log(JSON.stringify({ account: target, keepers, threshold: Number(threshold), delay_seconds: Number(delay), keys: keys.length, access_keys: access.keys.length, transaction: outcome.transaction.hash }));

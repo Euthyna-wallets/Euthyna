@@ -81,7 +81,9 @@ with the 14 keys above read again from DNS as its starting keys:
 
 | Step | Account | Transaction |
 |---|---|---|
-| Create, deploy `contracts/res/email_recovery.wasm` (reproducible, sha256 `5a2a937f…6a60`, code hash `74yM9aK4oMTMteSR5sTN5gee3cF4Bi9fpbk1DhQ6z6zj`), `new` (keeper `evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb`, threshold 1, seat delay 60 s, 14 keys), delete the key | `email-recovery.mandateos.testnet` | `8CWUvdCAuSowuzehZQe5aP23nbJebRQ3sCVafWotkxdi` |
+| Create, deploy `contracts/res/email_recovery.wasm` (reproducible, sha256 `2567496b…eef1`, built from `14b783c`, code hash `3X1S4sStQw3Dh3SvLom6K4gmdFgWg4pmqLxJKTs2rN3J`), `new` (keeper `evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb`, threshold 1, seat delay 60 s, 14 keys), delete the key | `email-recovery-2.mandateos.testnet` | `TTKK6WbVDSPGkSEzQpyfdYYwpAxzZn9YGNJidfcKQwc` |
+
+A first deployment, `email-recovery.mandateos.testnet` (`8CWUvdCAuSowuzehZQe5aP23nbJebRQ3sCVafWotkxdi`), ran a build of a commit later rebased away; it is not used.
 
 The API names it (`VAULT_RECOVERY_CONTRACT_ID`). Mailbox guardians named earlier keep pointing to
 `euthyna-recovery-v7.testnet`, which still verifies their proofs.

@@ -261,12 +261,12 @@ const ownerActions = new OwnerActions(prisma, {
   async call(receiver, method, args) {
     return relayOutcome(await near.relayCall(receiver, method, args, 300_000_000_000_000n));
   },
-  emailRecovery: env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "email-recovery.mandateos.testnet" : null),
+  emailRecovery: env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "email-recovery-2.mandateos.testnet" : null),
 }, () => new Date(), (vault) => omniroles.notice(vault, "vote"), quota);
 
 // Mailbox guardians of vaults: emails received at the recovery address, proved here, approved by
 // the email-recovery contract; and the keepers of its DKIM keys (contracts/email-recovery).
-const mailboxContract = env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "email-recovery.mandateos.testnet" : null);
+const mailboxContract = env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "email-recovery-2.mandateos.testnet" : null);
 const relayToContract = async (account: string, method: string, args: Record<string, unknown>) => relayOutcome(await near.relayCall(account, method, args, 300_000_000_000_000n));
 const mailboxRecovery = mailboxContract
   ? {
