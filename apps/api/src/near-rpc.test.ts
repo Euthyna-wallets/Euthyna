@@ -8,7 +8,22 @@ afterEach(() => {
 });
 
 describe("NearClient RPC throttling", () => {
-  it("backs off and retries an HTTP 429 without changing endpoints", async () => {
+  it("on testnet, moves a call refused for its rate to the next public endpoint", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("rate limited", { status: 429 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ jsonrpc: "2.0", id: "mandateos", result: { keys: [] } }), { status: 200, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new NearClient({
+      NEAR_NETWORK_ID: "testnet",
+      NEAR_RPC_URL: "https://mine.example",
+      NEAR_RELAYER_ACCOUNT_ID: "relayer.testnet",
+      NEAR_RELAYER_PRIVATE_KEY: KeyPair.fromRandom("ed25519").toString(),
+    });
+    await expect(client.getAccessKeys("account.testnet")).resolves.toEqual({ keys: [] });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["https://mine.example", "https://rpc.testnet.fastnear.com"]);
+  });
+
+  it("with one endpoint, backs off and retries an HTTP 429 on it", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response("rate limited", {
         status: 429,
@@ -23,8 +38,9 @@ describe("NearClient RPC throttling", () => {
         headers: { "content-type": "application/json" },
       }));
     vi.stubGlobal("fetch", fetchMock);
+    // Mainnet adds no public endpoint: the configured one is the only one.
     const client = new NearClient({
-      NEAR_NETWORK_ID: "testnet",
+      NEAR_NETWORK_ID: "mainnet",
       NEAR_RPC_URL: "https://rpc.testnet.near.org",
       NEAR_RELAYER_ACCOUNT_ID: "relayer.testnet",
       NEAR_RELAYER_PRIVATE_KEY: KeyPair.fromRandom("ed25519").toString(),
