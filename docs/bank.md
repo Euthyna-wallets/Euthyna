@@ -1,21 +1,42 @@
-# Euro bank account (IBAN)
+# Bank account (IBAN) and bank payouts
 
-A company gets a euro IBAN. A SEPA transfer to it arrives as **EURC in the company wallet**, the
-address the vault controls, and from there it moves only as a role allows or the members vote. The
-partner is [Noah](https://docs.noah.com) (Business API, virtual IBANs held at OpenPayd).
+Each account can have a bank account at [Noah](https://docs.noah.com), the regulated partner that
+holds the euros (Business API, virtual IBANs). A transfer to it arrives as **EURC in the account's
+own wallet**, on Base or Solana, and leaves only as a role allows or the owners decide. An agent can
+also pay a bank payee the owners voted: the vault sends EURC only to the deposit address Noah gives
+for that payee.
+
+**Noah is a trusted third party for the fiat side.** It verifies the holder, holds the euros between
+the bank and the chain, converts them and pays out. Euthyna cannot make Noah pay, refuse, or report
+correctly: the chain enforces who may move EURC, how much and to which payee, not what Noah does
+with euros. The bank signer enclave (below) holds the only key that signs payout requests to Noah.
 
 | | |
 | --- | --- |
-| Who opens it | an owner of the company, once, with the company's legal details (KYB), in **Treasury → Euro bank account** |
-| Where the euros go | the company wallet only: the API reads its address from the vault on NEAR (`get_wallet`) and never takes it from the request; if the partner answers with another address, nothing is saved (`destination_mismatch`) |
-| What arrives | EURC on Base (sandbox: `EURC_TEST` on Base Sepolia, `0x623ef90571256F905B2Fde947dC33098BdD8F4d8`) |
-| How it leaves | like any company money: a payment role with an EURC budget, or a transaction the members vote |
-| Keys | the Noah API key stays on the server (`NOAH_API_KEY`); the company wallet still has no private key |
-| Code | `apps/api/src/bank/` (client, service, tests), `apps/console/src/routes/BankAccountCard.tsx` |
+| Who opens it | an admin of the account, in the console (the account's page, **Bank account**): a dialog asks **Individual** (KYC) or **Business** (KYB), then Noah's own page collects the documents (Noah's Standard model, hosted onboarding: Euthyna sends only an e-mail, or a company's name and country, to prefill it) |
+| Who may hold it | individuals and companies: Noah's hosted onboarding takes `CustomerType` `Individual` or `Business`; Noah's guides show virtual accounts and payouts for both, but do not state per-country eligibility of individuals for EUR virtual accounts: Noah decides it when it reviews the holder |
+| Partner customer | one per account, named after its vault: `eut-` + the first 38 hex of sha256(vault) (the bank signer derives the same name) |
+| Where the euros go | the account's own wallet only: the API reads its address from the vault (`/accounts/{id}`, wallets) and never takes it from a request; if Noah answers with another address, nothing is saved (`destination_mismatch`) |
+| What arrives | EURC on Base or Solana (sandbox: `EURC_TEST` on Base Sepolia, `0x623ef90571256F905B2Fde947dC33098BdD8F4d8`, or on Solana devnet) |
+| Bank payees | sealed in the owner's browser (SEPA, ACH, UK Faster Payments, Pix): the vault stores a commitment and two envelopes, one for the bank signer, one for the browser's reading key; only the payee's public name (32 characters) is in clear |
+| Agents paying | a role's **Pay bank payees** block (`bank-payout`): a euro budget per period (required, A-05) and a ceiling per payout; the agent names the payee by its number, never an address |
+| Rails, fees, delays | read from Noah (`GET /channels/sell`, with `FiatAmount=100`): minimum, maximum, processing time, rate and Noah's fee on 100, shown in Payees |
+| Keys | the Noah API key that opens IBANs stays on the server (`NOAH_API_KEY`); the payout key is the enclave's own |
+| Code | `apps/api/src/public-api/bank.ts` (routes `/v1/accounts/{id}/bank…`, `api/openapi.yaml`), `apps/api/src/bank/noah.ts`, `packages/sdk/src/roles.ts` (`bank-payout`), `packages/sdk/src/bank-private.ts`, `apps/console/src/console/pages/BankCard.tsx`, `bank-signer/` |
+| End to end | `NOAH_API_KEY=… VAULT=… WALLET=… HOLDER=business pnpm --filter @euthyna/api exec tsx scripts/bank-v2-sandbox-e2e.ts` (onboarding, IBAN, simulated transfer, rails); payouts from the enclave's code: `node bank-signer/scripts/sandbox-twice.mjs` |
+
+The sandbox business must run Noah's Standard model (`POST /sandbox/verification-model`,
+`{"VerificationModel":"Standard"}`; the e2e script does it with `STANDARD=1`): customers created
+before keep the model they were made with.
+
+## The first version (organization-level, removed 2026-12-01)
+
+The sections below record how the bank integration was proven with the first version: one IBAN per
+organization opened under Noah's reliance model, invoices, and DAO-voted payees. Its console and API
+code is removed; the vault's bank module, the sealing and the bank signer are the same ones the
+accounts use.
 
 ## On testnet (Noah sandbox, Base Sepolia), 2026-11-07
-
-Run: `NOAH_API_KEY=… DATABASE_URL=… VAULT=<vault> pnpm --filter @euthyna/api exec tsx scripts/bank-sandbox-e2e.ts`.
 
 | Step | Result | Proof |
 | --- | --- | --- |
@@ -82,26 +103,12 @@ personal data) and that beneficiary #1 was paid. Past states stay on archival no
 on testnet before this change (`FR76 3000 6000 0112 3456 7890 189`, the standard example IBAN) is in
 that history.
 
-### Invoices
+### Invoices (first version, removed)
 
-The company issues an invoice (Treasury → Invoices): a number (`INV-2026-0001`), a creditor reference
-(ISO 11649, `RF…`, unique across companies) and a SEPA QR code (EPC069-12, the "GiroCode") that any
-European banking app scans to fill the IBAN, the amount and the reference. Print it as PDF from the
-console. The customer pays by SEPA; the bank partner reports the reference with the deposit (its
-`FiatDeposit` webhook, signed with ECDSA P-384 and verified with the partner's key: anything unsigned
-or forged is refused, and a reference only counts on the invoice's own company account). The
-invoice turns **paid** once the euros are in the company wallet as EURC, with the Base hash: the
-partner's transfer to the wallet carries the deposit as its orchestration (`RuleExecutionID`). A
-partial payment leaves it open. CSV export for the accountant. Invoices live in our database
-(`invoice`), not on chain.
-
-Set up once: in the Noah dashboard (API → Webhooks → Create), URL `https://euthyna.io/v1/webhooks/noah`,
-event `FiatDeposit`. In the sandbox, "Simulate payment" pays an invoice with its reference.
-
-| Step (Noah sandbox, sealedprod1106, 2026-11-07) | Result | Proof |
-| --- | --- | --- |
-| Issue `INV-2026-0002`, 18 EUR | reference `RF21INV2026000246EF79`, SEPA QR `BCD/002/1/SCT/CFTEMTM1XXX/…/MT04CFTE19870000000090010358482/EUR18.00//RF21INV2026000246EF79/` | `scripts/invoice-sandbox-e2e.ts` |
-| The customer pays it by SEPA with the reference | paid in about 15 s: **17.66 EURC** in the company wallet (`0x8b22…9de6`), the invoice shows the hash | Base Sepolia `0x5ac9127b430b3f6988a615c5d5d8070128937487d04be5e342b721daace0c280` |
+Invoices with a creditor reference and a SEPA QR code, matched from Noah's `FiatDeposit` webhook,
+were proven on 2026-11-07 (`INV-2026-0002`, 18 EUR, paid as 17.66 EURC, Base Sepolia
+`0x5ac9127b430b3f6988a615c5d5d8070128937487d04be5e342b721daace0c280`). The code is removed with the
+organization-level account; the `invoice` table stays, unused.
 
 ### Payroll and remittances
 
@@ -172,22 +179,31 @@ customer's saved methods (signed GET with `queryParams`) and names a saved Pix p
 `PaymentMethodID`; a bank payee keeps its form (it carries the payout's reference) and falls back
 to its saved method.
 
-### Deployment (testnet)
+### Deployment (testnet), from 2026-12-01
+
+A new OutLayer project, made from nothing (`bank-signer/scripts/ops.mjs`): a new owner account, a
+new seed generated in the keystore's TEE, a new Noah key. The earlier project
+(`euthyna-ops.testnet/bank-signer`, 0.2.1 `6b0d3046…`) stays as it was for the first version's vaults.
 
 | | |
 | --- | --- |
-| Signer WASM | 0.2.1, sha256 `6b0d3046c32a15404f2512d660c3fd613f76909109c950866d309436c4442130`, on FastFS `https://test.fastfs.io/euthyna-ops.testnet/outlayer.testnet/6b0d3046…2130.wasm`, active version of project `euthyna-ops.testnet/bank-signer` (`cargo build --release --target wasm32-wasip2` in `bank-signer/`) |
-| Box key | `c5c6d26b84243488ef3b2f0efef3c05d4d99e45aa530e13e35f09bf06877bc66` (X25519), from the enclave's `pubkey` output (sealedprod1106 proposal #26) |
-| Secrets | profile `noah` of project `euthyna-ops.testnet/bank-signer`, locked to the build: access `And[Predecessor{Or[AccountPattern vaults, Whitelist[sealedprod1106 DAO]]}, WasmHash 6b0d3046…]` (both hashes during the 0.2.0 → 0.2.1 switch, then only the new one); `PROTECTED_NOAH_SEED` generated in the enclave, never exported, kept across versions. The DAO is admitted only to read the public key: the code pays out for a vault only |
-| Signer public key | read through sealedprod1106's DAO (proposal #37): `MFkw…nod5Q==` (P-256), attached to a Noah sandbox API key; box key `41ae950e…`. Both stay the same for the project's next versions |
-| Earlier builds | `528edf86…` let a vault vote any partner customer id; `05ca8512…` took the IBAN in clear; `e263a0e2…` paid SEPA only; `40db3075…` paid a Pix payee only once. Their secrets rows are deleted and their Noah keys to revoke, so a vault cannot vote those hashes back |
-| Vault version | `F4BZbfghE6CY6qQDU5pQZyBUspN3vKSAZYob3DLjnGML` (`contracts/res/vault.wasm`, sha256 `d0d44d4ab01edd864b1264dca97e67a13eab1017a1767ea1bc78c62297319c3f`), published on `euthyna-nomos.testnet` (NEAR `CxhAFbNeKvuu4BM48MD76qFHfDJsdHj625QeDwdTZL1R`); `sealedprod1106` moved its code source to that Nomos by vote (`SetCodeSource`, proposal #15) and upgraded by vote (proposals #16, #18, #19, #24, #27) |
-| Console env | `BANK_SIGNER_URL`, `BANK_SIGNER_HASH`, `BANK_SIGNER_BOX_KEY`, `BANK_SIGNER_SECRETS_OWNER`, `BANK_SIGNER_SECRETS_PROFILE`, `BANK_SIGNER_PROJECT` (`env.example`) |
+| Project owner | `euthyna-bank.testnet` (testnet faucet); its key only in the operator's `~/.ops.env` (mode 0600), never printed or committed. **Mainnet: the owner must be a keyless multisig vault or a Ledger account**, never a key on a machine: whoever owns the project chooses which builds read the partner's key |
+| Signer WASM | 0.3.0, sha256 `917d2ce901b0b820b36c4558d0d8a960e1e36bac2648e989e742cab9be6c703c`, on FastFS `https://test.fastfs.io/euthyna-bank.testnet/outlayer.testnet/917d2ce901b0b820b36c4558d0d8a960e1e36bac2648e989e742cab9be6c703c.wasm`, active version of project `euthyna-bank.testnet/bank-signer` (`cargo build --release --target wasm32-wasip2` in `bank-signer/`) |
+| What changed in 0.3.0 | admits the accounts' vaults (`*.euthyna-accounts.testnet`, `*.euthyna-accounts.near`) next to the first version's, and only one label under a factory (`is_vault`): an account a vault could make under itself is not a vault |
+| Secrets | profile `noah` of the project: `NOAH_API_URL`, `NOAH_SEPA_CHANNEL_ID`, `PROTECTED_NOAH_SEED` (generated in the keystore's TEE, never seen), and `NOAH_API_KEY` once Noah attached the key below. Access `And[Predecessor{Or[AccountPattern "[a-z0-9_-]+\.(euthyna-accounts\|euthyna-nomos)\.testnet", Whitelist[reader.euthyna-bank.testnet]]}, WasmHash 917d2ce9…]`; after setup, `ops.mjs lock` leaves the vaults only |
+| Setup reader | `reader.euthyna-bank.testnet`: a keyless contract of 856 bytes (`bank-signer/reader/`, sha256 `d5819b73…`) that forwards its owner's `request_execution`, because the manifest refuses direct callers; the enclave pays nothing out for it (`payout` refuses any non-vault caller) |
+| Box key | `bad5837783d2ada4935c9957603a0019a765b8dc22f07cb1eb762a537f103e6a` (X25519; payees are sealed to it), read by the reader (NEAR `DtGiG1JWkWfY2HuY8NBJKN9QGSwamA8q1EPafFEgn2C1`) |
+| Noah request-signing key | P-256, derived in the enclave: `MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdoFR+iNJGUzIhCbEoBS1DDlvGtdegkQiUQHEYcpnrQO4hHp+EQiMuPqtqt+YUbprvNZrKeGuwG4ID9JTv3RzIA==`. Noah attaches a public key to an API key only in its Business Dashboard (Configuration → API → Create new): the account holder does it, then `ops.mjs partner-key` stores the key in the row |
+| API env | `BANK_SIGNER_URL`, `BANK_SIGNER_HASH`, `BANK_SIGNER_BOX_KEY`, `BANK_SIGNER_PROJECT=euthyna-bank.testnet/bank-signer`, `BANK_SIGNER_SECRETS_OWNER=euthyna-bank.testnet`, `BANK_SIGNER_SECRETS_PROFILE=noah`, `BANK_SIGNER_OUTLAYER_ID=outlayer.testnet` |
+| Vault version | the accounts' vaults run the published vault (`docs/registry.md`), whose bank module is the first version's |
 
 ## Limits
 
-- Sandbox only. In production Noah runs the KYB of each company (or relies on ours under a
-  partnership); the code refuses a chain or mode it does not know.
+- Sandbox only. Production needs Noah's production keys, a signed Noah key for the enclave, and the
+  project owned by a multisig vault or a Ledger.
+- Noah is trusted for the fiat side: verification, custody of euros in transit, conversion and the
+  payout to the bank. An agent's payout is bounded on chain (payee, ceiling, budget); what Noah then
+  does with the euros is Noah's.
 - Only Base settles: NEAR MPC verifies Base transactions for the vault; it does not verify Ethereum
   on testnet (`get_available_foreign_chains` on `v1.signer-prod.testnet`).
 - One euro payout at a time per vault (the signer's answer is awaited before the next request).

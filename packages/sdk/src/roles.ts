@@ -127,6 +127,8 @@ export type SealedBeneficiary = { id: number; label: string; commitment: string;
 export type BankPermission = { allowance: number[]; max_per_payout: string };
 /** The budget a role gets for euro payouts when it has no EURC budget yet. */
 export const euroPayoutBudgetKey = (role: string): number[] => allowanceKey(role, "euro-payouts");
+/** EURC's decimals, on every chain the partner settles to: the unit of bank payout budgets. */
+export const EURO_DECIMALS = 6;
 export type BankPayoutState = "Requested" | "Transferring" | "Failed";
 export type BankPayout = {
   op_id: number[];
@@ -704,6 +706,12 @@ export type Recipient = { address: Hex; label: string };
 
 export type RoleBlock =
   | { kind: "payments"; token: Hex; recipients: Recipient[]; budget: Budget }
+  /**
+   * Pay the bank payees the owners voted (sealed: their IBAN is never on chain), in euros. The vault
+   * sends EURC only to the partner's single-use deposit address the bank signer enclave returns for
+   * that payee. Budget and ceiling per payout in euros (6 decimals, EURC).
+   */
+  | { kind: "bank-payout"; budget: Budget; maxPerPayout: string }
   /** Send ETH to the company's shareholders, through the Omni Bridge. Budget in ETH. */
   | { kind: "share-revenue"; sharesAccountId: string; budget: Budget }
   | {
@@ -839,6 +847,8 @@ export type RoleDraft = {
   clearProtocolPermissions?: boolean;
   /** Whether agents may co-sign the role's operations (never their own). Unset: unchanged. */
   agentCoSigners?: boolean;
+  /** Editing a role that could pay bank payees and whose draft no longer can: its right is removed. */
+  clearBankPayout?: boolean;
   /**
    * Editing a role: budgets (allowance keys, 0x hex) left as they are. Their SetAllowance is not
    * re-sent, so what was already spent this period stays spent.
@@ -897,6 +907,7 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   const nearCalls: NearCallPermission[] = [];
   const solanaPrograms: SolanaProgramPermission[] = [];
   let hyperliquid: HyperliquidPermission | null = null;
+  let bank: BankPermission | null = null;
   const toPermission = (sheet: Sheet): Permission => ({
     chain_id: profile.chainId,
     target: bytes(getAddress(sheet.target)),
@@ -940,6 +951,14 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
         permissions.push({ ...toPermission(erc20ApproveSheet(block.approve, [block.target], max)), chain_id: block.chainId });
       }
       permissions.push({ ...toPermission(call.sheet), chain_id: block.chainId, allow_value: call.allowValue });
+      return;
+    }
+    if (block.kind === "bank-payout") {
+      if (bank) throw new Error("one bank payout block per role");
+      const ceiling = parseUnits(block.maxPerPayout, EURO_DECIMALS);
+      if (ceiling <= 0n) throw new Error("the ceiling per bank payout must be positive");
+      if (ceiling > parseUnits(block.budget.amount, EURO_DECIMALS)) throw new Error("the ceiling per bank payout is at most its budget");
+      bank = { allowance: budgetOf(block.budget, EURO_DECIMALS, euroPayoutBudgetKey(draft.name)), max_per_payout: ceiling.toString() };
       return;
     }
     if (block.kind === "hyperliquid") {
@@ -1086,6 +1105,8 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   if (nearCalls.length > 0 || draft.clearProtocolPermissions) changes.push({ SetNearCallPermissions: { role: draft.name, permissions: nearCalls } });
   if (solanaPrograms.length > 0 || draft.clearProtocolPermissions) changes.push({ SetSolanaProgramPermissions: { role: draft.name, permissions: solanaPrograms } });
   if (hyperliquid || draft.clearProtocolPermissions) changes.push({ SetHyperliquidPermission: { role: draft.name, permission: hyperliquid } });
+  // Only roles that pay bank payees carry it: the right names the role, so it follows SetRole.
+  if (bank || draft.clearBankPayout) changes.push({ SetBankPermission: { role: draft.name, permission: bank } });
   if (draft.agentCoSigners !== undefined) changes.push({ SetAgentCoSigners: { role: draft.name, allowed: draft.agentCoSigners } });
   return changes;
 }

@@ -1,10 +1,13 @@
 /** Payees, and Owners & recovery: who an account may pay, who decides for it, and how it is recovered. */
+import { payeeVote, RAILS, readPayee, type ReadPayee, type RailId } from "@euthyna/sdk/bank-private";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { useAccounts } from "../account-context.js";
-import { consoleApi, proposed, type Action, type Payee, type Role } from "../api.js";
+import { consoleApi, proposed, type Account, type Action, type Bank, type Payee, type Role } from "../api.js";
+import { readingKey } from "../bank-reader.js";
+import { BankRailsCard } from "./BankCard.js";
 import { PersonName } from "../people.js";
 import { Address, Attention, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Verdict, duration, short, when } from "../ui.js";
 
@@ -74,8 +77,8 @@ export function PayeesPage() {
           <ErrorLine error={payees.error ?? roles.error} />
         </Card>
         <Card title="Add a payee" raised>
-          <form className="kl-card-body" onSubmit={(event) => { event.preventDefault(); proposal.mutate(() => consoleApi.addPayee(account.id, { address, label })); }}>
-            <Field label="Name"><input value={label} onChange={(event) => setLabel(event.target.value)} required maxLength={64} placeholder="Hetzner" /></Field>
+          <form className="kl-card-body" onSubmit={(event) => { event.preventDefault(); if (destination === "evm") proposal.mutate(() => consoleApi.addPayee(account.id, { address, label })); }}>
+            <Field label="Name" hint={destination === "bank" ? "Public: up to 32 letters, never the IBAN or the holder's name." : undefined}><input value={label} onChange={(event) => setLabel(event.target.value)} required maxLength={destination === "bank" ? 32 : 64} placeholder="Hetzner" /></Field>
             <Field label="Paid on">
               <select value={destination} onChange={(event) => setDestination(event.target.value as Destination)}>
                 <option value="evm">EVM (Ethereum, Base, Arbitrum…)</option>
@@ -90,7 +93,7 @@ export function PayeesPage() {
                 <span className="kl-row"><Button type="submit" variant="primary" size="small" disabled={proposal.isPending}>Propose</Button></span>
               </>
             ) : destination === "bank" ? (
-              <p className="kl-notice">Paying a bank account is coming soon for these accounts. Until then, agents pay wallets only.</p>
+              <BankPayeeFields account={account} label={label} onPropose={(work) => proposal.mutate(work)} busy={proposal.isPending} />
             ) : (
               <p className="kl-notice">
                 {`On ${destination === "solana" ? "Solana" : "NEAR"}, a payee is named in the role that pays it: add it in `}
@@ -100,8 +103,114 @@ export function PayeesPage() {
           </form>
         </Card>
       </div>
+      <BankPayees account={account} onPropose={(work) => proposal.mutate(work)} busy={proposal.isPending} />
       <ErrorLine error={proposal.error} />
       {proposal.data ? <p className="kl-notice">{proposed(proposal.data)}</p> : null}
+    </>
+  );
+}
+
+type Propose = (work: () => Promise<Action>) => void;
+
+/** Payees paid in a bank account: their details sealed in this browser, only their name public. */
+function BankPayees({ account, onPropose, busy }: { account: Account; onPropose: Propose; busy: boolean }) {
+  const bank = useQuery({ queryKey: ["c-bank", account.id], queryFn: () => consoleApi.bank(account.id), retry: false });
+  const [read, setRead] = useState<Record<number, ReadPayee | null>>({});
+  const payouts = bank.data?.configured && bank.data.payouts.supported ? bank.data.payouts : null;
+  useEffect(() => {
+    if (!payouts?.beneficiaries.length) return;
+    let live = true;
+    void (async () => {
+      const key = await readingKey();
+      if (!key) return;
+      const entries = await Promise.all(payouts.beneficiaries.map(async (payee) => [payee.id, await readPayee(payee.sealed_for_members, payee.commitment, key.account, key.privateKey).catch(() => null)] as const));
+      if (live) setRead(Object.fromEntries(entries));
+    })();
+    return () => { live = false; };
+  }, [payouts?.beneficiaries.map((payee) => payee.id).join(",")]);
+  if (!bank.data?.configured) return null;
+  return (
+    <>
+      <Card title={`Bank payees · ${payouts?.beneficiaries.length ?? 0}`}>
+        {!payouts ? <Empty>This account's code cannot pay bank accounts.</Empty> : payouts.beneficiaries.length ? (
+          <ul className="kl-rows">
+            {payouts.beneficiaries.map((payee) => {
+              const details = read[payee.id];
+              return (
+                <li key={payee.id}>
+                  <span className="kl-text">
+                    <strong className="kl-ellipsis">{payee.label}</strong>
+                    <span className="kl-kv-line">
+                      <span className="kl-label">Bank</span>
+                      <span className="kl-small">{details ? `${details.name} · ${details.account} · ${details.currency}` : "Details sealed: readable in the browser that added it"}</span>
+                    </span>
+                  </span>
+                  <Button size="small" variant="danger" disabled={busy} onClick={() => onPropose(() => consoleApi.removeBankPayee(account.id, payee.id))}>Remove</Button>
+                </li>
+              );
+            })}
+          </ul>
+        ) : <Empty>No bank payee yet.</Empty>}
+        {payouts && !payouts.enabled ? <p className="kl-notice">Bank payouts are off for this account: turn them on from its bank account, on the account's page.</p> : null}
+      </Card>
+      <Card title="Bank payout rails">
+        <BankRailsCard accountId={account.id} />
+        <p className="kl-small kl-muted" style={{ padding: "0 22px 16px" }}>Rates and fees are Noah's, for 100 units of the rail's currency, read now; the payout itself is priced when it is made.</p>
+      </Card>
+    </>
+  );
+}
+
+/** A bank destination for a payee: sealed in this browser to the bank signer and to this browser's reading key. */
+function BankPayeeFields({ account, label, onPropose, busy }: { account: Account; label: string; onPropose: Propose; busy: boolean }) {
+  const bank = useQuery({ queryKey: ["c-bank", account.id], queryFn: () => consoleApi.bank(account.id), retry: false });
+  const rails = useQuery({ queryKey: ["c-bank-rails", account.id], queryFn: () => consoleApi.bankRails(account.id), retry: false, staleTime: 600_000 });
+  const [rail, setRail] = useState<RailId>("sepa");
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const data: Bank | undefined = bank.data;
+  if (bank.isLoading) return <Loading />;
+  if (!data?.configured) return <p className="kl-notice">No bank partner on this server.</p>;
+  const boxKey = data.payouts.supported ? data.payouts.box_key : null;
+  if (!data.payouts.supported || !data.payouts.enabled || !boxKey) {
+    return <p className="kl-notice">Bank payees come after the account's bank payouts are on: open its bank account and turn payouts on, on the account's page.</p>;
+  }
+  const spec = RAILS.find((item) => item.id === rail)!;
+  const channel = rails.data?.data.find((item) => item.id === rail)?.channel_id ?? null;
+  const submit = async () => {
+    setError(null);
+    try {
+      if (!channel) throw new Error("Noah offers no channel for this rail now");
+      const reader = await readingKey();
+      if (!reader) throw new Error("This browser cannot keep a reading key: the payee's details would be unreadable");
+      const vote = await payeeVote({ vault: account.vault, rail, channelId: channel, values, boxKeyHex: boxKey, readers: [{ account: reader.account, publicKey: reader.publicKey }] });
+      onPropose(() => consoleApi.addBankPayee(account.id, { label, commitment: vote.commitment, sealed_for_signer: vote.sealedForSigner, sealed_for_members: vote.sealedForMembers }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+  return (
+    <>
+      <Field label="Rail">
+        <select value={rail} onChange={(event) => { setRail(event.target.value as RailId); setValues({}); }}>
+          {RAILS.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+        </select>
+      </Field>
+      {spec.fields.map((field) => (
+        <Field key={field.key} label={field.label}>
+          {field.options ? (
+            <select value={values[field.key] ?? ""} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} required>
+              <option value="" disabled>Choose</option>
+              {field.options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+            </select>
+          ) : (
+            <input value={values[field.key] ?? ""} onChange={(event) => setValues({ ...values, [field.key]: event.target.value })} required placeholder={field.placeholder} spellCheck={false} autoComplete="off" />
+          )}
+        </Field>
+      ))}
+      <p className="kl-small kl-muted">The name above is public. The bank details are sealed in this browser: the account stores only a fingerprint, and Noah gives the address the account pays for this payee.</p>
+      <span className="kl-row"><Button type="button" variant="primary" size="small" disabled={busy || !label} onClick={() => void submit()}>Propose</Button></span>
+      {error ? <p className="kl-error" role="alert">{error}</p> : null}
     </>
   );
 }

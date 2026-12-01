@@ -4,7 +4,7 @@ import { ApiError } from "./errors.js";
 export type ServerNetwork = "mainnet" | "testnet";
 
 /** Each chain Euthyna serves, by name, as its CAIP-2 id on each network. */
-const CHAINS: Record<string, Record<ServerNetwork, string>> = {
+export const CHAINS: Record<string, Record<ServerNetwork, string>> = {
   near: { mainnet: "near:mainnet", testnet: "near:testnet" },
   base: { mainnet: "eip155:8453", testnet: "eip155:84532" },
   ethereum: { mainnet: "eip155:1", testnet: "eip155:11155111" },

@@ -932,8 +932,6 @@ describe("integrator keys from the console", () => {
     // A member reads; only an admin decides.
     const memberApi = await member.request("/v1/console/api/accounts/a1/roles/ops", { method: "DELETE", headers: consoleHeaders({ cookie: "session-member", "idempotency-key": "idem-console-1" }) });
     expect(memberApi.status).toBe(403);
-    // The bank partner's inbound webhook stays its own route (off here: 404, not the public API's 401).
-    expect((await app.request("/v1/webhooks/noah", { method: "POST", body: "{}" })).status).toBe(404);
   });
 });
 

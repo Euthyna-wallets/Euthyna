@@ -93,8 +93,30 @@ export class NoahClient {
     });
   }
 
-  customer(customerId: string): Promise<{ Verifications?: { Status?: string } }> {
+  customer(customerId: string): Promise<{ Verifications?: { Status?: string }; ActionsRequired?: unknown; OnboardingStatus?: string }> {
     return this.call("GET", `/customers/${encodeURIComponent(customerId)}`);
+  }
+
+  /**
+   * Standard model (Noah runs the KYC or KYB): what the person already gave is prefilled
+   * (`POST onboarding/:CustomerID/prefill`, docs.noah.com recipes "Individual/Business Customer
+   * Prefill"); Noah collects only what is missing in its hosted session.
+   */
+  prefill(customerId: string, prefill: { Type: "IndividualCustomerPrefill"; Email: string } | { Type: "BusinessCustomerPrefill"; CompanyName: string; RegistrationCountry: string }): Promise<unknown> {
+    return this.call("POST", `/onboarding/${encodeURIComponent(customerId)}/prefill`, prefill);
+  }
+
+  /**
+   * Noah's hosted onboarding session (`POST onboarding/:CustomerID`, Standard model): a URL the
+   * person opens. `CustomerType` is Individual (KYC, Noah's default) or Business (KYB).
+   */
+  onboarding(customerId: string, input: { returnUrl: string; fiat: string[]; customerType: "Individual" | "Business" }): Promise<{ HostedURL?: string; OnboardingStatus?: string; MissingSteps?: string[] }> {
+    return this.call("POST", `/onboarding/${encodeURIComponent(customerId)}`, {
+      Metadata: {},
+      ReturnURL: input.returnUrl,
+      CustomerType: input.customerType,
+      FiatOptions: input.fiat.map((code) => ({ FiatCurrencyCode: code })),
+    });
   }
 
   /** A euro IBAN whose deposits are converted and withdrawn to `address` on `network`. */
@@ -113,8 +135,10 @@ export class NoahClient {
   }
 
   /** Payout channels for a country and currency (SEPA, Pix, ACH, local rails…). */
-  sellChannels(input: { country: string; fiatCurrency: string; cryptoCurrency: string }): Promise<{ Items?: Array<{ ID: string; PaymentMethodType: string; Limits?: { MinLimit?: string; MaxLimit?: string }; ProcessingSeconds?: number; Rate?: string }> }> {
-    return this.call("GET", `/channels/sell?Country=${encodeURIComponent(input.country)}&FiatCurrency=${encodeURIComponent(input.fiatCurrency)}&CryptoCurrency=${encodeURIComponent(input.cryptoCurrency)}`);
+  /** Payout channels; with `fiatAmount`, Noah prices it (`Calculated.TotalFee`); with `customerId`, only what that customer may use. */
+  sellChannels(input: { country: string; fiatCurrency: string; cryptoCurrency: string; fiatAmount?: string; customerId?: string }): Promise<{ Items?: Array<{ ID: string; PaymentMethodType: string; Limits?: { MinLimit?: string; MaxLimit?: string }; ProcessingSeconds?: number; Rate?: string; Calculated?: { TotalFee?: string } }> }> {
+    const query = new URLSearchParams({ Country: input.country, FiatCurrency: input.fiatCurrency, CryptoCurrency: input.cryptoCurrency, ...(input.fiatAmount ? { FiatAmount: input.fiatAmount } : {}), ...(input.customerId ? { CustomerID: input.customerId } : {}) });
+    return this.call("GET", `/channels/sell?${query.toString()}`);
   }
 
   /** Sandbox only: an incoming SEPA transfer on the IBAN. */

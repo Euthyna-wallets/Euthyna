@@ -138,7 +138,34 @@ export type RoleBlocksInput = {
   velocity: { limit: string; window_seconds: number } | null;
   agent_co_signers?: boolean;
   clear_protocol_rights?: boolean;
+  /** The role could pay bank payees and the blocks no longer let it. */
+  clear_bank_payout?: boolean;
 };
+
+/** The account's bank account at Noah, the regulated partner that holds the euros. */
+export type Bank =
+  | { configured: false }
+  | {
+      configured: true;
+      sandbox: boolean;
+      /** Noah's verification of the holder: none until the person or company started it. */
+      verification: "none" | "pending" | "approved" | "declined";
+      accounts: Array<{ rail: "base" | "solana"; iban: string; bic: string; bank_name: string; holder: string; currency: string; settles_as: string; network: string; destination: string }>;
+      transfers: Array<{ id: string; created: string; status: string; direction: "in" | "out"; amount: string; currency: string; network: string; tx: string | null; explorer: string | null }>;
+      payouts:
+        | { supported: false }
+        | {
+            supported: true;
+            enabled: boolean;
+            signer_current: boolean | null;
+            box_key: string | null;
+            beneficiaries: Array<{ id: number; label: string; commitment: string; sealed_for_members: string }>;
+            history: Array<{ op_id: string; at: string; member: string; role: string; beneficiary: { id: number; label: string }; amount: string; fiat_amount: string | null; reference: string; state: string; error: string | null }>;
+          };
+    };
+export type BankRail = { id: string; country: string; currency: string; method: string; channel_id: string | null; minimum: string | null; maximum: string | null; seconds: number | null; rate: string | null; fee_per_100: string | null };
+export type BankHolder = { holder: "individual"; email: string } | { holder: "business"; company_name: string; country: string };
+export type SealedPayee = { label: string; commitment: string; sealed_for_signer: string; sealed_for_members: string };
 
 const enc = encodeURIComponent;
 
@@ -175,6 +202,14 @@ export const consoleApi = {
   payees: (accountId: string) => call<{ data: Payee[] }>(`/accounts/${enc(accountId)}/payees`),
   addPayee: (accountId: string, payee: Payee) => call<Action>(`/accounts/${enc(accountId)}/payees`, { method: "POST", body: json(payee), idempotent: true }),
   removePayee: (accountId: string, address: string) => call<Action>(`/accounts/${enc(accountId)}/payees/${enc(address)}`, { method: "DELETE", idempotent: true }),
+  bank: (accountId: string) => call<Bank>(`/accounts/${enc(accountId)}/bank`),
+  bankRails: (accountId: string) => call<{ data: BankRail[] }>(`/accounts/${enc(accountId)}/bank/rails`),
+  startBankOnboarding: (accountId: string, holder: BankHolder) => call<{ hosted_url: string | null; verification: string }>(`/accounts/${enc(accountId)}/bank/onboarding`, { method: "POST", body: json(holder) }),
+  openIban: (accountId: string, rail: "base" | "solana") => call<Bank>(`/accounts/${enc(accountId)}/bank/accounts`, { method: "POST", body: json({ rail }) }),
+  simulateBankTransfer: (accountId: string, amount: string, rail: "base" | "solana") => call<{ deposit_id: string }>(`/accounts/${enc(accountId)}/bank/simulate`, { method: "POST", body: json({ amount, rail }) }),
+  enableBankPayouts: (accountId: string) => call<Action>(`/accounts/${enc(accountId)}/bank/payouts`, { method: "POST", body: "{}", idempotent: true }),
+  addBankPayee: (accountId: string, payee: SealedPayee) => call<Action>(`/accounts/${enc(accountId)}/bank/payees`, { method: "POST", body: json(payee), idempotent: true }),
+  removeBankPayee: (accountId: string, id: number) => call<Action>(`/accounts/${enc(accountId)}/bank/payees/${id}`, { method: "DELETE", idempotent: true }),
   owners: (accountId: string) => call<Owners>(`/accounts/${enc(accountId)}/owners`),
   removeOwner: (accountId: string, ownerId: string) => call<Action>(`/accounts/${enc(accountId)}/owners/${enc(ownerId)}`, { method: "DELETE", idempotent: true }),
   setThreshold: (accountId: string, threshold: number) => call<Action>(`/accounts/${enc(accountId)}/threshold`, { method: "PUT", body: json({ threshold }), idempotent: true }),

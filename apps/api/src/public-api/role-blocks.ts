@@ -72,6 +72,8 @@ const block = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("lending"), protocol: z.literal("aave-v3"), token: evmAddress, budget, maxApproval: decimal }),
   z.strictObject({ kind: z.literal("wrap"), budget }),
+  /** Pay the owners' bank payees in euros: a budget (A-05) and a ceiling per payout, in euros. */
+  z.strictObject({ kind: z.literal("bank-payout"), budget: z.strictObject({ amount: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, "euros, at most 6 decimals"), periodDays: z.number().positive().max(90) }), maxPerPayout: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, "euros, at most 6 decimals") }),
   z.strictObject({
     kind: z.literal("solana-transfer"),
     token: z.string().min(32).max(44).nullable(),
@@ -154,11 +156,13 @@ export const roleBlocksSchema = z.strictObject({
   agent_co_signers: z.boolean().optional(),
   /** The role had NEAR-call, Solana-program or Hyperliquid rights the blocks no longer give: remove them. */
   clear_protocol_rights: z.boolean().default(false),
+  /** The role could pay bank payees and the blocks no longer let it: remove that right. */
+  clear_bank_payout: z.boolean().default(false),
 });
 
 const PROTOCOL_KINDS = new Set(["near-call", "solana-program", "hyperliquid"]);
 /** Blocks that name their own chain and contracts: usable on any network. */
-const SELF_CONTAINED = new Set(["evm-call", "near-call", "solana-program", "hyperliquid"]);
+const SELF_CONTAINED = new Set(["evm-call", "near-call", "solana-program", "hyperliquid", "bank-payout"]);
 
 export type RoleBlocks = z.output<typeof roleBlocksSchema>;
 
@@ -175,15 +179,19 @@ export function roleBlocksChanges(name: string, input: RoleBlocks, network: Serv
   if (input.co_sign && input.co_sign.role === name) throw new ApiError(400, "invalid_request", "co_sign.role: another role than this one");
   let changes: RuleChange[];
   try {
+    // The bank payout block has its own budget key (euroPayoutBudgetKey), not a position: last, so
+    // the other blocks keep the budget keys their position names (and the editor reads them back).
+    const blocks = [...input.blocks.filter((b) => b.kind !== "bank-payout"), ...input.blocks.filter((b) => b.kind === "bank-payout")];
     changes = compileRole({
       name,
-      blocks: input.blocks as RoleBlock[],
+      blocks: blocks as RoleBlock[],
       members: [],
       keepBudgets: input.keep_budgets as `0x${string}`[],
       // Only vaults that know protocol roles take these changes: cleared when asked, or when the
       // role uses one (the vault then knows them), so no right the blocks drop is left behind.
       clearProtocolPermissions: input.clear_protocol_rights || input.blocks.some((b) => PROTOCOL_KINDS.has(b.kind)),
       ...(input.agent_co_signers === undefined ? {} : { agentCoSigners: input.agent_co_signers }),
+      clearBankPayout: input.clear_bank_payout,
     }, BASE_SEPOLIA);
   } catch (error) {
     throw new ApiError(400, "invalid_request", error instanceof Error ? error.message : String(error));
