@@ -24,7 +24,7 @@ export function registerRobRoutes(app: Hono<any>, rob: RobService, options: { li
   let inFlight = 0;
   const ipOf = (context: Context) => clientIp(context, options.trustProxy);
   const limit = (limiter: RateLimiter, name: string) => async (context: Context, next: () => Promise<void>) => {
-    if (!limiter.allow(`rob:${name}:${ipOf(context)}`)) return context.json({ error: "rate_limited", message: "slow down: try again in a minute" }, 429);
+    if (!(await limiter.allow(`rob:${name}:${ipOf(context)}`))) return context.json({ error: "rate_limited", message: "slow down: try again in a minute" }, 429);
     await next();
   };
   const body = async <T>(context: Context, schema: z.ZodType<T>): Promise<T> => {

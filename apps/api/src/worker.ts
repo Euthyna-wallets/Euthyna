@@ -7,6 +7,7 @@ import { prisma } from "@euthyna/db";
 import { loadEnv } from "./env.js";
 import { NearClient } from "./near.js";
 import { OperationWorker, PrismaWorkerStore } from "./operation-worker.js";
+import { PrismaQuota } from "./quota.js";
 import { createBaseRelayer, createChainRelayers } from "./relayer.js";
 import { keepDelegated } from "./delegation-keeper.js";
 import { followCompanies } from "./chain-follower.js";
@@ -16,7 +17,7 @@ import { solanaRpc } from "@euthyna/sdk/solana";
 
 const env = loadEnv();
 const near = new NearClient(env);
-const base = createBaseRelayer(env, near);
+const base = createBaseRelayer(env, near, new PrismaQuota(prisma));
 const worker = new OperationWorker(
   new PrismaWorkerStore(prisma),
   near,

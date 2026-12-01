@@ -9,6 +9,7 @@
  */
 import { evmTransport } from "./endpoints.js";
 import { createPublicClient, createWalletClient, parseTransaction, recoverTransactionAddress, type Address, type Chain, type Hex } from "viem";
+import { endOfUtcDay, MemoryQuota, type Quota } from "./quota.js";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, sepolia } from "viem/chains";
 
@@ -26,8 +27,6 @@ export class GasTank {
   private readonly client;
   private readonly wallet;
   private readonly chain: Chain;
-  /** Wei sent per wallet and UTC day (memory: a restart only resets the day's count). */
-  private readonly sent = new Map<string, bigint>();
   /** The tank's next nonce as this process counts it, and the queue that hands nonces out one at a time. */
   private localNonce: number | null = null;
   private sending: Promise<unknown> = Promise.resolve();
@@ -38,6 +37,8 @@ export class GasTank {
     chainId: number,
     private readonly perWalletPerDayWei: bigint,
     private readonly now: () => Date = () => new Date(),
+    /** Wei sent per wallet and UTC day: PostgreSQL in production, so a restart forgets none (A-12). */
+    private readonly quota: Quota = new MemoryQuota(now),
   ) {
     const chain = TESTNETS[chainId];
     if (!chain) throw new Error(`the gas tank runs on testnets only, not chain ${chainId}`);
@@ -97,15 +98,21 @@ export class GasTank {
     const balance = await this.client.getBalance({ address: sender });
     if (balance >= need) return null;
     const amount = need - balance;
-    const key = `${this.now().toISOString().slice(0, 10)}:${sender.toLowerCase()}`;
-    const already = this.sent.get(key) ?? 0n;
-    if (already + amount > this.perWalletPerDayWei) {
-      console.warn(JSON.stringify({ event: "gas_tank.cap_reached", wallet: sender, needWei: amount.toString(), sentTodayWei: already.toString() }));
+    const now = this.now();
+    const key = `gas-tank:${now.toISOString().slice(0, 10)}:${sender.toLowerCase()}`;
+    if (!(await this.quota.take(key, amount, this.perWalletPerDayWei, endOfUtcDay(now)))) {
+      console.warn(JSON.stringify({ event: "gas_tank.cap_reached", wallet: sender, needWei: amount.toString() }));
       return null;
     }
-    const txHash = await this.send({ to: sender, value: amount });
+    let txHash: Hex;
+    try {
+      txHash = await this.send({ to: sender, value: amount });
+    } catch (error) {
+      // Not sent: what was counted for it is given back. Once sent, it stays counted.
+      await this.quota.release(key, amount);
+      throw error;
+    }
     await this.client.waitForTransactionReceipt({ hash: txHash, confirmations: 1 });
-    this.sent.set(key, already + amount);
     console.info(JSON.stringify({ event: "gas_tank.sponsored", wallet: sender, sentWei: amount.toString(), txHash }));
     return { wallet: sender, sentWei: amount, txHash };
   }

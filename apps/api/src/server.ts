@@ -11,7 +11,8 @@ import { PrismaOperations } from "./public-api/operations.js";
 import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
 import { PrismaIdempotency } from "./public-api/idempotency.js";
 import { PrismaIntegratorKeys } from "./public-api/keys.js";
-import { MemoryRateLimiter } from "./rate-limit.js";
+import { PrismaQuota } from "./quota.js";
+import { QuotaRateLimiter } from "./rate-limit.js";
 import { AgentRelay } from "./agent-relay.js";
 import { SolanaFuel, solanaTankSeed, solanaWalletOf } from "./solana-fuel.js";
 import { createHash } from "node:crypto";
@@ -235,6 +236,8 @@ function relayOutcome(outcome: { transaction_outcome: { id: string }; receipts_o
 
 // Owner actions: the owners' signed delegates, relayed by Euthyna's relayer, which pays the gas.
 const ownerReads = chequeChain((method, params) => near.proxyRpc(method, params));
+// Rate limits and daily quotas, counted in PostgreSQL: shared by every API machine, kept across restarts (A-12).
+const quota = new PrismaQuota(prisma);
 const ownerActions = new OwnerActions(prisma, {
   async view<T>(account: string, method: string, args: Record<string, unknown>, finality: "final" | "optimistic" = "final") {
     const result = await near.proxyRpc<{ result?: number[]; error?: string }>("query", {
@@ -256,7 +259,7 @@ const ownerActions = new OwnerActions(prisma, {
     return relayOutcome(await near.relayCall(receiver, method, args, 300_000_000_000_000n));
   },
   emailRecovery: env.VAULT_RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "euthyna-recovery-v7.testnet" : null),
-}, () => new Date(), (vault) => omniroles.notice(vault, "vote"));
+}, () => new Date(), (vault) => omniroles.notice(vault, "vote"), quota);
 
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
 const publicView = <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args);
@@ -272,6 +275,7 @@ const publicAccounts = new PrismaAccounts(
   }),
 );
 const app = createApp({
+  quota,
   people: new People(prisma),
   onlyViaCloudflare: env.ONLY_VIA_CLOUDFLARE === "true",
   publicApi: {
@@ -299,7 +303,7 @@ const app = createApp({
     roles: new ChainRoles(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args)),
     webhooks: new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork),
     vaultVersions: cachedVaultVersions(() => near.viewFunction<Array<{ code_hash: string; size: number; notes: string; published_at_ns: string }>>(env.NOMOS_ID, "versions")),
-    limiter: new MemoryRateLimiter(600, 60_000),
+    limiter: new QuotaRateLimiter(quota, "integrator", 600, 60_000),
   },
   near,
   auth,
@@ -325,14 +329,14 @@ const app = createApp({
       toYocto: BigInt(env.NEAR_AGENT_TOPUP_TO_YOCTO),
       perAgentPerDay: env.NEAR_AGENT_TOPUPS_PER_DAY,
       totalPerDayYocto: BigInt(env.NEAR_AGENT_TOPUP_TOTAL_PER_DAY_YOCTO),
-    })
+    }, undefined, undefined, quota)
     : undefined,
   agentRelay: env.NEAR_AGENT_RELAY_PER_DAY > 0
     ? new AgentRelay(near, {
       sealedOrdersId: env.SEALED_ORDERS_ACCOUNT_ID || null,
       perAgentPerDay: env.NEAR_AGENT_RELAY_PER_DAY,
       totalPerDay: env.NEAR_AGENT_RELAY_TOTAL_PER_DAY,
-    })
+    }, quota)
     : undefined,
   solanaFuel: BigInt(env.SOLANA_FUEL_TO_LAMPORTS) > 0n
     ? SolanaFuel.fromRpcUrl(solanaEndpoints(env).join(","), {

@@ -393,7 +393,7 @@ export function registerHallRoutes(app: Hono<any>, context: RobExtrasContext, ha
   });
   const ipOf = (c: Context) => clientIp(c, trustProxy);
   const limit = (limiter: RobExtrasContext["limiters"]["read"], name: string) => async (c: Context, next: () => Promise<void>) => {
-    if (!limiter.allow(`rob:${name}:${ipOf(c)}`)) return c.json({ error: "rate_limited", message: "slow down: try again in a minute" }, 429);
+    if (!(await limiter.allow(`rob:${name}:${ipOf(c)}`))) return c.json({ error: "rate_limited", message: "slow down: try again in a minute" }, 429);
     await next();
   };
   const body = async <T>(c: Context, schema: z.ZodType<T>): Promise<T> => {

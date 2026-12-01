@@ -78,6 +78,9 @@ export function buildAuthOptions(
     // Behind Cloudflare: its header is the client's address (the API refuses anything else).
     advanced: { ipAddress: { ipAddressHeaders: ["cf-connecting-ip", "fly-client-ip", "x-forwarded-for"] } },
     rateLimit: {
+      // In PostgreSQL (`rateLimit`), so every API machine counts the same requests and a restart
+      // forgets none (audit A-12).
+      storage: "database",
       customRules: {
         "/email/send-code": { window: 600, max: 5 },
         "/email/verify-code": { window: 600, max: 20 },

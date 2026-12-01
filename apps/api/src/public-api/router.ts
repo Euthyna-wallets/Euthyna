@@ -184,7 +184,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       key = match ? await deps.keys.verify(match[1]!, now()) : null;
       if (!key) throw new ApiError(401, "unauthorized", "A valid integrator key is required (Authorization: Bearer eut_…)");
     }
-    if (!deps.limiter.allow(`integrator:${key.id}`)) throw new ApiError(429, "rate_limited", "Too many requests for this key");
+    if (!(await deps.limiter.allow(`integrator:${key.id}`))) throw new ApiError(429, "rate_limited", "Too many requests for this key");
     context.set("integrator", key);
     await next();
   };
