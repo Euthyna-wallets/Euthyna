@@ -2,7 +2,7 @@
  * The Klaros Console components (the design system's `KlarosUI`), as React components of the
  * console: square, mono labels, one blue accent. Classes are in styles/console.css.
  */
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 
 export function Button({ variant = "default", size = "default", className, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "default" | "primary" | "danger"; size?: "default" | "small" }) {
   const classes = ["kl-btn", variant !== "default" ? `kl-btn-${variant}` : "", size === "small" ? "kl-btn-small" : "", className ?? ""].filter(Boolean).join(" ");
@@ -115,6 +115,56 @@ export function when(iso: string | null | undefined): string {
 /** A short form of a long address or key: its start and end. */
 export function short(value: string, keep = 6): string {
   return value.length <= keep * 2 + 1 ? value : `${value.slice(0, keep)}…${value.slice(-4)}`;
+}
+
+/** An address as people read it: a short form (0x1D69…Fceb), the whole in its title, and a button that copies it. */
+export function Address({ value, keep = 6 }: { value: string; keep?: number }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <span className="kl-address">
+      <span className="kl-code" title={value}>{short(value, keep)}</span>
+      <button
+        type="button"
+        className="kl-copy"
+        aria-label={`Copy ${value}`}
+        onClick={() => {
+          void navigator.clipboard?.writeText(value).then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1_500);
+          });
+        }}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+    </span>
+  );
+}
+
+/** The networks Euthyna serves, by CAIP-2 id, as people name them. */
+const NETWORK_NAMES: Record<string, string> = {
+  "near:mainnet": "NEAR",
+  "near:testnet": "NEAR testnet",
+  "eip155:1": "Ethereum",
+  "eip155:11155111": "Ethereum Sepolia",
+  "eip155:8453": "Base",
+  "eip155:84532": "Base Sepolia",
+  "eip155:42161": "Arbitrum",
+  "eip155:421614": "Arbitrum Sepolia",
+  "eip155:137": "Polygon",
+  "eip155:80002": "Polygon Amoy",
+  "eip155:56": "BNB Chain",
+  "eip155:97": "BNB Chain testnet",
+  "eip155:43114": "Avalanche",
+  "eip155:43113": "Avalanche Fuji",
+  "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp": "Solana",
+  "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1": "Solana devnet",
+  "bip122:000000000019d6689c085ae165831e93": "Bitcoin",
+  "bip122:000000000933ea01ad0ee984209779ba": "Bitcoin testnet",
+};
+
+/** A network's name from its CAIP-2 id; an id Euthyna does not know is shown as it is. */
+export function networkName(caip2: string): string {
+  return NETWORK_NAMES[caip2] ?? caip2;
 }
 
 /** Seconds in words: 172800 → "48 h", 604800 → "7 days". */

@@ -248,12 +248,12 @@ export type MultisigAction =
   | { SetOwnersWithAgents: { owners: VaultOwners; agents: { agents: string[]; agents_alone: boolean } } };
 export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
 export type RecoverySettings = { guardians: Guardian[]; threshold: number; delay_seconds: string };
-type MultisigProposal = {
+export type MultisigProposal = {
   multisig: { action_id: string; expires_at_ns: string; action: MultisigAction; approvals: StoredApproval[] };
 };
 type VaultOwners = { owners: string[]; threshold: number };
 /** An owner's approval as kept until relayed; the message is the multisig message unless kept (a passkey: none). */
-type StoredApproval = { public_key: string; signature: string; message?: string; authenticator_data?: string; client_data_json?: string };
+export type StoredApproval = { public_key: string; signature: string; message?: string; authenticator_data?: string; client_data_json?: string };
 /** A signature as a wallet returns it: base64 (NEAR, Solana, a passkey's raw or DER signature) or 0x hex (EVM). */
 export type SignedApproval = { signature: string; authenticator_data?: string | undefined; client_data_json?: string | undefined };
 
@@ -293,7 +293,7 @@ export const multisigMessage = (summary: string, vault: string, actionId: string
   `Euthyna: approve "${summary.slice(0, 300)}" on ${vault} (action ${actionId.slice(0, 16)})`;
 
 /** The vault calls of an action, as owner_act runs them. */
-function multisigCalls(vault: string, summary: string, calls: VaultCall[]): MultisigAction {
+export function multisigCalls(vault: string, summary: string, calls: VaultCall[]): MultisigAction {
   const kind = proposalArgs(vault, summary, calls).proposal.kind as { FunctionCall: { actions: { method_name: string; args: string; gas: string }[] } };
   return { Calls: { calls: kind.FunctionCall.actions.map((call) => ({ method: call.method_name, args: call.args, gas_tgas: Number(BigInt(call.gas) / 1_000_000_000_000n) })) } };
 }
@@ -529,22 +529,53 @@ export class OwnerActions {
     return { data, unreadable };
   }
 
-  /** Records an action without reading the chain: for an account still being created. */
-  async prepare(input: { organizationId: string; accountId: string; keyId: string; kind: string; summary: string; calls: VaultCall[] }): Promise<string | null> {
+  /**
+   * Records an action without reading the chain: for an account still being created. With
+   * `signed`, the owners already approved it at creation (one signature each, which was also their
+   * proof): it is kept as they signed it, and `relaySigned` sends it once the vault exists.
+   */
+  async prepare(input: { organizationId: string; accountId: string; keyId: string; kind: string; summary: string; calls: VaultCall[]; signed?: MultisigProposal["multisig"] }): Promise<string | null> {
     const treasury = await this.treasury(input.organizationId, input.accountId);
     if (!treasury) return null;
+    if (input.signed && !isMultisig(treasury)) throw new ApiError(409, "owners_unsupported", "Only a vault that is its own multisig takes its owners' approvals at creation");
     const row = await this.db.ownerAction.create({
       data: {
         organizationId: input.organizationId,
         treasuryId: treasury.id,
         kind: input.kind,
         summary: input.summary,
-        proposal: (isMultisig(treasury) ? this.multisigProposal(treasury, input.summary, { calls: input.calls }) : proposalArgs(treasury.vaultAccountId, input.summary, input.calls)) as object,
+        proposal: (input.signed
+          ? { multisig: input.signed }
+          : isMultisig(treasury)
+            ? this.multisigProposal(treasury, input.summary, { calls: input.calls })
+            : proposalArgs(treasury.vaultAccountId, input.summary, input.calls)) as object,
         createdByKeyId: input.keyId,
-        expiresAt: new Date(this.now().getTime() + ACTION_DAYS * 86_400_000),
+        expiresAt: input.signed ? new Date(Number(BigInt(input.signed.expires_at_ns) / 1_000_000n)) : new Date(this.now().getTime() + ACTION_DAYS * 86_400_000),
       },
     });
     return row.id;
+  }
+
+  /**
+   * Sends an action the owners approved at creation to its vault (`owner_act`), which checks every
+   * signature again and runs it once. Run once the vault exists; a used action is done.
+   */
+  async relaySigned(organizationId: string, id: string): Promise<{ hash: string; failure: string | null }> {
+    const row = (await this.db.ownerAction.findFirst({ where: { id, organizationId } })) as ActionRow | null;
+    const treasury = row ? await this.treasury(organizationId, row.treasuryId) : null;
+    if (!row || !treasury || !isMultisig(treasury)) throw new ApiError(404, "not_found", "No such action");
+    const { multisig } = row.proposal as MultisigProposal;
+    const message = multisigMessage(row.summary, treasury.vaultAccountId, multisig.action_id);
+    const outcome = await this.chain.act(treasury.vaultAccountId, {
+      action_id: multisig.action_id,
+      expires_at_ns: multisig.expires_at_ns,
+      action: multisig.action,
+      approvals: multisig.approvals.map((approval) => ({ ...approval, message: approval.message ?? message })),
+    });
+    const failure = outcome.failure === "ERR_ACTION_USED" ? null : outcome.failure;
+    await this.db.ownerAction.update({ where: { id: row.id }, data: { transactions: { push: outcome.hash }, failure } });
+    if (!failure) this.onRelayed(treasury.vaultAccountId);
+    return { hash: outcome.hash, failure };
   }
 
   async get(organizationId: string, id: string): Promise<ActionView | null> {

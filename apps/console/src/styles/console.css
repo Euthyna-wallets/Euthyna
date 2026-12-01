@@ -139,7 +139,20 @@
 .kl-field textarea { padding: 10px 12px; font-family: var(--font-mono); font-size: 12px; }
 .kl-field input:focus, .kl-field select:focus, .kl-field textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--focus-ring); }
 .kl-field small { font-weight: 400; color: var(--muted); }
-.kl-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+.kl-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 14px; }
+.kl-field input, .kl-field select { min-width: 0; text-overflow: ellipsis; }
+
+/* Long words (addresses, ids) never leave their box: short with a copy button, else wrapped or cut. */
+.kl-address { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; vertical-align: middle; }
+.kl-address .kl-code { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.kl-copy { flex: none; padding: 2px 6px; border: 1px solid var(--border-strong); border-radius: 0; background: var(--panel); font: 500 10px/1.3 var(--font-mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); cursor: pointer; }
+.kl-copy:hover { border-color: var(--text); color: var(--text); }
+.kl-ellipsis { display: block; min-width: 0; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kl-kv > * { min-width: 0; overflow-wrap: anywhere; }
+.kl-row > * { min-width: 0; }
+.kl-side-foot > * { min-width: 0; max-width: 100%; }
+.kl-card-head h2, .kl-dialog-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.kl-table td { overflow-wrap: anywhere; }
 .kl-seg { display: flex; }
 .kl-seg button { flex: 1; padding: 10px 6px; border: 1px solid var(--border-strong); background: var(--panel); font: 500 11px/1.2 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); cursor: pointer; }
 .kl-seg button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }

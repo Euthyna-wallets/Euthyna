@@ -31,9 +31,10 @@ vi.mock("../../auth.js", () => ({
 
 import { checkRequest } from "../sign.js";
 import type { Action } from "../api.js";
-import { SettingsPage } from "../pages/SettingsPage.js";
+import { otherWallets, personTitle, SettingsPage } from "../pages/SettingsPage.js";
+import { networkName, short } from "../ui.js";
 import { eip712DomainFields, deviceRpId } from "../identity.js";
-import { kitParameters, Onboarding, slugOf, STEPS } from "./Onboarding.js";
+import { checkSetupRequest, kitParameters, Onboarding, setupActionId, slugOf, STEPS } from "./Onboarding.js";
 import { NO_PASSKEY } from "../identity.js";
 import { discoverEvm, missingRegistryIds, registryLogos, safeIcon, walletOptions, withRegistryLogos, type WalletOption } from "../wallet-discovery.js";
 import { SignIn } from "./SignIn.js";
@@ -236,35 +237,58 @@ describe("first setup", () => {
   it("has four steps and starts by naming the organization", async () => {
     auth.organizations = [];
     stubApi({});
-    expect([...STEPS]).toEqual(["Organization", "Account", "Kit", "Agent"]);
+    expect([...STEPS]).toEqual(["Organization", "Kit", "Account", "Agent"]);
     wrap(<Onboarding />, "/onboarding");
     fireEvent.change(screen.getByPlaceholderText("Acme"), { target: { value: "Acme SAS" } });
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Open the first account" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Start from a kit" })).toBeTruthy());
     expect(auth.created[0]!.name).toBe("Acme SAS");
     expect(auth.created[0]!.slug).toMatch(/^acme-sas-[a-z0-9]+$/);
   });
 
-  it("opens the account owned by the wallet the person proves, with the API's real calls", async () => {
+  it("opens the account with the kit chosen, in one signature, with the API's real calls", async () => {
     auth.organizations = [{ id: "org-1", name: "Acme" }];
     const calls = stubApi({
       "POST /accounts/creation-challenge": { challenge: "c".repeat(44), expires_at: "2026-12-01T00:10:00.000Z" },
-      "POST /accounts": { id: "acc-1", name: "Treasury", status: "creating", vault: "treasury.v", multisig: "treasury.v", code_hash: null, wallets: [], created_at: "2026-12-01T00:00:00.000Z", setup_action_id: "act-w" },
+      "POST /accounts": { id: "acc-1", name: "Treasury", status: "creating", vault: "treasury.v", multisig: "treasury.v", code_hash: null, wallets: [], created_at: "2026-12-01T00:00:00.000Z", setup_action_id: "act-setup" },
       "GET /accounts/acc-1": { id: "acc-1", name: "Treasury", status: "creating" },
-      "GET /kits": { data: [] },
+      "GET /kits": { data: [{ id: "payments", name: "Payments", description: "Pay suppliers", networks: ["base"], roles: [], parameters: {} }] },
     });
     localStorage.setItem("euthyna:wallet", JSON.stringify({ network: "evm", id: "io.rabby", name: "Rabby" }));
     const prove = vi.fn(async () => ({ kind: "signer" as const, signer: "evm:0x00000000000000000000000000000000000000aa", signature: "0x01" }));
     wrap(<Onboarding prove={prove} />, "/onboarding");
+    // The kit first: it is part of what the account opens with.
+    fireEvent.click(await screen.findByRole("radio", { name: /Payments/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     fireEvent.change(await screen.findByPlaceholderText("Treasury"), { target: { value: "Treasury" } });
     fireEvent.click(screen.getByRole("radio", { name: "Rabby" }));
+    expect(screen.getByText(/You sign once/).textContent).toMatch(/applies the kit Payments/);
     fireEvent.click(screen.getByRole("button", { name: "Open the account" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Start from a kit" })).toBeTruthy());
-    expect(prove).toHaveBeenCalledWith("evm", "Treasury", "c".repeat(44), "Treasury owner");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Add your first agent" })).toBeTruthy());
+    const setup = { networks: ["base", "solana"], kit: { id: "payments", profile: "payments", parameters: { budget: { amount: "100000000", period_seconds: 86_400 } } } };
+    expect(prove).toHaveBeenCalledTimes(1);
+    expect(prove).toHaveBeenCalledWith("evm", "Treasury", "c".repeat(44), "Treasury owner", setup);
     const created = calls.find((call) => call.method === "POST" && call.path === "/accounts")!;
-    expect(created.body).toEqual({ name: "Treasury", challenge: "c".repeat(44), owners: [{ kind: "signer", signer: "evm:0x00000000000000000000000000000000000000aa", signature: "0x01" }], threshold: 1, networks: ["base", "solana"] });
-    // A kit waits for the account to exist on chain.
+    expect(created.body).toEqual({ name: "Treasury", challenge: "c".repeat(44), owners: [{ kind: "signer", signer: "evm:0x00000000000000000000000000000000000000aa", signature: "0x01" }], threshold: 1, networks: ["base", "solana"], proof: "setup", kit: setup.kit });
+    // No second signature: nothing proposes the kit after the account.
+    expect(calls.some((call) => call.path.includes("/kits/"))).toBe(false);
     expect(screen.getByRole("status").textContent).toMatch(/being made on chain/);
+  });
+
+  it("signs only the setup it asked for, bound to this creation", async () => {
+    const { evmSigner, ownerChallenge, signRequest, toHex } = await import("@euthyna/sdk/owner-actions");
+    const challenge = "c".repeat(44);
+    const signer = evmSigner("0x00000000000000000000000000000000000000aa");
+    const setup = { networks: ["base", "solana"], kit: { id: "payments", profile: "payments", parameters: {} } };
+    const call = (method: string) => ({ method, args: "e30=", gas_tgas: 20 });
+    const action: OwnerActionInClear = { vault: "treasury.v", action_id: await setupActionId(challenge), expires_at_ns: "1800000000000000000", action: { Calls: { calls: [call("request_wallet"), call("request_solana_wallet"), call("queue_rule_change")] } } };
+    const request = signRequest(signer, action.vault, toHex(ownerChallenge(action)).replace(/^0x/, ""), "Set up the account");
+    await expect(checkSetupRequest({ request, owner_action: action }, signer, challenge, setup)).resolves.toEqual(action);
+    // Another creation's id, roles where no kit was chosen, or a request for another action: refused.
+    await expect(checkSetupRequest({ request, owner_action: { ...action, action_id: "ab".repeat(32) } }, signer, challenge, setup)).rejects.toThrow(/not bound/);
+    await expect(checkSetupRequest({ request, owner_action: action }, signer, challenge, { networks: setup.networks })).rejects.toThrow(/not the one asked/);
+    const other = { ...action, expires_at_ns: "1900000000000000000" };
+    await expect(checkSetupRequest({ request, owner_action: other }, signer, challenge, setup)).rejects.toThrow(/do not sign/);
   });
 
   it("turns a budget into a kit's parameters, in USDC base units", () => {
@@ -281,12 +305,35 @@ describe("settings", () => {
       "POST /v1/console/people": { data: [] },
     });
     wrap(<SettingsPage />, "/settings");
-    await waitFor(() => expect(screen.getByText(/EVM 0xAbC0000000000000000000000000000000000001/)).toBeTruthy());
+    // Ana by her name; her address once, short, with a button that copies the whole.
+    await waitFor(() => expect(screen.getByText("Ana")).toBeTruthy());
+    expect(screen.getAllByText("0xAbC0…0001")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Copy 0xAbC0000000000000000000000000000000000001" })).toBeTruthy();
+    expect(screen.getByText("You")).toBeTruthy();
     expect(screen.getByText("MacBook")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("0x… · name.near · Solana address"), { target: { value: "lina.near" } });
     fireEvent.click(screen.getByRole("button", { name: "Add person" }));
     await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.path === "/v1/console/people")).toBe(true));
     expect(calls.find((call) => call.method === "POST")!.body).toEqual({ wallet: "lina.near", role: "member" });
+  });
+});
+
+describe("addresses and networks as people read them", () => {
+  it("names a person once: their name, else their address in short, never both the same", () => {
+    const address = "0x1D69000000000000000000000000000000000Fceb";
+    const byAddress = { name: address, wallets: [{ kind: "evm" as const, id: address }] };
+    expect(personTitle(byAddress)).toEqual({ text: address, address: true });
+    expect(otherWallets(byAddress)).toEqual([]);
+    expect(personTitle({ name: "Ana", wallets: [{ kind: "evm", id: address }] })).toEqual({ text: "Ana", address: false });
+    expect(personTitle({ name: "ana.near", wallets: [{ kind: "near", id: "ana.near" }] })).toEqual({ text: "ana.near", address: false });
+    expect(short(address)).toBe("0x1D69…Fceb");
+  });
+
+  it("names the account's networks instead of their CAIP-2 ids", () => {
+    expect(networkName("near:testnet")).toBe("NEAR testnet");
+    expect(networkName("eip155:84532")).toBe("Base Sepolia");
+    expect(networkName("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1")).toBe("Solana devnet");
+    expect(networkName("eip155:999999")).toBe("eip155:999999");
   });
 });
 

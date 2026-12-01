@@ -400,7 +400,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   app.post("/accounts/creation-challenge", right("admin"), async (context) =>
     context.json(await creation().challenge(context.get("integrator").organizationId)));
   app.post("/accounts/creation-request", right("admin"), async (context) =>
-    context.json(creation().creationRequest(parse(await context.req.text(), creationRequestSchema))));
+    context.json(await creation().creationRequest(context.get("integrator").organizationId, parse(await context.req.text(), creationRequestSchema))));
   app.post("/accounts", right("admin"), (context) =>
     idempotent(context, deps.idempotency, now(), async (raw) => {
       const caller = context.get("integrator");

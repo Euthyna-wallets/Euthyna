@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { useAccounts } from "../account-context.js";
 import { consoleApi, type Account } from "../api.js";
-import { Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, short, when } from "../ui.js";
+import { Address, Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, networkName, short, when } from "../ui.js";
 
 function status(account: Account) {
   return account.status === "active" ? <Verdict kind="pass">Active</Verdict> : account.status === "paused" ? <Verdict kind="deny">Paused</Verdict> : <Verdict kind="outline">{account.status}</Verdict>;
@@ -92,8 +92,8 @@ export function AccountPage() {
         <Card title="Wallets">
           {data.wallets.length === 0 ? <Empty>No wallet requested yet.</Empty> : data.wallets.map((wallet) => (
             <div key={wallet.network} className="kl-kv">
-              <span>{wallet.label ?? wallet.network}</span>
-              <b className="kl-code">{wallet.address ? short(wallet.address, 10) : wallet.status}</b>
+              <span title={wallet.network}>{wallet.label ?? networkName(wallet.network)}</span>
+              <b>{wallet.address ? <Address value={wallet.address} /> : wallet.status}</b>
             </div>
           ))}
         </Card>

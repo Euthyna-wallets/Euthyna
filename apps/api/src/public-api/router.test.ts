@@ -264,7 +264,7 @@ class MemoryCreation {
     this.made.push({ organizationId, keyId, input });
     return { id: "acc-new", status: "creating", setup_action_id: null } as never;
   }
-  creationRequest(input: { signer: string }) {
+  async creationRequest(_organizationId: string, input: { signer: string }) {
     return { signer: input.signer, request: { kind: "solana_message" as const, text: "t" } } as never;
   }
 }

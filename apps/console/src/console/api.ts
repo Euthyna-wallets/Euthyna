@@ -3,7 +3,7 @@
  * signed-in member's session. Every write takes an Idempotency-Key, so a retried click proposes
  * one action, not two.
  */
-import type { MultisigAction, SignRequest } from "@euthyna/sdk/owner-actions";
+import type { MultisigAction, OwnerActionInClear, SignRequest } from "@euthyna/sdk/owner-actions";
 
 import { api } from "../api.js";
 
@@ -116,6 +116,9 @@ export type AccountOwnerProof =
   | { kind: "wallet"; address: string; public_key: string; signature: string }
   | { kind: "signer"; signer: string; signature: string; authenticator_data?: string; client_data_json?: string };
 
+/** A new account's first owner action, signed once at creation: its wallets' networks and, if chosen, a kit. */
+export type AccountSetup = { networks: string[]; kit?: { id: string; profile: string; parameters: Record<string, unknown> } };
+
 export type Kit = { id: string; name: string; description: string; networks: string[]; roles: { name: string; summary: string }[]; parameters: Record<string, unknown> };
 export type Payee = { address: string; label: string };
 export type Check = { allowed: boolean; role?: string | null; reason: string | null; refused_by?: string | null; requires_delay: boolean; requires_cosign: boolean; wallet_busy: boolean };
@@ -142,9 +145,10 @@ export const consoleApi = {
   sign: (id: string, ownerId: string, signed: string | { signature: string; authenticator_data?: string; client_data_json?: string }) =>
     call<Action>(`/actions/${enc(id)}/signatures`, { method: "POST", body: json({ owner_id: ownerId, ...(typeof signed === "string" ? { signature: signed } : signed) }) }),
   creationChallenge: () => call<{ challenge: string; expires_at: string }>("/accounts/creation-challenge", { method: "POST", body: "{}" }),
-  creationRequest: (name: string, challenge: string, signer: string) =>
-    call<{ signer: string; request: SignRequest }>("/accounts/creation-request", { method: "POST", body: json({ name, challenge, signer }) }),
-  createAccount: (input: { name: string; challenge: string; owners: AccountOwnerProof[]; threshold?: number; networks?: string[] }) =>
+  /** What `signer` signs for a new account: with a setup, the account's first owner action (its wallets, the kit's roles). */
+  creationRequest: (name: string, challenge: string, signer: string, setup?: AccountSetup) =>
+    call<{ signer: string; request: SignRequest; owner_action?: OwnerActionInClear; summary?: string }>("/accounts/creation-request", { method: "POST", body: json({ name, challenge, signer, ...(setup ? { proof: "setup", ...setup } : {}) }) }),
+  createAccount: (input: { name: string; challenge: string; owners: AccountOwnerProof[]; threshold?: number; networks?: string[]; proof?: "creation" | "setup"; kit?: AccountSetup["kit"] }) =>
     call<Account & { setup_action_id: string | null }>("/accounts", { method: "POST", body: json(input), idempotent: true }),
   createAgent: (accountId: string, input: { name: string; public_key: string; role: string }) =>
     call<Agent & { agent_key: string | null }>(`/accounts/${enc(accountId)}/agents`, { method: "POST", body: json(input), idempotent: true }),

@@ -5,7 +5,9 @@ import { serializeNep413 } from "@near-wallet-selector/core";
 import { KeyPair } from "near-api-js";
 import { describe, expect, it } from "vitest";
 
-import { AccountCreation, apiAccountPromoter, creationMessage, walletCalls, type AccountMaker } from "./account-creation.js";
+import { ownerChallenge, toHex } from "@euthyna/sdk/owner-actions";
+
+import { AccountCreation, apiAccountPromoter, creationMessage, setupActionId, walletCalls, type AccountMaker } from "./account-creation.js";
 import type { AccountDirectory } from "./accounts.js";
 import { ApiError } from "./errors.js";
 import { OWNER_PROOF_RECIPIENT } from "./owner-actions.js";
@@ -19,6 +21,10 @@ function fixture(options: { hasAccount?: boolean | string; keyPermission?: unkno
       findFirstOrThrow: async ({ where }: { where: { organizationId: string } }) => treasuries.find((row) => row.organizationId === where.organizationId)!,
     },
     creationChallenge: {
+      findFirst: async ({ where }: { where: { id: string; organizationId: string; expiresAt: { gt: Date } } }) => {
+        const row = challenges.get(where.id);
+        return row && row.organizationId === where.organizationId && !row.usedAt && row.expiresAt > where.expiresAt.gt ? row : null;
+      },
       create: async ({ data }: { data: { id: string; organizationId: string; expiresAt: Date } }) => challenges.set(data.id, { ...data, usedAt: null }),
       updateMany: async ({ where, data }: { where: { id: string; organizationId: string; expiresAt: { gt: Date } }; data: { usedAt: Date } }) => {
         const row = challenges.get(where.id);
@@ -40,16 +46,17 @@ function fixture(options: { hasAccount?: boolean | string; keyPermission?: unkno
     },
   };
   const accounts = { get: async (_org: string, id: string) => ({ id, status: "creating" }) } as unknown as AccountDirectory;
-  const actions: { calls: unknown[] }[] = [];
+  const actions: Array<{ calls: unknown[]; kind?: string; summary?: string; signed?: unknown }> = [];
+  const relayed: string[] = [];
   const service = new AccountCreation(
     db,
     maker,
     { accessKey: async () => ({ permission: options.keyPermission ?? "FullAccess" }) },
     accounts,
-    { prepare: async (input) => { actions.push(input); return "act-wallets"; } },
+    { prepare: async (input) => { actions.push(input); return input.signed ? "act-setup" : "act-wallets"; }, relaySigned: async (_org, id) => { relayed.push(id); return { hash: "tx", failure: null }; } },
     "testnet",
   );
-  return { service, made, actions };
+  return { service, made, actions, relayed };
 }
 
 const owner = (accountId: string, key: KeyPair, name: string, challenge: string) => ({
@@ -179,7 +186,7 @@ describe("owners that are not NEAR accounts", () => {
 
     const evm = privateKeyToAccount(generatePrivateKey());
     const evmId = evmSigner(evm.address);
-    const evmRequest = service.creationRequest({ name: "Acme", challenge, signer: evmId });
+    const evmRequest = await service.creationRequest("acme", { name: "Acme", challenge, signer: evmId });
     expect(evmRequest.request.kind).toBe("typed_data");
     if (evmRequest.request.kind !== "typed_data") throw new Error("typed data");
     const typed = evmRequest.request.typed_data as Parameters<typeof evm.signTypedData>[0];
@@ -187,7 +194,7 @@ describe("owners that are not NEAR accounts", () => {
 
     const pair = generateKeyPairSync("ed25519");
     const solanaId = solanaSigner(toBase58(pair.publicKey.export({ format: "der", type: "spki" }).subarray(-32)));
-    const solanaRequest = service.creationRequest({ name: "Acme", challenge, signer: solanaId });
+    const solanaRequest = await service.creationRequest("acme", { name: "Acme", challenge, signer: solanaId });
     if (solanaRequest.request.kind !== "solana_message") throw new Error("solana text");
     const solanaSignature = sign(null, Buffer.from(solanaRequest.request.text, "utf8"), pair.privateKey).toString("base64");
 
@@ -214,15 +221,92 @@ describe("owners that are not NEAR accounts", () => {
     const second = await service.challenge("acme");
     const evm = privateKeyToAccount(generatePrivateKey());
     const id = evmSigner(evm.address);
-    const request = service.creationRequest({ name: "Other", challenge: first.challenge, signer: id });
+    const request = await service.creationRequest("acme", { name: "Other", challenge: first.challenge, signer: id });
     if (request.request.kind !== "typed_data") throw new Error("typed data");
     const signature = await evm.signTypedData(request.request.typed_data as Parameters<typeof evm.signTypedData>[0]);
     await expect(service.create("acme", "key-1", { name: "Acme", challenge: first.challenge, owners: [{ kind: "signer", signer: id, signature }], networks: [] }))
       .rejects.toMatchObject({ code: "invalid_proof" });
-    const right = service.creationRequest({ name: "Acme", challenge: first.challenge, signer: id });
+    const right = await service.creationRequest("acme", { name: "Acme", challenge: first.challenge, signer: id });
     if (right.request.kind !== "typed_data") throw new Error("typed data");
     const forFirst = await evm.signTypedData(right.request.typed_data as Parameters<typeof evm.signTypedData>[0]);
     await expect(service.create("acme", "key-1", { name: "Acme", challenge: second.challenge, owners: [{ kind: "signer", signer: id, signature: forFirst }], networks: [] }))
       .rejects.toMatchObject({ code: "invalid_proof" });
+  });
+});
+
+describe("an account whose owners sign its setup once", () => {
+  const kit = { id: "payments", profile: "payments", parameters: { budget: { amount: "100000000", period_seconds: 604_800 } } };
+
+  it("takes one signature per owner as both the proof and the approval of the wallets and the kit's roles, and sends it once the vault exists", async () => {
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const { evmSigner, signRequest } = await import("@euthyna/sdk/owner-actions");
+    const { service, made, actions, relayed } = fixture();
+    const { challenge } = await service.challenge("acme");
+    const evm = privateKeyToAccount(generatePrivateKey());
+    const evmId = evmSigner(evm.address);
+    const asked = await service.creationRequest("acme", { name: "Acme", challenge, signer: evmId, proof: "setup", networks: ["base", "solana"], kit });
+    const action = asked.owner_action!;
+    // What is signed is the vault's own challenge for its first owner action, bound to this creation.
+    expect(action.vault).toBe("acme.nomos.testnet");
+    expect(action.action_id).toBe(setupActionId(challenge));
+    expect(asked.request).toEqual(signRequest(evmId, action.vault, toHex(ownerChallenge(action)).replace(/^0x/, ""), (asked.request as { typed_data: { message: { action: string } } }).typed_data.message.action));
+    const calls = (action.action as { Calls: { calls: Array<{ method: string }> } }).Calls.calls.map((call) => call.method);
+    expect(calls).toEqual(["request_wallet", "request_solana_wallet", "queue_rule_change", "queue_rule_change"]);
+    expect(asked.summary).toMatch(/request its wallets, then apply the kit .* as payments/);
+
+    const signature = await evm.signTypedData((asked.request as { typed_data: Parameters<typeof evm.signTypedData>[0] }).typed_data);
+    const account = await service.create("acme", "key-1", { name: "Acme", challenge, owners: [{ kind: "signer", signer: evmId, signature }], networks: ["base", "solana"], proof: "setup", kit });
+    expect(account).toMatchObject({ setup_action_id: "act-setup" });
+    expect(made[0]).toMatchObject({ owners: [evmId], threshold: 1 });
+    expect(actions).toHaveLength(1);
+    expect(actions[0]).toMatchObject({ kind: "account.setup", signed: { action_id: action.action_id, expires_at_ns: action.expires_at_ns, action: action.action, approvals: [{ public_key: evmId }] } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(relayed).toEqual(["act-setup"]);
+  });
+
+  it("refuses a setup signed for other roles, other networks or another challenge", async () => {
+    const { privateKeyToAccount, generatePrivateKey } = await import("viem/accounts");
+    const { evmSigner } = await import("@euthyna/sdk/owner-actions");
+    const { service, made } = fixture();
+    const first = await service.challenge("acme");
+    const second = await service.challenge("acme");
+    const evm = privateKeyToAccount(generatePrivateKey());
+    const id = evmSigner(evm.address);
+    const asked = await service.creationRequest("acme", { name: "Acme", challenge: first.challenge, signer: id, proof: "setup", networks: ["base"], kit });
+    const signature = await evm.signTypedData((asked.request as { typed_data: Parameters<typeof evm.signTypedData>[0] }).typed_data);
+    const owners = [{ kind: "signer" as const, signer: id, signature }];
+    const otherKit = { ...kit, parameters: { budget: { amount: "999000000", period_seconds: 604_800 } } };
+    for (const input of [
+      { name: "Acme", challenge: first.challenge, owners, networks: ["base"], proof: "setup" as const, kit: otherKit },
+      { name: "Acme", challenge: first.challenge, owners, networks: ["base", "solana"], proof: "setup" as const, kit },
+      { name: "Acme", challenge: first.challenge, owners, networks: ["base"], proof: "setup" as const },
+      { name: "Acme", challenge: second.challenge, owners, networks: ["base"], proof: "setup" as const, kit },
+    ]) {
+      await expect(service.create("acme", "key-1", input)).rejects.toMatchObject({ code: "invalid_proof" });
+    }
+    expect(made).toHaveLength(0);
+    // A kit is only ever part of a signed setup.
+    await expect(service.creationRequest("acme", { name: "Acme", challenge: first.challenge, signer: id, kit })).rejects.toMatchObject({ code: "invalid_request" });
+  });
+
+  it("lets a NEAR wallet sign the setup with the key it holds, still checked as a full-access key", async () => {
+    const key = KeyPair.fromRandom("ed25519");
+    const { service, actions } = fixture();
+    const { challenge } = await service.challenge("acme");
+    const asked = await service.creationRequest("acme", { name: "Acme", challenge, signer: "alice.testnet", proof: "setup", networks: ["base"] });
+    if (asked.request.kind !== "message") throw new Error("NEP-413");
+    const { message, recipient, nonce } = asked.request;
+    expect(recipient).toBe("acme.nomos.testnet");
+    const nep413 = (signer: KeyPair) => Buffer.from(signer.sign(createHash("sha256").update(serializeNep413({ message, recipient, nonce: Buffer.from(nonce, "base64") })).digest()).signature).toString("base64");
+    const proof = { kind: "wallet" as const, address: "alice.testnet", public_key: key.getPublicKey().toString(), signature: nep413(key) };
+    await service.create("acme", "k", { name: "Acme", challenge, owners: [proof], networks: ["base"], proof: "setup" });
+    expect(actions[0]).toMatchObject({ kind: "account.setup", signed: { approvals: [{ public_key: key.getPublicKey().toString() }] } });
+
+    const limited = fixture({ keyPermission: { FunctionCall: {} } });
+    const fresh = (await limited.service.challenge("acme")).challenge;
+    const again = await limited.service.creationRequest("acme", { name: "Acme", challenge: fresh, signer: "alice.testnet", proof: "setup", networks: ["base"] });
+    if (again.request.kind !== "message") throw new Error("NEP-413");
+    const signed = Buffer.from(key.sign(createHash("sha256").update(serializeNep413({ message: again.request.message, recipient: again.request.recipient, nonce: Buffer.from(again.request.nonce, "base64") })).digest()).signature).toString("base64");
+    await expect(limited.service.create("acme", "k", { name: "Acme", challenge: fresh, owners: [{ ...proof, signature: signed }], networks: ["base"], proof: "setup" })).rejects.toMatchObject({ code: "invalid_proof" });
   });
 });
