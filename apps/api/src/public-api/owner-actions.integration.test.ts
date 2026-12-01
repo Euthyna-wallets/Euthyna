@@ -20,7 +20,9 @@ import { describe, expect, it } from "vitest";
 import { chequeChain } from "../market/near-market.js";
 import { relayAction } from "../market/cheque.js";
 import { ApiError } from "./errors.js";
-import { checkOwnerPayload } from "@euthyna/sdk/owner-actions";
+import { checkOwnerPayload, checkSignRequest, evmSignature, evmSigner, ownerChallenge, passkeyApproval, passkeySigner, signerProofChallenge, solanaApprovalMessage, solanaSigner, toBase58, type Approval, type SignRequest } from "@euthyna/sdk/owner-actions";
+import { generateKeyPairSync, sign as nodeSign, type KeyObject } from "node:crypto";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 
 import { kitChanges, profileRoles } from "./kits.js";
 import { grantChanges, multisigProofMessage, OwnerActions, ownerProofMessage, OWNER_PROOF_RECIPIENT, roleChanges, roleWriteSchema, type ActionCall, type ActionView, type OwnerChain } from "./owner-actions.js";
@@ -430,7 +432,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     };
     const settle = () => new Promise((done) => setTimeout(done, 2_500));
 
-    expect(await service.ownersOf("acme", "acc-m")).toEqual({ multisig: ids.vault, threshold: 2, owners: [pk(keys.alice), pk(keys.bob)].map((id) => ({ id, kind: "wallet", label: id, address: id })), owner_change_delay_seconds: 0 });
+    expect(await service.ownersOf("acme", "acc-m")).toEqual({ multisig: ids.vault, threshold: 2, owners: [pk(keys.alice), pk(keys.bob)].map((id) => ({ id, kind: "wallet", label: id, address: id, signer_kind: "near" })), owner_change_delay_seconds: 0 });
     // A role, approved by both: one transaction, after both signatures.
     const role = (await service.create({ ...base, kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", roleWriteSchema.parse({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } })) }))!;
     expect(role).toMatchObject({ status: "awaiting_signatures", threshold: 2, multisig: ids.vault });
@@ -503,5 +505,212 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     // The owners cancel it, at once.
     expect((await decide((await service.cancelRecovery(base))!, [keys.bob, keys.carol])).status).toBe("executed");
     expect((await service.recoveryOf("acme", "acc-m"))!.pending).toMatchObject({ state: "vetoed" });
+  }, 600_000);
+
+  it("takes owners and guardians of every kind: an EVM wallet, a Solana wallet, a passkey", async () => {
+    const validator = JSON.parse(readFileSync(keyFile!, "utf8")) as { account_id: string; secret_key?: string; private_key?: string };
+    const root = validator.account_id;
+    const rootKey = KeyPair.fromString((validator.secret_key ?? validator.private_key) as `ed25519:${string}`);
+    const tag = `w${Date.now().toString(36)}`;
+    const ids = { vault: `vault-${tag}.${root}`, mpc: `mpc-${tag}.${root}`, relayer: `relayer-${tag}.${root}`, council: `council-${tag}.${root}` };
+    const relayerKey = KeyPair.fromRandom("ed25519");
+    const keyStore = new keyStores.InMemoryKeyStore();
+    for (const id of [root, ids.vault, ids.mpc]) await keyStore.setKey("sandbox", id, rootKey);
+    await keyStore.setKey("sandbox", ids.relayer, relayerKey);
+    const near = new Near({ networkId: "sandbox", nodeUrl: rpcUrl!, keyStore });
+    const admin = await near.account(root);
+    await admin.createAccount(ids.relayer, relayerKey.getPublicKey(), 10n * NEAR);
+    for (const [id, wasm] of [[ids.vault, "vault.wasm"], [ids.mpc, "mock_mpc.wasm"]] as const) {
+      await admin.createAccount(id, rootKey.getPublicKey(), 20n * NEAR);
+      await (await near.account(id)).deployContract(res(wasm));
+    }
+    await (await near.account(ids.mpc)).functionCall({
+      contractId: ids.mpc, methodName: "new",
+      args: { public_key: "secp256k1:4No43FuGUrLugkr3DYjSa7ieGvmBvLC674qyaPtpEhW96kxmr2DRgHKJbUZv7dstGJEeHAvc5sTcsiQbuFs7APHN" },
+    });
+
+    // The wallets, as their apps hold them: MetaMask (secp256k1), Phantom (ed25519), a passkey (P-256).
+    type Wallet = { signer: string; sign(request: SignRequest): { signature: string; authenticator_data?: string; client_data_json?: string } | Promise<{ signature: string }> };
+    const RP = "euthyna.xyz";
+    const metamask = (account: PrivateKeyAccount): Wallet => ({
+      signer: evmSigner(account.address),
+      async sign(request) {
+        if (request.kind !== "typed_data") throw new Error(request.kind);
+        return { signature: await account.signTypedData(request.typed_data) };
+      },
+    });
+    const phantom = (): Wallet => {
+      const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+      const raw = publicKey.export({ format: "der", type: "spki" }).subarray(12);
+      return {
+        signer: solanaSigner(toBase58(raw)),
+        sign(request) {
+          if (request.kind !== "solana_message") throw new Error(request.kind);
+          return { signature: nodeSign(null, Buffer.from(request.text), privateKey).toString("base64") };
+        },
+      };
+    };
+    const assert = (privateKey: KeyObject, challenge: string, origin = "https://console.euthyna.xyz") => {
+      const authenticatorData = Buffer.concat([createHash("sha256").update(RP).digest(), Buffer.from([0x05, 0, 0, 0, 1])]);
+      const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin, crossOrigin: false }));
+      const signed = Buffer.concat([authenticatorData, createHash("sha256").update(clientDataJSON).digest()]);
+      return { authenticatorData, clientDataJSON, signature: nodeSign("sha256", signed, privateKey) };
+    };
+    const passkey = (): Wallet & { privateKey: KeyObject } => {
+      const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const signer = passkeySigner(RP, publicKey.export({ format: "der", type: "spki" }));
+      return {
+        signer,
+        privateKey,
+        sign(request) {
+          if (request.kind !== "webauthn" || request.rp_id !== RP) throw new Error(request.kind);
+          const { authenticatorData, clientDataJSON, signature } = assert(privateKey, request.challenge);
+          return { signature: signature.toString("base64"), authenticator_data: authenticatorData.toString("base64"), client_data_json: clientDataJSON.toString("base64") };
+        },
+      };
+    };
+    const evm = metamask(privateKeyToAccount(generatePrivateKey()));
+    const sol = phantom();
+    const pass = passkey();
+
+    // A multisig vault whose owners are these three wallets, two of three.
+    await (await near.account(ids.vault)).functionCall({
+      contractId: ids.vault, methodName: "new", gas: 100_000_000_000_000n,
+      args: {
+        client_id: "acme", owner_id: ids.vault, mpc_contract_id: ids.mpc, policy_version: 1, registry_version: 1,
+        operation_ttl_ns: 120_000_000_000, rule_delay_ns: 2_000_000_000, rule_expiration_ns: 600_000_000_000, council: [ids.council],
+        owners: { owners: [pass.signer, sol.signer, evm.signer], threshold: 2 },
+      },
+    });
+    const rpc = async <T>(method: string, params: unknown): Promise<T> => {
+      const response = await fetch(rpcUrl!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      const body = await response.json() as { result?: T; error?: unknown };
+      if (body.error) throw new Error(JSON.stringify(body.error));
+      return body.result as T;
+    };
+    const reads = chequeChain(rpc);
+    const relayer = await near.account(ids.relayer);
+    type Outcome = { transaction: { hash: string }; transaction_outcome: { outcome: { gas_burnt: number } }; receipts_outcome: { outcome: { gas_burnt: number; status: unknown } }[]; status: unknown };
+    const gasOf = (outcome: Outcome) => outcome.transaction_outcome.outcome.gas_burnt + outcome.receipts_outcome.reduce((sum, receipt) => sum + receipt.outcome.gas_burnt, 0);
+    const failureOf = (outcome: Outcome) => {
+      const failed = [outcome.status, ...outcome.receipts_outcome.map((receipt) => receipt.outcome.status)].find((status) => status && typeof status === "object" && "Failure" in (status as object));
+      return failed ? JSON.stringify(failed).match(/ERR_[A-Z_]+/)?.[0] ?? "failed" : null;
+    };
+    /** owner_act straight to the vault, as anyone may relay it. */
+    const ownerAct = async (args: Record<string, unknown>) => {
+      const outcome = await relayer.signAndSendTransaction({ receiverId: ids.vault, actions: [transactions.functionCall("owner_act", args, 300_000_000_000_000n, 0n)] }).catch((error: unknown) => ({ error }));
+      if ("error" in outcome) return { hash: "failed", failure: String(outcome.error).match(/ERR_[A-Z_]+/)?.[0] ?? "failed", gas: 0 };
+      return { hash: outcome.transaction.hash, failure: failureOf(outcome as unknown as Outcome), gas: gasOf(outcome as unknown as Outcome) };
+    };
+    const chain: OwnerChain = {
+      async view<T>(account: string, method: string, args: Record<string, unknown>, finality: "final" | "optimistic" = "final") {
+        const result = await rpc<{ result?: number[]; error?: string }>("query", { request_type: "call_function", finality, account_id: account, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") });
+        if (!result.result) throw new Error(`${account}.${method}: ${result.error}`);
+        return JSON.parse(Buffer.from(result.result).toString("utf8")) as T;
+      },
+      accessKey: (account, key) => reads.accessKey(account, key),
+      blockHeight: () => reads.blockHeight(),
+      relay: async () => { throw new Error("a multisig vault takes no delegate"); },
+      act: (vault, args) => ownerAct(args),
+      async call(receiver, method, args) {
+        const outcome = await relayer.signAndSendTransaction({ receiverId: receiver, actions: [transactions.functionCall(method, args, 300_000_000_000_000n, 0n)] }) as unknown as Outcome;
+        return { hash: outcome.transaction.hash, failure: failureOf(outcome) };
+      },
+      emailRecovery: null,
+    };
+    const treasury = { id: "acc-w", organizationId: "acme", daoAccountId: ids.vault, vaultAccountId: ids.vault };
+    const service = new OwnerActions(memoryDb(treasury), chain, () => new Date(), () => {});
+    const base = { organizationId: "acme", accountId: "acc-w", keyId: "k" };
+    const decide = async (action: ActionView, wallets: Wallet[]) => {
+      let current = action;
+      for (const wallet of wallets) {
+        const payload = current.payloads.find((item) => item.owner_id === wallet.signer) as { owner_id: string } & SignRequest;
+        // As the owner's client does: the request must be the challenge of the action in clear.
+        checkSignRequest(wallet.signer, ids.vault, ownerChallenge(current.owner_action!), payload);
+        current = (await service.sign("acme", action.id, wallet.signer, await wallet.sign(payload)))!;
+      }
+      return current;
+    };
+
+    const owners = await service.ownersOf("acme", "acc-w");
+    expect(owners!.owners.map((owner) => [owner.id, "signer_kind" in owner ? owner.signer_kind : null])).toEqual([[pass.signer, "passkey"], [sol.signer, "solana"], [evm.signer, "evm"]]);
+
+    // Two of three, mixed kinds: the passkey and Phantom approve a role; one transaction.
+    const role = (await service.create({ ...base, kind: "role.put", summary: "Set the role payments", changes: roleChanges("payments", roleWriteSchema.parse({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } })) }))!;
+    expect(role.payloads.map((payload) => payload.kind)).toEqual(["webauthn", "solana_message", "typed_data"]);
+    // Not Phantom's signature for another vault.
+    const solPayload = role.payloads[1] as Extract<SignRequest, { kind: "solana_message" }>;
+    await expect(service.sign("acme", role.id, sol.signer, await sol.sign({ kind: "solana_message", text: solPayload.text.replace(ids.vault, "other.test.near") }))).rejects.toMatchObject({ code: "invalid_signature" });
+    const half = await decide(role, [pass]);
+    expect(half.status).toBe("awaiting_signatures");
+    const done = await decide(half, [sol]);
+    expect(done).toMatchObject({ status: "executed", rule_change: { state: "queued" } });
+
+    // Straight to the vault, for each kind: another vault, a malformed signature, an expired action
+    // and a replay are refused on chain; a valid one runs once. The gas each costs is measured.
+    const gas: Record<string, number> = {};
+    const now = () => BigInt(Date.now()) * 1_000_000n;
+    let seq = 1;
+    const one = async (wallet: Wallet) => {
+      const action = { SetOwnerDelay: { seconds: "0" } } as const;
+      const inClear = { vault: ids.vault, action_id: (seq++).toString(16).padStart(2, "0").repeat(32), expires_at_ns: String(now() + 600_000_000_000n), action };
+      const challenge = Buffer.from(ownerChallenge(inClear)).toString("hex");
+      const approve = async (forVault: string, at = inClear): Promise<Approval> => {
+        const c = forVault === ids.vault && at === inClear ? challenge : Buffer.from(ownerChallenge({ ...at, vault: forVault })).toString("hex");
+        const message = "Euthyna: owner changes apply at once";
+        if (wallet === pass) return passkeyApproval(pass.signer, assert(pass.privateKey, Buffer.from(c, "hex").toString("base64url")));
+        if (wallet === sol) return { public_key: sol.signer, message, signature: (await sol.sign({ kind: "solana_message", text: solanaApprovalMessage(forVault, c, message) })).signature };
+        const typed = (await import("@euthyna/sdk/owner-actions")).eip712Approval(forVault, message, c);
+        return { public_key: evm.signer, message, signature: evmSignature((await evm.sign({ kind: "typed_data", typed_data: typed })).signature) };
+      };
+      const args = (approval: Approval, at = inClear) => ({ action_id: at.action_id, expires_at_ns: at.expires_at_ns, action: at.action, approvals: [approval] });
+      const kind = wallet.signer.split(":")[0]!;
+      expect((await ownerAct(args(await approve("other.test.near")))).failure, kind).toMatch(/ERR_SIGNATURE|ERR_CHALLENGE/);
+      const valid = await approve(ids.vault);
+      const malformed = { ...valid, signature: Buffer.from(valid.signature, "base64").subarray(1).toString("base64") };
+      expect((await ownerAct(args(malformed))).failure, kind).toBe("ERR_SIGNATURE");
+      const past = { ...inClear, expires_at_ns: "1" };
+      expect((await ownerAct(args(await approve(ids.vault, past), past))).failure, kind).toBe("ERR_ACTION_EXPIRED");
+      const ran = await ownerAct(args(valid));
+      expect(ran.failure, kind).toBeNull();
+      gas[kind] = ran.gas;
+      expect((await ownerAct(args(valid))).failure, kind).toBe("ERR_ACTION_USED");
+    };
+    // One owner decides, for these single-signature runs.
+    expect((await decide((await service.setThreshold({ ...base, threshold: 1 }))!, [evm, pass])).status).toBe("executed");
+    for (const wallet of [pass, sol, evm]) await one(wallet);
+    // Measured on neard 2.14 (1 December 2026): passkey 4.40 Tgas, Solana 3.25, EVM 3.49, the whole
+    // transaction with one approval. P-256 costs about 1.2 Tgas more than ed25519.
+    for (const value of Object.values(gas)) expect(value).toBeLessThan(10e12);
+
+    // A second MetaMask wallet joins, once it proved it holds itself.
+    const second = metamask(privateKeyToAccount(generatePrivateKey()));
+    const proofRequest = (await service.signerProofRequest("acme", "acc-w", second.signer)) as { challenge: string; request: SignRequest };
+    expect(proofRequest.challenge).toBe(signerProofChallenge(ids.vault, second.signer));
+    await expect(service.addSigner({ ...base, signer: second.signer, proof: await evm.sign(proofRequest.request) })).rejects.toMatchObject({ code: "invalid_proof" });
+    const add = (await service.addSigner({ ...base, signer: second.signer, proof: await second.sign(proofRequest.request) }))!;
+    expect((await decide(add, [sol])).status).toBe("executed");
+    expect((await service.ownersOf("acme", "acc-w"))!.owners.map((owner) => owner.id)).toContain(second.signer);
+
+    // Guardians: an EVM wallet and a passkey, two of two, an hour. Set at once (no owner delay).
+    const guardianEvm = metamask(privateKeyToAccount(generatePrivateKey()));
+    const guardianPass = passkey();
+    const setting = (await service.setRecovery({ ...base, recovery: { guardians: [{ kind: "key", public_key: guardianEvm.signer }, { kind: "key", public_key: guardianPass.signer }], threshold: 2, delay_seconds: 3_600 } }))!;
+    expect((await decide(setting, [pass])).status).toBe("executed");
+    expect((await service.recoveryOf("acme", "acc-w"))!.guardians).toEqual([
+      { kind: "key", public_key: guardianEvm.signer, signer_kind: "evm" },
+      { kind: "key", public_key: guardianPass.signer, signer_kind: "passkey" },
+    ]);
+    const lost = { owners: [second.signer], threshold: 1 };
+    const asked = (await service.recoveryChallenge("acme", "acc-w", lost))!;
+    const requestOf = (signer: string) => asked.guardians.find((item) => item.public_key === signer)! as SignRequest;
+    const approve = async (guardian: Wallet) => ({ public_key: guardian.signer, ...(await guardian.sign(requestOf(guardian.signer))) });
+    expect((await service.approveRecovery({ organizationId: "acme", accountId: "acc-w", owners: lost, approvals: [await approve(guardianEvm)] }))!.recovery).toMatchObject({ pending: null });
+    const queued = (await service.approveRecovery({ organizationId: "acme", accountId: "acc-w", owners: lost, approvals: [await approve(guardianPass)] }))!;
+    expect(queued.recovery).toMatchObject({ pending: { state: "queued" } });
+    // The owners veto it during its delay: nothing changes.
+    expect((await decide((await service.cancelRecovery(base))!, [evm])).status).toBe("executed");
+    expect((await service.recoveryOf("acme", "acc-w"))!.pending).toMatchObject({ state: "vetoed" });
+    expect((await service.ownersOf("acme", "acc-w"))!.owners.map((owner) => owner.id)).toEqual([pass.signer, sol.signer, evm.signer, second.signer]);
   }, 600_000);
 });

@@ -2,7 +2,7 @@
 //! owners chose (and a threshold of them) may replace the owners, after a delay during which the
 //! owners can cancel and the council can veto.
 //!
-//! A guardian is a key, which signs a NEP-413 message as an owner does, or a mailbox, proven with
+//! A guardian is a key or a wallet, which signs as an owner does (`signers`), or a mailbox, proven with
 //! ZK Email by the email-recovery contract, which calls `approve_recovery_by_email` once it has
 //! verified the email. Both approve the same thing: the challenge of the new owners at the
 //! vault's current recovery nonce. Once a threshold of guardians approved it, the new owners are
@@ -10,10 +10,10 @@
 //! count twice.
 //!
 //! Stored under raw keys, as the owners are: the vault's state layout is unchanged.
-use crate::owners::{Owners, nep413_hash, validate_owners};
+use crate::owners::{Owners, validate_owners};
+use crate::signers::{Approval, Signer};
 use crate::*;
 use near_sdk::borsh::BorshSerialize;
-use near_sdk::{CurveType, PublicKey};
 
 const DOMAIN: &str = "euthyna:vault-recovery:v1";
 const KEY_SETTINGS: &[u8] = b"rec:s";
@@ -21,7 +21,6 @@ const KEY_NONCE: &[u8] = b"rec:n";
 const KEY_PENDING: &[u8] = b"rec:p";
 const KEY_APPROVALS: &[u8] = b"rec:a:";
 const MAX_GUARDIANS: usize = 10;
-const MAX_MESSAGE_BYTES: usize = 1_024;
 /// Candide's default is 3 days; at least an hour, at most 90 days.
 const MIN_DELAY_SECONDS: u64 = 3_600;
 const MAX_DELAY_SECONDS: u64 = 90 * 86_400;
@@ -30,8 +29,8 @@ const MAX_DELAY_SECONDS: u64 = 90 * 86_400;
 #[near(serializers = [borsh, json])]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Guardian {
-    /// Signs a NEP-413 message with this key.
-    Key { public_key: PublicKey },
+    /// Signs the challenge as an owner would: a NEAR key, an EVM or Solana wallet, a passkey.
+    Key { public_key: Signer },
     /// A mailbox, by the salted hash of its address (hex) the email-recovery `contract` proved;
     /// that contract approves for it.
     Email {
@@ -48,14 +47,8 @@ pub struct RecoverySettings {
     pub delay_seconds: U64,
 }
 
-/// A key guardian's NEP-413 signature over the recovery's challenge.
-#[near(serializers = [json])]
-#[derive(Clone, Debug)]
-pub struct GuardianApproval {
-    pub public_key: PublicKey,
-    pub message: String,
-    pub signature: Base64VecU8,
-}
+/// A key guardian's signature over the recovery's challenge.
+pub type GuardianApproval = Approval;
 
 /// Where a recovery stands, for the owners and the guardians.
 #[near(serializers = [json])]
@@ -103,12 +96,6 @@ pub(crate) fn validate_settings(value: &RecoverySettings) {
         "ERR_GUARDIANS"
     );
     for (index, guardian) in value.guardians.iter().enumerate() {
-        if let Guardian::Key { public_key } = guardian {
-            require!(
-                public_key.curve_type() == CurveType::ED25519,
-                "ERR_GUARDIAN_KEY"
-            );
-        }
         if let Guardian::Email { identity, .. } = guardian {
             require!(
                 identity.len() == 64 && hex::decode(identity).is_ok(),
@@ -184,7 +171,7 @@ impl Vault {
         validate_owners(&owners);
         require!(approvals.len() <= MAX_GUARDIANS, "ERR_TOO_MANY_APPROVALS");
         let challenge = self.recovery_challenge_bytes(&owners);
-        let recipient = env::current_account_id();
+        let vault = env::current_account_id();
         let mut approved = self.approved(&challenge);
         for approval in &approvals {
             let index = settings
@@ -192,22 +179,9 @@ impl Vault {
                 .iter()
                 .position(|guardian| matches!(guardian, Guardian::Key { public_key } if *public_key == approval.public_key))
                 .unwrap_or_else(|| env::panic_str("ERR_NOT_A_GUARDIAN"));
-            require!(approval.message.len() <= MAX_MESSAGE_BYTES, "ERR_MESSAGE");
-            let signature: [u8; 64] = approval
-                .signature
-                .0
-                .clone()
-                .try_into()
-                .unwrap_or_else(|_| env::panic_str("ERR_SIGNATURE"));
-            let key: [u8; 32] = approval.public_key.as_bytes()[1..].try_into().unwrap();
-            require!(
-                env::ed25519_verify(
-                    &signature,
-                    nep413_hash(&approval.message, challenge, recipient.as_str()),
-                    &key
-                ),
-                "ERR_SIGNATURE"
-            );
+            approval
+                .public_key
+                .verify(approval, challenge, vault.as_str());
             if !approved.contains(&(index as u8)) {
                 approved.push(index as u8);
             }
@@ -336,6 +310,7 @@ impl Vault {
 mod tests {
     use super::*;
     use crate::owners::{OwnerAction, OwnerApproval};
+    use crate::signers::nep413_hash;
     use ed25519_dalek::{Signer, SigningKey};
     use near_sdk::{test_utils::VMContextBuilder, testing_env};
 
@@ -357,13 +332,8 @@ mod tests {
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
     }
-    fn public(key: &SigningKey) -> PublicKey {
-        format!(
-            "ed25519:{}",
-            bs58::encode(key.verifying_key().as_bytes()).into_string()
-        )
-        .parse()
-        .unwrap()
+    fn public(key: &SigningKey) -> crate::signers::Signer {
+        crate::signers::Signer::Near(key.verifying_key().to_bytes())
     }
     fn owners(keys: &[&SigningKey], threshold: u32) -> Owners {
         Owners {
@@ -433,6 +403,8 @@ mod tests {
             public_key: public(owner),
             message,
             signature,
+            authenticator_data: None,
+            client_data_json: None,
         };
         context("relayer.testnet", 2);
         drop(v.owner_act(id, U64(u64::MAX), action, vec![approval]));
@@ -447,6 +419,8 @@ mod tests {
             public_key: public(guardian),
             message,
             signature,
+            authenticator_data: None,
+            client_data_json: None,
         }
     }
     fn panics(work: impl FnOnce() + std::panic::UnwindSafe, error: &str) {

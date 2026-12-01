@@ -1,0 +1,124 @@
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { p256 } from "@noble/curves/nist.js";
+import { hashTypedData, sha256 } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+import { describe, expect, it } from "vitest";
+
+import { checkSignRequest, ownerChallenge, recoveryChallenge, type MultisigAction } from "./owner-actions.js";
+import {
+  eip712Approval,
+  eip712Digest,
+  evmSignature,
+  evmSigner,
+  fromHex,
+  passkeyApproval,
+  passkeySigner,
+  signRequest,
+  signerBorsh,
+  solanaApprovalMessage,
+  solanaSigner,
+  toBase58,
+  toBase64,
+  toBase64Url,
+  verifyApproval,
+  type Approval,
+} from "./signers.js";
+
+const vault = "acme.euthyna-accounts.testnet";
+const seed = (byte: number) => new Uint8Array(32).fill(byte);
+const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+// The keys of contracts/vault/src/signer_tests.rs: NEAR 1, Phantom 2, MetaMask 3, passkey 4.
+const near = `ed25519:${toBase58(ed25519.getPublicKey(seed(1)))}`;
+const phantom = solanaSigner(toBase58(ed25519.getPublicKey(seed(2))));
+const metamask = privateKeyToAccount(`0x${"03".repeat(32)}`);
+const passkey = passkeySigner("euthyna.xyz", p256.getPublicKey(seed(4), false));
+const owners: MultisigAction = { SetOwners: { owners: { owners: [near, evmSigner(metamask.address), phantom, passkey], threshold: 2 } } };
+
+describe("signers, as the vault reads them", () => {
+  it("names each kind of key as the vault does", () => {
+    expect(near).toBe("ed25519:AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9");
+    expect(evmSigner(metamask.address)).toBe("evm:0x3325a78425f17a7e487eb5666b2bfd93abb06c70");
+    expect(phantom).toBe("solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu");
+    expect(passkey).toBe("passkey:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk");
+    // A NEAR key is stored as near-sdk's PublicKey: 33 bytes, curve 0.
+    expect(hex(signerBorsh(near).slice(0, 5))).toBe("2100000000");
+    expect(() => signerBorsh("evm:0x12")).toThrow(/not a signer/);
+    expect(() => signerBorsh("passkey:Euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk")).toThrow(/not a signer/);
+  });
+
+  // Vectors from contracts/vault/src/signer_tests.rs (vectors_for_the_sdk).
+  it("computes the vault's challenges and EIP-712 digest", () => {
+    expect(hex(ownerChallenge({ vault, action_id: "ab".repeat(32), expires_at_ns: "1800000000000000000", action: owners }))).toBe("b0f882d331c909391864974365f05a3d200e34e76dcd915fd83a06b2fce0d019");
+    expect(hex(recoveryChallenge(vault, 0, { owners: [evmSigner(metamask.address), passkey], threshold: 1 }))).toBe("cd244c0361e66029bb26c74f003893b344657520a49947a0a776285e6b2c882d");
+    const challenge = "07".repeat(32);
+    expect(hex(eip712Digest(vault, "Approve", challenge))).toBe("86cb95543e65eb834caae5229147cfb140e28134f4debf81228ae17df28fbde5");
+    // What MetaMask hashes (eth_signTypedData_v4) is the same digest.
+    expect(hashTypedData(eip712Approval(vault, "Approve", challenge))).toBe(`0x86cb95543e65eb834caae5229147cfb140e28134f4debf81228ae17df28fbde5`);
+  });
+});
+
+describe("approvals, checked as the vault checks them", () => {
+  const challenge = "5a".repeat(32);
+  const message = "Euthyna: approve \"Add a payee\"";
+
+  it("an EVM wallet's typed-data signature, v 27/28 and low s only", async () => {
+    const signature = await metamask.signTypedData(eip712Approval(vault, message, challenge));
+    const approval: Approval = { public_key: evmSigner(metamask.address), message, signature: evmSignature(signature) };
+    expect(verifyApproval(approval, challenge, vault)).toBe(true);
+    expect(verifyApproval(approval, challenge, "other.testnet")).toBe(false);
+    expect(verifyApproval({ ...approval, message: "Something else" }, challenge, vault)).toBe(false);
+    expect(verifyApproval(approval, "5b".repeat(32), vault)).toBe(false);
+    // v as 0/1 (some hardware wallets) becomes 27/28.
+    const bytes = fromHex(signature);
+    bytes[64] = bytes[64]! - 27;
+    expect(evmSignature(`0x${hex(bytes)}`)).toBe(approval.signature);
+    // The same signature with the high s: refused.
+    const n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+    const high = fromHex(signature);
+    const s = BigInt(`0x${hex(high.slice(32, 64))}`);
+    high.set(fromHex((n - s).toString(16).padStart(64, "0")), 32);
+    high[64] = high[64] === 27 ? 28 : 27;
+    expect(verifyApproval({ ...approval, signature: toBase64(high) }, challenge, vault)).toBe(false);
+    expect(signRequest(approval.public_key, vault, challenge, message)).toEqual({ kind: "typed_data", typed_data: eip712Approval(vault, message, challenge) });
+  });
+
+  it("a Solana wallet's signed text", () => {
+    const text = solanaApprovalMessage(vault, challenge, message);
+    expect(text.split("\n").slice(0, 3)).toEqual(["euthyna:vault-approval:v1", `vault: ${vault}`, `challenge: ${challenge}`]);
+    const approval: Approval = { public_key: phantom, message, signature: toBase64(ed25519.sign(new TextEncoder().encode(text), seed(2))) };
+    expect(verifyApproval(approval, challenge, vault)).toBe(true);
+    expect(verifyApproval(approval, challenge, "other.testnet")).toBe(false);
+    // Phantom's key named as a NEAR key: another form, refused.
+    expect(verifyApproval({ ...approval, public_key: `ed25519:${phantom.slice("solana:".length)}` }, challenge, vault)).toBe(false);
+  });
+
+  it("a passkey's assertion, from its relying party with a verified user", () => {
+    const assertion = (origin: string, flags: number, forChallenge = challenge) => {
+      const authenticatorData = new Uint8Array([...fromHex(sha256(new TextEncoder().encode("euthyna.xyz"))), flags, 0, 0, 0, 9]);
+      const clientDataJSON = new TextEncoder().encode(JSON.stringify({ type: "webauthn.get", challenge: toBase64Url(fromHex(forChallenge)), origin, crossOrigin: false }));
+      const signed = new Uint8Array([...authenticatorData, ...fromHex(sha256(clientDataJSON))]);
+      // What a browser returns: DER, and not necessarily low-S.
+      const signature = p256.sign(signed, seed(4), { format: "der", lowS: false });
+      return passkeyApproval(passkey, { authenticatorData, clientDataJSON, signature });
+    };
+    expect(verifyApproval(assertion("https://console.euthyna.xyz", 0x05), challenge, vault)).toBe(true);
+    expect(verifyApproval(assertion("https://euthyna.xyz", 0x05), challenge, vault)).toBe(true);
+    expect(verifyApproval(assertion("https://evil.example", 0x05), challenge, vault)).toBe(false);
+    expect(verifyApproval(assertion("https://euthyna.xyz.evil.example", 0x05), challenge, vault)).toBe(false);
+    expect(verifyApproval(assertion("https://euthyna.xyz", 0x01), challenge, vault)).toBe(false);
+    expect(verifyApproval(assertion("https://euthyna.xyz", 0x05, "5b".repeat(32)), challenge, vault)).toBe(false);
+    const request = signRequest(passkey, vault, challenge, message);
+    expect(request).toMatchObject({ kind: "webauthn", rp_id: "euthyna.xyz", challenge: toBase64Url(fromHex(challenge)) });
+    expect(() => checkSignRequest(passkey, vault, fromHex(challenge), request)).not.toThrow();
+    expect(() => checkSignRequest(passkey, vault, fromHex("5b".repeat(32)), request)).toThrow(/do not sign/);
+  });
+
+  it("refuses a request for another vault or challenge, for every kind", () => {
+    for (const signer of [near, evmSigner(metamask.address), phantom]) {
+      const request = signRequest(signer, vault, challenge, message);
+      expect(() => checkSignRequest(signer, vault, fromHex(challenge), request)).not.toThrow();
+      expect(() => checkSignRequest(signer, vault, fromHex("5b".repeat(32)), request)).toThrow(/do not sign/);
+      expect(() => checkSignRequest(signer, "other.testnet", fromHex(challenge), request)).toThrow(/do not sign|not the vault/);
+    }
+  });
+});

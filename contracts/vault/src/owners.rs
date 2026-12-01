@@ -1,4 +1,5 @@
-//! The vault as its own multisig: owners (ed25519 public keys) and a threshold.
+//! The vault as its own multisig: owners (NEAR keys, EVM or Solana wallets, passkeys: see
+//! `signers`) and a threshold.
 //!
 //! A vault created with `owners` is its own owner (`owner_id` is its account):
 //! what only the owner may do (queue a rule change, derive a wallet, unpause,
@@ -6,21 +7,18 @@
 //! `threshold` distinct owners signed it. Anyone may relay the call and pay
 //! its gas, Euthyna included: the relayer cannot change what was approved.
 //!
-//! Each owner signs a NEP-413 message (what NEAR wallets sign with
-//! `signMessage`): recipient this vault, nonce the action's challenge. The
-//! challenge binds the vault, an action id used once, an expiry and the
+//! Each owner signs the action's challenge in its wallet's own form (`signers`).
+//! The challenge binds the vault, an action id used once, an expiry and the
 //! action itself; the message is what the owner's wallet shows, signed too.
 //!
 //! Stored under raw keys (not new struct fields), so the vault's state layout
 //! is unchanged: an existing vault moves here by an upgrade, then its owner
 //! hands over with `adopt_owners`.
+pub use crate::signers::{Approval as OwnerApproval, Signer};
 use crate::*;
 use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
-use near_sdk::{CurveType, PublicKey};
 
 const DOMAIN: &str = "euthyna:vault-owners:v1";
-/// NEP-413: 2^31 + 413, before the payload.
-const NEP413_TAG: u32 = 2_147_484_061;
 const KEY_OWNERS: &[u8] = b"own:s";
 const KEY_USED: &[u8] = b"own:u:";
 const KEY_DELAY: &[u8] = b"own:d";
@@ -31,7 +29,6 @@ const MAX_CALLS: usize = 16;
 const MAX_CALLS_TGAS: u64 = 250;
 /// The callback that frees the action id when its calls failed.
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
-const MAX_MESSAGE_BYTES: usize = 1_024;
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
 const OWNER_METHODS: [&str; 6] = [
@@ -47,7 +44,7 @@ const OWNER_METHODS: [&str; 6] = [
 #[near(serializers = [borsh, json])]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Owners {
-    pub owners: Vec<PublicKey>,
+    pub owners: Vec<Signer>,
     pub threshold: u32,
 }
 
@@ -78,26 +75,6 @@ pub enum OwnerAction {
     },
     /// Cancels the recovery waiting for its delay, at once.
     CancelRecovery,
-}
-
-/// One owner's NEP-413 signature over the action's challenge.
-#[near(serializers = [json])]
-#[derive(Clone, Debug)]
-pub struct OwnerApproval {
-    pub public_key: PublicKey,
-    /// The NEP-413 message the owner signed: shown by the wallet.
-    pub message: String,
-    /// ed25519, 64 bytes.
-    pub signature: Base64VecU8,
-}
-
-#[derive(BorshSerialize)]
-#[borsh(crate = "near_sdk::borsh")]
-struct Nep413Payload<'a> {
-    message: &'a str,
-    nonce: [u8; 32],
-    recipient: &'a str,
-    callback_url: Option<String>,
 }
 
 #[derive(BorshSerialize)]
@@ -131,7 +108,6 @@ pub(crate) fn validate_owners(owners: &Owners) {
     require!(!owners.owners.is_empty(), "ERR_NO_OWNERS");
     require!(owners.owners.len() <= MAX_OWNERS, "ERR_TOO_MANY_OWNERS");
     for (index, key) in owners.owners.iter().enumerate() {
-        require!(key.curve_type() == CurveType::ED25519, "ERR_OWNER_KEY");
         require!(!owners.owners[..index].contains(key), "ERR_DUPLICATE_OWNER");
     }
     require!(
@@ -163,19 +139,6 @@ fn owner_delay_seconds() -> u64 {
         .unwrap_or(0)
 }
 
-/// The hash of a NEP-413 message, as a wallet signs it.
-pub(crate) fn nep413_hash(message: &str, nonce: [u8; 32], recipient: &str) -> [u8; 32] {
-    let payload = Nep413Payload {
-        message,
-        nonce,
-        recipient,
-        callback_url: None,
-    };
-    let mut bytes = NEP413_TAG.to_le_bytes().to_vec();
-    bytes.extend(borsh::to_vec(&payload).unwrap());
-    env::sha256_array(&bytes)
-}
-
 #[near]
 impl Vault {
     /// The owners, when the vault is its own multisig.
@@ -183,7 +146,8 @@ impl Vault {
         read(KEY_OWNERS)
     }
 
-    /// What each owner signs to approve `action`: the NEP-413 nonce (hex), with this vault as recipient.
+    /// What each owner signs to approve `action` (hex): the NEP-413 nonce, the EIP-712 `challenge`,
+    /// the Solana text's challenge or the passkey's challenge (as base64url).
     pub fn owner_challenge(
         &self,
         action_id: String,
@@ -220,8 +184,8 @@ impl Vault {
         require!(!env::storage_has_key(&used_key(&id)), "ERR_ACTION_USED");
         require!(approvals.len() <= MAX_OWNERS, "ERR_TOO_MANY_APPROVALS");
         let challenge = self.challenge(&id, expires_at_ns.0, &action);
-        let recipient = env::current_account_id();
-        let mut approved: Vec<&PublicKey> = Vec::new();
+        let vault = env::current_account_id();
+        let mut approved: Vec<&Signer> = Vec::new();
         for approval in &approvals {
             require!(
                 owners.owners.contains(&approval.public_key),
@@ -231,16 +195,9 @@ impl Vault {
                 !approved.contains(&&approval.public_key),
                 "ERR_DUPLICATE_APPROVAL"
             );
-            require!(approval.message.len() <= MAX_MESSAGE_BYTES, "ERR_MESSAGE");
-            let signature: [u8; 64] = approval
-                .signature
-                .0
-                .clone()
-                .try_into()
-                .unwrap_or_else(|_| env::panic_str("ERR_SIGNATURE"));
-            let key: [u8; 32] = approval.public_key.as_bytes()[1..].try_into().unwrap();
-            let hash = nep413_hash(&approval.message, challenge, recipient.as_str());
-            require!(env::ed25519_verify(&signature, hash, &key), "ERR_SIGNATURE");
+            approval
+                .public_key
+                .verify(approval, challenge, vault.as_str());
             approved.push(&approval.public_key);
         }
         require!(
@@ -379,6 +336,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::signers::nep413_hash;
     use ed25519_dalek::{Signer, SigningKey};
     use near_sdk::{test_utils::VMContextBuilder, testing_env};
 
@@ -397,13 +355,8 @@ mod tests {
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
     }
-    fn public(key: &SigningKey) -> PublicKey {
-        format!(
-            "ed25519:{}",
-            bs58::encode(key.verifying_key().as_bytes()).into_string()
-        )
-        .parse()
-        .unwrap()
+    fn public(key: &SigningKey) -> crate::signers::Signer {
+        crate::signers::Signer::Near(key.verifying_key().to_bytes())
     }
     fn vault(owner_id: &str, owners: Option<Owners>) -> Vault {
         near_sdk::mock::with_mocked_blockchain(|b| {
@@ -451,6 +404,8 @@ mod tests {
             public_key: public(key),
             message,
             signature: Base64VecU8(signature.to_bytes().to_vec()),
+            authenticator_data: None,
+            client_data_json: None,
         }
     }
     fn queue() -> OwnerAction {

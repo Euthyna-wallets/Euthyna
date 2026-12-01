@@ -172,6 +172,13 @@ class MemoryActions {
   async addOwner(input: Record<string, unknown>) {
     return this.record("addOwner", input);
   }
+  async addSigner(input: Record<string, unknown>) {
+    return this.record("addSigner", input);
+  }
+  async signerProofRequest(organizationId: string, accountId: string, signer: string) {
+    if (organizationId !== "acme" || accountId !== "a1") return null;
+    return { signer, challenge: "00".repeat(32), request: { kind: "solana_message" as const, text: "x" } };
+  }
   async removeOwner(input: Record<string, unknown>) {
     return this.record("removeOwner", input);
   }
@@ -391,6 +398,14 @@ describe("public API v1", () => {
     expect(passkey.status).toBe(400);
     expect(JSON.stringify(await passkey.json())).toContain("kind must be wallet");
     expect((await post({ ...proof, extra: 1 }, "owner-0003")).status).toBe(400);
+    // A wallet that is not a NEAR account proves itself with its own signature; its signer is canonical.
+    const evm = "evm:0x3325A78425F17A7E487EB5666B2BFD93ABB06C70";
+    expect((await post({ kind: "signer", signer: evm, proof: { signature: "0x00" } }, "owner-0005")).status).toBe(202);
+    expect(actions.calls.at(-1)).toMatchObject({ method: "addSigner", input: { signer: evm.toLowerCase().replace("evm:0X", "evm:0x"), proof: { signature: "0x00" } } });
+    expect((await post({ kind: "signer", signer: "evm:0x12", proof: { signature: "0x00" } }, "owner-0006")).status).toBe(400);
+    const request = await call("/accounts/a1/owners/proof-request", { method: "POST", key: admin, body: JSON.stringify({ signer: "solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu" }) });
+    expect(request.status).toBe(200);
+    expect((await call("/accounts/a9/owners/proof-request", { method: "POST", key: admin, body: JSON.stringify({ signer: "solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu" }) })).status).toBe(404);
     expect((await call("/accounts/a1/owners/carol.testnet", { method: "DELETE", key: admin, headers: { "idempotency-key": "owner-0004" } })).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "removeOwner", input: { owner: "carol.testnet" } });
     const threshold = (body: string, idem: string) => call("/accounts/a1/threshold", { method: "PUT", key: admin, body, headers: { "idempotency-key": idem } });
@@ -420,6 +435,9 @@ describe("public API v1", () => {
     const put = (body: unknown, idem: string) => call("/accounts/a1/recovery", { method: "PUT", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
     expect((await put({ guardians: [{ kind: "key", public_key: key }, { kind: "email", identity: "1".repeat(64) }], threshold: 2, delay_seconds: 259_200 }, "rec-00001")).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "setRecovery", input: { recovery: { threshold: 2 } } });
+    // A wallet or a passkey may be a guardian; an unknown kind of key may not.
+    expect((await put({ guardians: [{ kind: "key", public_key: "evm:0x3325a78425f17a7e487eb5666b2bfd93abb06c70" }, { kind: "key", public_key: "passkey:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk" }], threshold: 2, delay_seconds: 259_200 }, "rec-00005")).status).toBe(202);
+    expect((await put({ guardians: [{ kind: "key", public_key: "secp256k1:abc" }], threshold: 1, delay_seconds: 259_200 }, "rec-00006")).status).toBe(400);
     // Less than an hour, or more guardians than allowed: refused before anything is asked.
     expect((await put({ guardians: [{ kind: "key", public_key: key }], threshold: 1, delay_seconds: 60 }, "rec-00002")).status).toBe(400);
     expect((await call("/accounts/a1/recovery", { method: "DELETE", key: admin, headers: { "idempotency-key": "rec-00003" } })).status).toBe(202);
@@ -457,6 +475,10 @@ describe("public API v1", () => {
     const key = "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp";
     expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln" }) })).status).toBe(200);
     expect(actions.signed.at(-1)).toEqual({ signature: "c2ln" });
+    // A passkey's assertion comes with its authenticator data and client data.
+    const passkey = "passkey:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk";
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: passkey, signature: "c2ln", authenticator_data: "YQ==", client_data_json: "Yg==" }) })).status).toBe(200);
+    expect(actions.signed.at(-1)).toEqual({ signature: "c2ln", authenticator_data: "YQ==", client_data_json: "Yg==" });
     expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln", signed_delegate: "x" }) })).status).toBe(400);
   });
 

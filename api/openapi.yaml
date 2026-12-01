@@ -265,7 +265,7 @@ paths:
     post:
       tags: [Owners]
       operationId: addOwner
-      summary: Add an owner, who proves it holds its account
+      summary: Add an owner, who proves it holds its account or its wallet
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -274,13 +274,57 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/OwnerProof'
+              oneOf:
+                - $ref: '#/components/schemas/OwnerProof'
+                - $ref: '#/components/schemas/SignerProof'
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/owners/proof-request:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Owners]
+      operationId: ownerProofRequest
+      summary: What a wallet signs to prove it holds itself, before it is added
+      description: |
+        For a vault that is its own multisig. `challenge` (hex) is
+        `sha256("euthyna:signer-proof:v1\n<vault>\n<signer>")`; `request`
+        is it in the wallet's form (as an action's payload). Send the
+        signature to `POST owners` as a `SignerProof`.
+      x-rights: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [signer]
+              properties:
+                signer:
+                  $ref: '#/components/schemas/Signer'
+      responses:
+        '200':
+          description: The proof to sign
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [signer, challenge, request]
+                properties:
+                  signer:
+                    $ref: '#/components/schemas/Signer'
+                  challenge:
+                    type: string
+                  request:
+                    $ref: '#/components/schemas/Payload'
+        4XX:
           $ref: '#/components/responses/Error'
 
   /v1/accounts/{account_id}/owners/{owner_id}:
@@ -415,7 +459,7 @@ paths:
                           kind:
                             const: key
                           public_key:
-                            type: string
+                            $ref: '#/components/schemas/Signer'
                       - type: object
                         additionalProperties: false
                         required: [kind, identity]
@@ -472,7 +516,9 @@ paths:
       operationId: recoveryChallenge
       summary: What guardians approve to make these keys the owners
       description: |
-        `key`: the NEP-413 message, recipient and nonce a key guardian signs.
+        `key`: the NEP-413 message, recipient and nonce a NEAR key guardian
+        signs. `guardians`: for each key or wallet guardian, what it signs in
+        its wallet's form (as an action's payload, with `public_key`).
         `email`: the subject a mailbox guardian sends, which its ZK Email
         proof carries. The challenge changes once a recovery is queued or the
         guardians change.
@@ -501,8 +547,9 @@ paths:
       operationId: approveRecovery
       summary: Send guardians' approvals (Euthyna pays the gas)
       description: |
-        Key guardians' signatures, or one mailbox's ZK Email proof (subject
-        from `recovery/challenge`). The vault counts distinct guardians and,
+        Key and wallet guardians' signatures (checked by Euthyna, then by the
+        vault), or one mailbox's ZK Email proof (subject from
+        `recovery/challenge`). The vault counts distinct guardians and,
         at the threshold, queues the new owners behind the recovery delay.
       x-rights: [admin]
       requestBody:
@@ -522,13 +569,19 @@ paths:
                       items:
                         type: object
                         additionalProperties: false
-                        required: [public_key, message, signature]
+                        required: [public_key, signature]
                         properties:
                           public_key:
-                            type: string
+                            $ref: '#/components/schemas/Signer'
                           message:
                             type: string
+                            description: What the wallet showed; default the one `recovery/challenge` gave.
                           signature:
+                            type: string
+                            description: As the wallet returned it (see `Signature`).
+                          authenticator_data:
+                            type: string
+                          client_data_json:
                             type: string
                 - type: object
                   additionalProperties: false
@@ -1943,11 +1996,48 @@ components:
           minItems: 1
           maxItems: 20
           items:
-            type: string
-            description: An ed25519 public key.
+            $ref: '#/components/schemas/Signer'
         threshold:
           type: integer
           minimum: 1
+    Signer:
+      type: string
+      description: |
+        Who may sign for a multisig vault, as an owner or a guardian; every
+        signature is checked by the vault itself. `ed25519:<base58>` (a NEAR
+        key, NEP-413), `evm:0x<40 hex>` (EIP-712), `solana:<base58>` (a signed
+        text) or `passkey:<relying party id>:<base64url compressed P-256 key>`
+        (WebAuthn). No NEAR account is made from an address.
+      examples:
+        - evm:0x3325a78425f17a7e487eb5666b2bfd93abb06c70
+        - solana:9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu
+        - passkey:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk
+    SignerProof:
+      type: object
+      title: Signer
+      description: |
+        A wallet that is not a NEAR account (EVM, Solana, a passkey, or a bare
+        NEAR key) for a vault that is its own multisig. It first signs its
+        proof (`owners/proof-request`), in its own wallet's form; the owners
+        then decide to add it.
+      required: [kind, signer, proof]
+      additionalProperties: false
+      properties:
+        kind:
+          const: signer
+        signer:
+          $ref: '#/components/schemas/Signer'
+        proof:
+          type: object
+          additionalProperties: false
+          required: [signature]
+          properties:
+            signature:
+              type: string
+            authenticator_data:
+              type: string
+            client_data_json:
+              type: string
     Recovery:
       type: object
       required: [guardians, threshold, delay_seconds, nonce, pending]
@@ -1994,6 +2084,10 @@ components:
                 type: string
               address:
                 type: [string, 'null']
+              signer_kind:
+                type: string
+                enum: [near, evm, solana, passkey]
+                description: When the vault is its own multisig, how this owner signs.
 
     Action:
       type: object
@@ -2134,56 +2228,60 @@ components:
               type: string
               description: base64, 32 bytes.
         - type: object
-          title: WebAuthn
-          required: [owner_id, kind, challenge, rp_id, credential_ids]
+          title: WebAuthn (passkey)
+          description: |
+            A passkey owner (`passkey:<rp id>:<key>`) signs with
+            `navigator.credentials.get`: `challenge` (base64url, the action's
+            challenge) on `rp_id`, the user verified. Send back the signature
+            (DER or `r || s`, base64), `authenticator_data` and
+            `client_data_json` (base64). The vault checks the relying party, an
+            https origin on it, the challenge and a low-S P-256 signature.
+          required: [owner_id, kind, rp_id, challenge, allow_credential_key]
           properties:
             owner_id:
               type: string
             kind:
               const: webauthn
-            challenge:
-              type: string
             rp_id:
               type: string
-            credential_ids:
-              type: array
-              items:
-                type: string
+            challenge:
+              type: string
+              description: base64url, 32 bytes.
+            allow_credential_key:
+              type: string
+              description: The passkey's public key (base64url, compressed P-256), to pick the credential it belongs to.
         - type: object
-          title: EIP-712
+          title: EIP-712 (EVM wallet)
+          description: |
+            An EVM owner (`evm:0x…`: MetaMask, Rabby, a Ledger through them)
+            signs `typed_data` with `eth_signTypedData_v4`: domain `Euthyna`
+            version `1`, `VaultApproval(string vault,string action,bytes32
+            challenge)`. Send back the signature as the wallet returns it (0x
+            hex, 65 bytes; `v` 0/1 or 27/28). The vault recovers the address
+            itself (`ecrecover`, low `s` only).
           required: [owner_id, kind, typed_data]
           properties:
             owner_id:
               type: string
             kind:
-              const: eip712
+              const: typed_data
             typed_data:
               type: object
               additionalProperties: true
         - type: object
-          title: Ed25519 (Solana)
-          required: [owner_id, kind, message]
+          title: Text (Solana wallet)
+          description: |
+            A Solana owner (`solana:<base58>`: Phantom) signs `text` (UTF-8)
+            with `signMessage`: `euthyna:vault-approval:v1`, the vault, the
+            challenge (hex), a blank line, then what the action is. Send back
+            the ed25519 signature, base64.
+          required: [owner_id, kind, text]
           properties:
             owner_id:
               type: string
             kind:
-              const: ed25519
-            message:
-              type: string
-              description: base64
-        - type: object
-          title: NEP-413
-          required: [owner_id, kind, message, nonce, recipient]
-          properties:
-            owner_id:
-              type: string
-            kind:
-              const: nep413
-            message:
-              type: string
-            nonce:
-              type: string
-            recipient:
+              const: solana_message
+            text:
               type: string
 
     Signature:
@@ -2205,10 +2303,19 @@ components:
           properties:
             owner_id:
               type: string
-              description: The owner's public key, as the payload names it.
+              description: The owner, as the payload names it (`Signer`).
             signature:
               type: string
-              description: The ed25519 signature of the NEP-413 message, base64.
+              description: |
+                As the owner's wallet returned it: NEAR and Solana, ed25519,
+                base64; EVM, 0x hex (65 bytes); a passkey, DER or `r || s`,
+                base64.
+            authenticator_data:
+              type: string
+              description: A passkey's, base64.
+            client_data_json:
+              type: string
+              description: A passkey's, base64, exactly as the browser returned it.
 
     RoleView:
       type: object

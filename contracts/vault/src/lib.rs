@@ -6,6 +6,7 @@ mod foreign;
 pub mod near_tokens;
 pub mod owners;
 pub mod recovery;
+pub mod signers;
 pub mod solana;
 mod sponsored;
 mod types;
@@ -2325,3 +2326,5 @@ fn signature_matches(
 mod bank_tests;
 #[cfg(test)]
 mod onchain_tests;
+#[cfg(test)]
+mod signer_tests;
