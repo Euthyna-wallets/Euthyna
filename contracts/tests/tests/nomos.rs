@@ -19,7 +19,14 @@ const RULE_DELAY_NS: u64 = 1_000_000_000;
 #[serial]
 async fn nomos_creates_keyless_vaults_and_only_the_dao_upgrades_them() -> Result<()> {
     let worker = near_workspaces::sandbox().await?;
-    let euthyna = worker.dev_create_account().await?;
+    // Publishing burns 10 NEAR per 100 KB of the vault: more than a dev account's 100 NEAR.
+    let euthyna = worker
+        .root_account()?
+        .create_subaccount("euthyna")
+        .initial_balance(NearToken::from_near(300))
+        .transact()
+        .await?
+        .into_result()?;
     let dao = worker.dev_create_account().await?;
     let council = worker.dev_create_account().await?;
     let founder = worker.dev_create_account().await?;
