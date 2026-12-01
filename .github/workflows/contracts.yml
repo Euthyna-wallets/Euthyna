@@ -74,8 +74,9 @@ jobs:
           # CI only, never twice in a row) ends that file instead of the job. A file that fails or times
           # out runs once more; failing again fails the job. Every run is in the summary.
           status=0
-          for file in tests/*.rs; do
+          for file in tests/tests/*.rs; do
             test=$(basename "$file" .rs)
+            [ -f "$file" ] || { echo "::error::no sandbox test file under tests/tests"; exit 1; }
             for attempt in 1 2; do
               echo "Running file $test (attempt $attempt)" >> /tmp/sandbox-results.log
               if timeout --kill-after=30s 15m cargo test -p tests --test "$test" -- --test-threads=1 2>&1 | tee -a /tmp/sandbox-results.log; then
