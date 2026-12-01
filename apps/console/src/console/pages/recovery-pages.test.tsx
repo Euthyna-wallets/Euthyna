@@ -3,12 +3,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../identity.js", () => ({
+vi.mock("../identity.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../identity.js")>()),
   currentSigner: vi.fn(async () => "evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb"),
   signRequestWith: vi.fn(async () => ({ signer: "evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb", signature: `0x${"11".repeat(65)}` })),
 }));
 
-import { KeepersPage, MailboxGuardian, RecoverPage } from "./RecoveryPages.js";
+import { KeepersPage, RecoverPage, RecoveryCard, maskEmail } from "./RecoveryPages.js";
 
 const wrap = (node: React.ReactNode) => render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>{node}</QueryClientProvider>);
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -19,14 +20,40 @@ afterEach(() => {
 });
 
 describe("recovery by email", () => {
-  it("names a proved mailbox as a guardian, beside the guardians the account has", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ to: "proof@recover.euthyna.io", subject: "euthyna guardian vault:acme.euthyna-accounts.near", contract: "c", proved: { identity: "ab".repeat(32), domain: "gmail.com", proved_at: new Date().toISOString() } })));
+  it("shows guardians in words, adds a mailbox once proved, and proposes the whole recovery", async () => {
+    localStorage.clear();
+    const people = { data: [{ id: "p1", name: "Camille", role: "admin", wallets: [{ kind: "evm", id: "0xAbC0000000000000000000000000000000000001" }], device_keys: 0, signed_in: true, you: true }] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (String(url).endsWith("/v1/console/people")) return json(people);
+      return json({ to: "proof@recover.euthyna.io", subject: "euthyna guardian vault:acme.euthyna-accounts.near", contract: "c", proved: { identity: "ab".repeat(32), domain: "acme.com", proved_at: new Date().toISOString() } });
+    }));
     const propose = vi.fn();
-    wrap(<MailboxGuardian accountId="acc" busy={false} propose={propose} recovery={{ guardians: [{ kind: "key", public_key: "ed25519:x" }], threshold: 1, delay_seconds: 86_400, nonce: 0, pending: null }} />);
-    fireEvent.click(screen.getByText("Add a mailbox guardian"));
-    expect(await screen.findByText("euthyna guardian vault:acme.euthyna-accounts.near")).toBeTruthy();
-    fireEvent.click(await screen.findByText("Propose it as a guardian"));
-    expect(propose).toHaveBeenCalledWith({ guardians: [{ kind: "key", public_key: "ed25519:x" }, { kind: "email", identity: "ab".repeat(32) }], threshold: 1, delay_seconds: 86_400 });
+    wrap(<RecoveryCard accountId="acc" busy={false} propose={propose} remove={vi.fn()} recovery={{ guardians: [{ kind: "key", public_key: "evm:0xabc0000000000000000000000000000000000001" }], threshold: 1, delay_seconds: 7 * 86_400, nonce: 0, pending: null }} />);
+    expect(await screen.findByText("Camille")).toBeTruthy();
+    expect(screen.getByText("1 of 1 guardian, then 7 days during which any owner can cancel.")).toBeTruthy();
+    fireEvent.click(screen.getByText("An email"));
+    fireEvent.change(screen.getByPlaceholderText("name@example.com"), { target: { value: "camille@acme.com" } });
+    const sent = (await screen.findByText("The email is sent")) as HTMLButtonElement;
+    await waitFor(() => expect(sent.disabled).toBe(false));
+    fireEvent.click(sent);
+    fireEvent.click(await screen.findByText("Add"));
+    expect(await screen.findByText("c***@acme.com")).toBeTruthy();
+    expect(screen.getByText("1 of 2 guardians, then 7 days during which any owner can cancel.")).toBeTruthy();
+    fireEvent.click(screen.getByText("Propose this recovery"));
+    expect(propose).toHaveBeenCalledWith({ guardians: [{ kind: "key", public_key: "evm:0xabc0000000000000000000000000000000000001" }, { kind: "email", identity: "ab".repeat(32) }], threshold: 1, delay_seconds: 7 * 86_400 });
+    expect(JSON.stringify(localStorage)).not.toContain("camille@");
+  });
+
+  it("adds a wallet address as a key, and masks an address to its first letter and domain", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ data: [] })));
+    const propose = vi.fn();
+    wrap(<RecoveryCard accountId="acc" busy={false} propose={propose} remove={vi.fn()} recovery={{ guardians: [], threshold: 0, delay_seconds: 0, nonce: 0, pending: null }} />);
+    fireEvent.click(screen.getByText("A wallet address"));
+    fireEvent.change(screen.getByPlaceholderText("0x…"), { target: { value: "0x1D693a4425bf7eD10FE7775E2b65b072019FFceb" } });
+    fireEvent.click(screen.getByText("Add"));
+    fireEvent.click(await screen.findByText("Propose this recovery"));
+    expect(propose).toHaveBeenCalledWith({ guardians: [{ kind: "key", public_key: "evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb" }], threshold: 1, delay_seconds: 7 * 86_400 });
+    expect(maskEmail("Camille.Martin@Acme.com")).toBe("c***@acme.com");
   });
 
   it("asks the guardians for the new owners, then follows the request", async () => {

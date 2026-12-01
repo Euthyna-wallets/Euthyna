@@ -9,47 +9,205 @@ import { useState } from "react";
 import { api } from "../../api.js";
 import { consoleApi, type Recovery } from "../api.js";
 import { currentSigner, signRequestWith, type SignerKind } from "../identity.js";
-import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Verdict, short, when } from "../ui.js";
+import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Verdict, duration, short, when } from "../ui.js";
+import { findPerson, nameOf } from "../people.js";
+import { peopleApi, personTitle, type Person } from "./SettingsPage.js";
 
 const post = <T,>(path: string, body: unknown) => api<T>(path, { method: "POST", body: JSON.stringify(body) });
 
-/** In Owners & recovery: the email a mailbox sends to be named a guardian, then naming it. */
-export function MailboxGuardian({ accountId, recovery, propose, busy }: { accountId: string; recovery: Recovery | undefined; propose: (next: { guardians: Array<{ kind: "key"; public_key: string } | { kind: "email"; identity: string }>; threshold: number; delay_seconds: number }) => void; busy: boolean }) {
-  const [open, setOpen] = useState(false);
-  const status = useQuery({ queryKey: ["c-email-guardian", accountId], queryFn: () => consoleApi.emailGuardian(accountId), enabled: open, refetchInterval: open ? 10_000 : false, retry: false });
-  if (!open) {
-    return (
-      <div className="kl-card-body" style={{ borderTop: "1px solid var(--border)" }}>
-        <Button size="small" onClick={() => setOpen(true)}>Add a mailbox guardian</Button>
-      </div>
-    );
+type Guardian = { kind: "key"; public_key: string } | { kind: "email"; identity: string };
+type Draft = { guardians: Guardian[]; threshold: number; delay_seconds: number };
+const DAY = 86_400;
+
+/** A mailbox shown as c***@acme.com: kept in this browser only, never sent to Euthyna. */
+const MAILBOXES = "euthyna:guardian-mailboxes";
+function mailboxes(): Record<string, string> {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(MAILBOXES) ?? "{}") as Record<string, string>;
+  } catch {
+    return {};
   }
-  const proved = status.data?.proved ?? null;
-  const known = recovery?.guardians.some((guardian) => guardian.kind === "email" && guardian.identity.toLowerCase() === proved?.identity.toLowerCase()) ?? false;
-  const current = recovery?.guardians.map((guardian) => (guardian.kind === "key" ? { kind: "key" as const, public_key: guardian.public_key } : { kind: "email" as const, identity: guardian.identity })) ?? [];
+}
+function rememberMailbox(identity: string, masked: string) {
+  try {
+    globalThis.localStorage?.setItem(MAILBOXES, JSON.stringify({ ...mailboxes(), [identity.toLowerCase()]: masked }));
+  } catch { /* shown as "a mailbox" then */ }
+}
+export function maskEmail(address: string): string {
+  const [local = "", domain = ""] = address.trim().toLowerCase().split("@");
+  return `${local.slice(0, 1)}***@${domain}`;
+}
+
+/** The person a key or an address belongs to, by their linked wallets (the console's people). */
+export function personOf(signer: string, people: Person[]): Person | undefined {
+  return findPerson(signer, people) ?? undefined;
+}
+/** A person's key as a guardian: their EVM or Solana wallet (a NEAR account is not a key). */
+function personKey(person: Person): string | null {
+  const wallet = person.wallets.find((item) => item.kind === "evm") ?? person.wallets.find((item) => item.kind === "solana");
+  return wallet ? `${wallet.kind}:${wallet.kind === "evm" ? wallet.id.toLowerCase() : wallet.id}` : null;
+}
+
+export function guardianLabel(guardian: Guardian, people: Person[]): { title: string; sub: string; code: boolean } {
+  if (guardian.kind === "email") {
+    const masked = mailboxes()[guardian.identity.toLowerCase()];
+    return { title: masked ?? "A mailbox", sub: "Email", code: false };
+  }
+  const person = personOf(guardian.public_key, people);
+  if (person) return { title: nameOf(person) ?? personTitle(person).text, sub: "A person of the organization", code: false };
+  const kind = guardian.public_key.split(":")[0];
+  return { title: short(guardian.public_key, 12), sub: kind === "evm" ? "EVM wallet" : kind === "solana" ? "Solana wallet" : kind === "passkey" ? "Passkey" : "NEAR key", code: true };
+}
+
+export function recoverySentence(draft: Pick<Draft, "threshold" | "delay_seconds"> & { count: number }): string {
+  return `${draft.threshold} of ${draft.count} guardian${draft.count === 1 ? "" : "s"}, then ${duration(draft.delay_seconds)} during which any owner can cancel.`;
+}
+
+/** Owners & recovery › Recovery: who may name new owners if every owner's key is lost. */
+export function RecoveryCard({ accountId, recovery, propose, remove, busy }: { accountId: string; recovery: Recovery | undefined; propose: (next: Draft) => void; remove: () => void; busy: boolean }) {
+  const people = useQuery({ queryKey: ["people"], queryFn: peopleApi.list, staleTime: 60_000 });
+  const current: Guardian[] = recovery?.guardians.map((guardian) => (guardian.kind === "key" ? { kind: "key", public_key: guardian.public_key } : { kind: "email", identity: guardian.identity })) ?? [];
+  const [draft, setDraft] = useState<Guardian[] | null>(null);
+  const [threshold, setThreshold] = useState<number | null>(null);
+  const [days, setDays] = useState<string | null>(null);
+  const [adding, setAdding] = useState<null | "person" | "email" | "wallet">(null);
+  const list = draft ?? current;
+  const need = Math.min(Math.max(1, threshold ?? recovery?.threshold ?? 1), Math.max(1, list.length));
+  const delay = Math.round(Number(days ?? String((recovery?.guardians.length ? recovery.delay_seconds : 7 * DAY) / DAY)) * DAY);
+  const changed = draft !== null || threshold !== null || days !== null;
+  const add = (guardian: Guardian) => {
+    const key = guardian.kind === "key" ? guardian.public_key.toLowerCase() : guardian.identity.toLowerCase();
+    if (list.some((item) => (item.kind === "key" ? item.public_key.toLowerCase() : item.identity.toLowerCase()) === key)) return;
+    setDraft([...list, guardian]);
+    setAdding(null);
+  };
+  const everyone = people.data?.data ?? [];
   return (
-    <div className="kl-card-body" style={{ borderTop: "1px solid var(--border)", display: "grid", gap: 10 }}>
+    <Card title="Recovery" meta={list.length ? recoverySentence({ threshold: need, delay_seconds: delay, count: list.length }) : "No guardian"}>
+      <p className="kl-small kl-muted" style={{ margin: 0, padding: "14px 22px 0" }}>If every owner loses their key, the guardians can name new owners. Guardians are people: never an agent.</p>
+      {list.length ? (
+        <ul className="kl-rows">
+          {list.map((guardian, index) => {
+            const label = guardianLabel(guardian, everyone);
+            return (
+              <li key={index}>
+                <span className="kl-text"><strong className={label.code ? "kl-code" : undefined}>{label.title}</strong><span className="kl-sub">{label.sub}</span></span>
+                <Button size="small" variant="danger" disabled={busy} onClick={() => setDraft(list.filter((_, at) => at !== index))}>Remove</Button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : <Empty>No guardian yet.</Empty>}
+      <div className="kl-card-body" style={{ borderTop: "1px solid var(--border)", display: "grid", gap: 12 }}>
+        {adding === null ? (
+          <span className="kl-row"><span className="kl-small">Add a guardian:</span>
+            <Button size="small" onClick={() => setAdding("person")}>A person of the organization</Button>
+            <Button size="small" onClick={() => setAdding("email")}>An email</Button>
+            <Button size="small" onClick={() => setAdding("wallet")}>A wallet address</Button>
+          </span>
+        ) : null}
+        {adding === "person" ? <PickPerson people={everyone} onPick={add} onCancel={() => setAdding(null)} /> : null}
+        {adding === "email" ? <EnrollMailbox accountId={accountId} onProved={add} onCancel={() => setAdding(null)} /> : null}
+        {adding === "wallet" ? <EnterWallet onAdd={add} onCancel={() => setAdding(null)} /> : null}
+        {list.length ? (
+          <div className="kl-fields">
+            <Field label="Guardians needed"><select value={need} onChange={(event) => setThreshold(Number(event.target.value))}>{list.map((_, index) => <option key={index} value={index + 1}>{`${index + 1} of ${list.length}`}</option>)}</select></Field>
+            <Field label="Then wait (days)" hint="Any owner can cancel during this time."><input value={days ?? String(delay / DAY)} inputMode="decimal" onChange={(event) => setDays(event.target.value)} /></Field>
+          </div>
+        ) : null}
+        <span className="kl-row">
+          {changed && list.length ? <Button size="small" variant="primary" disabled={busy || !(delay > 0)} onClick={() => propose({ guardians: list, threshold: need, delay_seconds: delay })}>Propose this recovery</Button> : null}
+          {changed ? <Button size="small" disabled={busy} onClick={() => { setDraft(null); setThreshold(null); setDays(null); }}>Undo</Button> : null}
+          {!list.length && current.length ? <Button size="small" variant="danger" disabled={busy} onClick={remove}>Propose no recovery</Button> : null}
+        </span>
+        {changed ? <span className="kl-small kl-muted">The owners sign the change, as any change of this account.</span> : null}
+      </div>
+    </Card>
+  );
+}
+
+function PickPerson({ people, onPick, onCancel }: { people: Person[]; onPick: (guardian: Guardian) => void; onCancel: () => void }) {
+  const [chosen, setChosen] = useState("");
+  const person = people.find((item) => item.id === chosen);
+  const key = person ? personKey(person) : null;
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      <Field label="Person" hint="Their key is taken from the wallets linked to them in Settings › People.">
+        <select value={chosen} onChange={(event) => setChosen(event.target.value)}>
+          <option value="">Choose…</option>
+          {people.map((item) => <option key={item.id} value={item.id}>{personTitle(item).text}</option>)}
+        </select>
+      </Field>
+      {person && !key ? <span className="kl-small">{`${personTitle(person).text} has no EVM or Solana wallet linked: link one, or add their wallet address.`}</span> : null}
+      <span className="kl-row">
+        <Button size="small" variant="primary" disabled={!key} onClick={() => key && onPick({ kind: "key", public_key: key })}>Add</Button>
+        <Button size="small" onClick={onCancel}>Cancel</Button>
+      </span>
+    </div>
+  );
+}
+
+function EnterWallet({ onAdd, onCancel }: { onAdd: (guardian: Guardian) => void; onCancel: () => void }) {
+  const [text, setText] = useState("");
+  const value = text.trim();
+  const signer = /^0x[0-9a-fA-F]{40}$/.test(value) ? `evm:${value.toLowerCase()}`
+    : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value) ? `solana:${value}`
+    : /^ed25519:[1-9A-HJ-NP-Za-km-z]{32,50}$/.test(value) ? value
+    : /^(evm|solana|passkey):/.test(value) ? value : null;
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      <Field label="Wallet address" hint="An EVM address (0x…), a Solana address, or a NEAR public key (ed25519:…). A NEAR account name is not a key.">
+        <input value={text} onChange={(event) => setText(event.target.value)} spellCheck={false} placeholder="0x…" />
+      </Field>
+      <span className="kl-row">
+        <Button size="small" variant="primary" disabled={!signer} onClick={() => signer && onAdd({ kind: "key", public_key: signer })}>Add</Button>
+        <Button size="small" onClick={onCancel}>Cancel</Button>
+      </span>
+    </div>
+  );
+}
+
+/** The email a mailbox sends to become a guardian, and following it until it is proved. */
+function EnrollMailbox({ accountId, onProved, onCancel }: { accountId: string; onProved: (guardian: Guardian) => void; onCancel: () => void }) {
+  const [address, setAddress] = useState("");
+  const [sent, setSent] = useState(false);
+  // A mailbox proved before this was opened is someone else's earlier attempt: not shown.
+  const [opened] = useState(() => Date.now() - 10 * 60_000);
+  const status = useQuery({ queryKey: ["c-email-guardian", accountId], queryFn: () => consoleApi.emailGuardian(accountId), refetchInterval: sent ? 10_000 : false, retry: false });
+  const valid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(address.trim());
+  const latest = status.data?.proved ?? null;
+  const proved = sent && latest && Date.parse(latest.proved_at) >= opened ? latest : null;
+  const domainMatches = proved ? address.trim().toLowerCase().endsWith(`@${proved.domain.toLowerCase()}`) : false;
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
       <ErrorLine error={status.error} />
-      {status.data ? (
+      <Field label="The guardian's email" hint="Only for showing it here as c***@domain: it stays in this browser and is never sent to Euthyna.">
+        <input value={address} onChange={(event) => setAddress(event.target.value)} type="email" spellCheck={false} placeholder="name@example.com" disabled={sent} />
+      </Field>
+      {status.data && valid ? (
         <>
-          <span className="kl-small">From the mailbox that will be the guardian, send an email (any text) to:</span>
+          <span className="kl-small">{`From ${address.trim()}, the guardian sends an email (any text) to:`}</span>
           <div className="kl-kv"><span>To</span><b className="kl-code">{status.data.to}</b></div>
           <div className="kl-kv"><span>Subject</span><b className="kl-code" style={{ overflowWrap: "anywhere" }}>{status.data.subject}</b></div>
-          <a className="kl-small" href={`mailto:${status.data.to}?subject=${encodeURIComponent(status.data.subject)}`}>Open in my mail app</a>
-          <span className="kl-small kl-muted">Euthyna proves the email and forgets it: the account keeps only a salted hash of the address, never the address.</span>
-          {proved ? (
-            <div className="kl-row" style={{ alignItems: "center" }}>
-              <Verdict kind="allow">Proved</Verdict>
-              <span className="kl-small">{`A mailbox at ${proved.domain}, ${when(proved.proved_at)}`}</span>
-              {known ? <span className="kl-small kl-muted">Already a guardian.</span> : (
-                <Button size="small" variant="primary" disabled={busy} onClick={() => propose({ guardians: [...current, { kind: "email", identity: proved.identity }], threshold: Math.max(1, recovery?.threshold ?? 1), delay_seconds: recovery?.guardians.length ? recovery.delay_seconds : 7 * 86_400 })}>
-                  Propose it as a guardian
-                </Button>
-              )}
-            </div>
-          ) : <span className="kl-small kl-muted">Waiting for the email…</span>}
+          <a className="kl-small" href={`mailto:${status.data.to}?subject=${encodeURIComponent(status.data.subject)}`}>Open in the mail app</a>
+          <span className="kl-small kl-muted">Euthyna proves the email and forgets it: the account keeps only a salted hash of the address.</span>
         </>
-      ) : <Loading />}
+      ) : status.isLoading ? <Loading /> : null}
+      {!sent ? (
+        <span className="kl-row">
+          <Button size="small" variant="primary" disabled={!valid || !status.data} onClick={() => setSent(true)}>The email is sent</Button>
+          <Button size="small" onClick={onCancel}>Cancel</Button>
+        </span>
+      ) : proved ? (
+        <div className="kl-row" style={{ alignItems: "center" }}>
+          <Verdict kind="allow">Proved</Verdict>
+          <span className="kl-small">{`A mailbox at ${proved.domain}, ${when(proved.proved_at)}`}</span>
+          {!domainMatches ? <span className="kl-small">{`Not from ${address.trim()}'s domain: check who sent it.`}</span> : null}
+          <Button size="small" variant="primary" onClick={() => { rememberMailbox(proved.identity, maskEmail(address)); onProved({ kind: "email", identity: proved.identity }); }}>Add</Button>
+        </div>
+      ) : (
+        <span className="kl-row"><span className="kl-small kl-muted">Waiting for the email… (a minute after it is sent)</span><Button size="small" onClick={onCancel}>Cancel</Button></span>
+      )}
     </div>
   );
 }

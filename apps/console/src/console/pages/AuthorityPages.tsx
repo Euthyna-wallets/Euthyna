@@ -7,7 +7,7 @@ import { useAccounts } from "../account-context.js";
 import { consoleApi, proposed, type Action, type Payee, type Role } from "../api.js";
 import { PersonName } from "../people.js";
 import { Address, Attention, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Verdict, duration, short, when } from "../ui.js";
-import { MailboxGuardian } from "./RecoveryPages.js";
+import { RecoveryCard } from "./RecoveryPages.js";
 
 function useProposal(accountId: string | undefined) {
   const queryClient = useQueryClient();
@@ -124,9 +124,6 @@ export function OwnersPage() {
   const proposal = useProposal(account?.id);
   const [threshold, setThreshold] = useState("");
   const [delayHours, setDelayHours] = useState("");
-  const [guardians, setGuardians] = useState("");
-  const [guardianThreshold, setGuardianThreshold] = useState("1");
-  const [recoveryDays, setRecoveryDays] = useState("7");
   if (!account) return <Empty>No account yet.</Empty>;
   const multisig = account.multisig === account.vault;
   const data = owners.data;
@@ -165,39 +162,13 @@ export function OwnersPage() {
             {!multisig ? <p className="kl-notice" style={{ margin: 14 }}>This account's owners are a DAO. Moving it to the vault's own multisig is done through the API (POST /accounts/{"{id}"}/multisig).</p> : null}
           </Card>
           {multisig ? (
-            <Card title={`Recovery · ${recovery.data?.guardians.length ? `${recovery.data.threshold} of ${recovery.data.guardians.length} guardians` : "none"}`}>
-              <ErrorLine error={recovery.error} />
-              {recovery.data?.guardians.map((guardian, index) => (
-                <div key={index} className="kl-kv">
-                  <span>{guardian.kind === "key" ? "Key" : "Email (proved by a zk-email proof)"}</span>
-                  <b className="kl-code">{guardian.kind === "key" ? short(guardian.public_key, 16) : short(guardian.identity, 12)}</b>
-                </div>
-              ))}
-              {recovery.data?.guardians.length ? <div className="kl-kv"><span>Takes effect after</span><b>{duration(recovery.data.delay_seconds)}</b></div> : null}
-              <form
-                className="kl-card-body"
-                style={{ borderTop: "1px solid var(--border)" }}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const list = guardians.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => (/^[0-9a-fA-F]{64}$/.test(line) ? { kind: "email" as const, identity: line } : { kind: "key" as const, public_key: line }));
-                  proposal.mutate(() => consoleApi.setRecovery(account.id, { guardians: list, threshold: Number(guardianThreshold), delay_seconds: Math.round(Number(recoveryDays) * 86_400) }));
-                }}
-              >
-                <Field label="Guardians (one per line)" hint="A key (ed25519:…), or an email guardian's identity (64 hex characters, from its zk-email proof). Guardians are people: never an agent's key.">
-                  <textarea rows={3} value={guardians} onChange={(event) => setGuardians(event.target.value)} spellCheck={false} />
-                </Field>
-                <div className="kl-fields">
-                  <Field label="Guardians needed"><input value={guardianThreshold} inputMode="numeric" onChange={(event) => setGuardianThreshold(event.target.value)} /></Field>
-                  <Field label="Delay (days)"><input value={recoveryDays} inputMode="decimal" onChange={(event) => setRecoveryDays(event.target.value)} /></Field>
-                </div>
-                <span className="kl-row">
-                  <Button type="submit" size="small" disabled={proposal.isPending || !guardians.trim()}>Propose these guardians</Button>
-                  {recovery.data?.guardians.length ? <Button size="small" variant="danger" disabled={proposal.isPending} onClick={() => proposal.mutate(() => consoleApi.removeRecovery(account.id))}>Propose removing them</Button> : null}
-                </span>
-                <span className="kl-small kl-muted">A guardian approves a recovery with its own key, or a guardian mailbox by sending the email the recovery page gives (app.euthyna.io/recover).</span>
-              </form>
-              <MailboxGuardian accountId={account.id} recovery={recovery.data} busy={proposal.isPending} propose={(next) => proposal.mutate(() => consoleApi.setRecovery(account.id, next))} />
-            </Card>
+            <RecoveryCard
+              accountId={account.id}
+              recovery={recovery.data}
+              busy={proposal.isPending}
+              propose={(next) => proposal.mutate(() => consoleApi.setRecovery(account.id, next))}
+              remove={() => proposal.mutate(() => consoleApi.removeRecovery(account.id))}
+            />
           ) : null}
         </div>
         <div className="kl-stack">
