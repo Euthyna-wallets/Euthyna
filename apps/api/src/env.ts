@@ -74,6 +74,10 @@ const schema = z.object({
   BETTER_AUTH_SECRET: z.string().min(32),
   BETTER_AUTH_URL: z.string().url().default("http://localhost:3000"),
   CONSOLE_ORIGIN: z.string().url().default("http://localhost:5173"),
+  /** Cloudflare Email Sending (email.ts): a send-only token, its account, and the sender on an onboarded domain. Unset: no email. */
+  CLOUDFLARE_EMAIL_TOKEN: z.string().min(1).optional(),
+  CLOUDFLARE_ACCOUNT_ID: z.string().regex(/^[0-9a-f]{32}$/).optional(),
+  EMAIL_FROM: z.string().email().default("no-reply@notify.euthyna.io"),
   NEAR_SPONSOR_DAILY_WALLET_LIMIT: z.coerce.number().int().min(0).max(100).default(5),
   NEAR_SPONSOR_WALLET_AMOUNT_YOCTO: z.string().regex(/^\d+$/).default("500000000000000000000000"),
   UAT_DEMO_WALLETS_ENABLED: z.enum(["0", "1"]).default("0").transform((value) => value === "1"),

@@ -73,19 +73,63 @@ const OPTIONS: WalletOption[] = [
 ];
 
 describe("sign-in", () => {
-  it("offers two actions only: a passkey, or a wallet", () => {
+  it("offers a passkey or a wallet, and an account with an email for a first time", () => {
     wrap(<SignIn />);
     expect(screen.getByRole("heading", { name: "Sign in" })).toBeTruthy();
-    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Sign in with a passkey", "Connect a wallet"]);
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Sign in with a passkey", "Connect a wallet", "Create an account with your email"]);
     expect(document.querySelector(".kl.kl-entry")).not.toBeNull();
     expect(document.body.textContent).not.toMatch(/assembly|DAO|Atlantis|testnet/i);
   });
 
-  it("says in one line that a passkey is added after a first sign-in with a wallet", async () => {
+  it("says in one line how to get a passkey when this device has none", async () => {
     wrap(<SignIn passkey={async () => { throw new Error(NO_PASSKEY); }} />);
     fireEvent.click(screen.getByRole("button", { name: "Sign in with a passkey" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toBe(NO_PASSKEY));
-    expect(NO_PASSKEY).toMatch(/after your first sign-in with a wallet/);
+    expect(NO_PASSKEY).toMatch(/create an account with your email/);
+  });
+
+  it("creates an account with an email: a code, then the passkey, then the setup", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, pathname: "/" });
+    const steps = {
+      sendCode: vi.fn(async () => undefined),
+      verifyCode: vi.fn(async () => "signed-token"),
+      createPasskey: vi.fn(async () => undefined),
+    };
+    wrap(<SignIn signUp={steps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create an account with your email" }));
+    expect(screen.getByRole("heading", { name: "Create an account" })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: " ana@acme.com " } });
+    fireEvent.click(screen.getByRole("button", { name: "Send a code" }));
+    await screen.findByRole("heading", { name: "Check your email" });
+    expect(steps.sendCode).toHaveBeenCalledWith("ana@acme.com");
+    expect(document.body.textContent).toContain("ana@acme.com");
+    const input = screen.getByLabelText("Code");
+    fireEvent.change(input, { target: { value: "12a3-456" } });
+    expect((input as HTMLInputElement).value).toBe("123456");
+    fireEvent.click(screen.getByRole("button", { name: "Create my passkey" }));
+    await waitFor(() => expect(steps.createPasskey).toHaveBeenCalledWith("signed-token"));
+    expect(steps.verifyCode).toHaveBeenCalledWith("ana@acme.com", "123456");
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("/onboarding"));
+  });
+
+  it("shows a wrong code as an error and keeps the person on the code step", async () => {
+    const steps = {
+      sendCode: vi.fn(async () => undefined),
+      verifyCode: vi.fn(async () => { throw new Error("That code is wrong or has expired. Ask for a new one."); }),
+      createPasskey: vi.fn(async () => undefined),
+    };
+    wrap(<SignIn signUp={steps} />);
+    fireEvent.click(screen.getByRole("button", { name: "Create an account with your email" }));
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "bo@acme.com" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send a code" }));
+    fireEvent.change(await screen.findByLabelText("Code"), { target: { value: "000000" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create my passkey" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/wrong or has expired/));
+    expect(steps.createPasskey).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Send a new code" }));
+    await screen.findByText("A new code is on its way.");
+    expect(steps.sendCode).toHaveBeenCalledTimes(2);
   });
 
   it("lists the wallets by network, detected first, with their own icons, and signs in with the one picked", async () => {

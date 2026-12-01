@@ -168,11 +168,32 @@ export async function signInSolana(): Promise<void> {
 }
 
 /** Shown when no passkey answers: one is added in Settings, after a first sign-in with a wallet. */
-export const NO_PASSKEY = "No passkey for Euthyna on this device yet: add one in Settings after your first sign-in with a wallet.";
+export const NO_PASSKEY = "No passkey for Euthyna on this device yet: create an account with your email, or add one in Settings after signing in with a wallet.";
 
 export async function signInDevice(): Promise<void> {
   const result = await authClient.signIn.passkey().catch(() => ({ error: { message: NO_PASSKEY } }));
   if (result?.error) throw new Error(NO_PASSKEY);
+  remember("device");
+}
+
+/** Sign-up, step 1: a six-digit code to the address (the answer is the same whether it has an account or not). */
+export async function sendEmailCode(email: string): Promise<void> {
+  await authPost<{ sent: boolean }>("/email/send-code", { email });
+}
+
+/** Sign-up, step 2: the code checked, a short token that only lets this address make its passkey. */
+export async function verifyEmailCode(email: string, code: string): Promise<string> {
+  const result = await authPost<{ token?: string }>("/email/verify-code", { email, code });
+  if (!result.token) throw new Error("That code is wrong or has expired. Ask for a new one.");
+  return result.token;
+}
+
+/** Sign-up, step 3: the passkey is made on this device; the account and the session come with it. */
+export async function createAccountWithPasskey(token: string): Promise<void> {
+  const result = await authClient.passkey
+    .addPasskey({ name: "This device", context: token, createSession: true })
+    .catch((cause: unknown) => ({ error: { message: cause instanceof Error ? cause.message : String(cause) } }));
+  if (result && "error" in result && result.error) throw new Error(result.error.message || "The passkey was not created.");
   remember("device");
 }
 
