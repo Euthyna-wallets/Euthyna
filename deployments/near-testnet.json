@@ -264,5 +264,14 @@
       "from": "54n3Tt1xPnPn4voY3aRTgwcmF1MD1qQx762Cm97m2iRD",
       "txs": ["DvhFosbRJ7cchVfBB8oMj2aFcsMFrRkdsYztGbJpWkMh", "CSyFnfBJ2v3gfHYbwADUu2Auk1W421craf7duHdkqr6z", "Y9D6RGTYZjBxpwNi5dxDLZaD8snSHBxPUCyQwM1XqGG"]
     }
+  },
+  "vault_audit_fixes": {
+    "observed_at": "2026-12-01T18:00:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "7XmyUn9FmhmaFbphb49eBJxqSFYG4xVUKUXc9GsCsCCA",
+    "wasm_size": 1161113,
+    "sha256_hex": "610865d8d12023ba63cf2fa2989726a854a56610e7f7f7c42a3457e62580c493",
+    "source_commit": "56ba63b",
+    "fixes": ["A-01", "A-02", "A-04", "A-06"]
   }
 }
