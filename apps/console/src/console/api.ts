@@ -55,7 +55,8 @@ export type Action = {
   rule_change: { state: "queued" | "executed" | "vetoed" | "expired"; execute_after: string } | null;
   transactions: string[];
   failure: string | null;
-  owner_action: { vault: string; action_id: string; expires_at_ns: string; action: MultisigAction } | null;
+  /** `text`: the vault's own text for the action (audit A-04); absent for a vault older than it. */
+  owner_action: { vault: string; action_id: string; expires_at_ns: string; action: MultisigAction; text?: string } | null;
   created_at: string;
   expires_at: string;
 };

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { checkOwnerPayload, describeOwnerAction, ownerChallenge, type MultisigAction, type OwnerActionInClear } from "./owner-actions.js";
+import { checkOwnerPayload, checkSignRequest, describeOwnerAction, ownerActionText, ownerChallenge, ownerVetoChallenge, ownerVetoText, recoveryText, signRequest, type MultisigAction, type OwnerActionInClear } from "./owner-actions.js";
 
 const vault = "acmemsmx3xnz4a.euthyna-accounts.testnet";
 const b64 = (text: string) => Buffer.from(text).toString("base64");
@@ -42,3 +42,44 @@ describe("an owner's check before signing", () => {
   });
 });
 
+
+describe("the vault's own text (audit A-04)", () => {
+  // Pinned by the vault's test texts_and_challenges_the_sdk_derives_too (contracts/vault/src/owners.rs).
+  const owners: MultisigAction = { SetOwners: { owners: { owners: ["ed25519:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR", "evm:0x00000000000000000000000000000000000000AA"], threshold: 2 } } };
+  const wallet: MultisigAction = { Calls: { calls: [{ method: "request_wallet", args: b64('{"chain_id":84532}'), gas_tgas: 60 }] } };
+  const head = `Euthyna vault ${vault}\n`;
+  const tail = `\nAction ${"ab".repeat(32)}, valid until 1800000000000000000 ns`;
+  const withText = (action: MultisigAction): OwnerActionInClear => ({ ...inClear(action), text: ownerActionText(inClear(action)) });
+
+  it("derives the vault's text and its challenge", () => {
+    expect(ownerActionText(inClear(owners))).toBe(`${head}Owners become ed25519:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR, evm:0x00000000000000000000000000000000000000aa; 2 of 2 decide${tail}`);
+    expect(hex(ownerChallenge(withText(owners)))).toBe("1c5039336ef8b1c897decf50df1e89b316f48d9782ff820a10d3bdd1a09cfea2");
+    expect(ownerActionText(inClear(wallet))).toBe(`${head}request_wallet {"chain_id":84532}${tail}`);
+    expect(hex(ownerChallenge(withText(wallet)))).toBe("9d567527a75a0c7faa405265d756589dbf0af1c59e2fd0df431d925624fd79d2");
+    const queue = new Array(32).fill(7);
+    expect(ownerVetoText(vault, queue, "1800000000000000000")).toBe(`${head}Veto the queued owner change ${"07".repeat(32)}\nValid until 1800000000000000000 ns`);
+    expect(hex(ownerVetoChallenge(vault, queue, "1800000000000000000", true))).toBe("91b89bd3d0dd90ba7b843c540ab984d3623946a7a3cf49390f0f7919d71123ac");
+    expect(recoveryText(vault, 3, { owners: ["ed25519:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR"], threshold: 1 })).toBe(`${head}Recovery 3: Owners become ed25519:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR; 1 of 1 decide`);
+  });
+
+  it("refuses a text that is not the action's, and a message or a request that shows another", () => {
+    expect(() => ownerChallenge({ ...inClear(owners), text: "Pause the agents" })).toThrow(/not this action's/);
+    const action = withText(owners);
+    const challenge = ownerChallenge(action);
+    const nonce = Buffer.from(challenge).toString("base64");
+    expect(() => checkOwnerPayload(action, { message: action.text!, recipient: vault, nonce })).not.toThrow();
+    expect(() => checkOwnerPayload(action, { message: "Pause the agents", recipient: vault, nonce })).toThrow(/vault's text/);
+    const evm = "evm:0x00000000000000000000000000000000000000aa";
+    const good = signRequest(evm, vault, hex(challenge), action.text!);
+    expect(() => checkSignRequest(evm, vault, challenge, good, action.text)).not.toThrow();
+    const lying = signRequest(evm, vault, hex(challenge), "Pause the agents");
+    expect(() => checkSignRequest(evm, vault, challenge, lying, action.text)).toThrow(/vault's text/);
+    const solana = "solana:BKLYnvXBWDBGzN3mQu9c5sw8EnepES7hMPsehSTSKArR";
+    expect(() => checkSignRequest(solana, vault, challenge, signRequest(solana, vault, hex(challenge), "Pause the agents"), action.text)).toThrow(/vault's text/);
+  });
+
+  it("refuses arguments that are not text, as the vault does", () => {
+    const opaque: MultisigAction = { Calls: { calls: [{ method: "unpause", args: Buffer.from([0xff, 0xfe]).toString("base64"), gas_tgas: 10 }] } };
+    expect(() => ownerActionText(inClear(opaque))).toThrow(/not text/);
+  });
+});

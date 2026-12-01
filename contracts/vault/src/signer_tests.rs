@@ -83,7 +83,7 @@ impl Wallet {
         } else {
             VAULT
         };
-        let message = "Approve: change acme's owners".to_string();
+        let message = TEXT.with(|t| t.borrow().clone());
         let mut approval = OwnerApproval {
             public_key: self.signer(),
             message: message.clone(),
@@ -186,7 +186,17 @@ fn unpause() -> OwnerAction {
     }
 }
 
+thread_local! {
+    /// The vault's text for the challenge the test asked for last: what a wallet signs (A-04).
+    static TEXT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+fn shows(text: String) {
+    TEXT.with(|t| *t.borrow_mut() = text);
+}
+
 fn challenge(v: &Vault, id: &str, expires: u64, action: &OwnerAction) -> [u8; 32] {
+    shows(v.owner_action_text(id.into(), U64(expires), action.clone()));
     hex::decode(v.owner_challenge(id.into(), U64(expires), action.clone()))
         .unwrap()
         .try_into()
@@ -256,7 +266,7 @@ fn a_signature_in_another_kind_s_form_does_not_pass() {
     let phantom = Wallet::Phantom(key.clone());
     let v = vault(&[&phantom], 1);
     let c = challenge(&v, ID, 50, &unpause());
-    let message = "Approve".to_string();
+    let message = TEXT.with(|t| t.borrow().clone());
     let approval = OwnerApproval {
         public_key: phantom.signer(),
         message: message.clone(),
@@ -440,6 +450,7 @@ fn wallet_guardians_recover_and_the_owners_veto_it() {
         owners: vec![Wallet::near(5).signer()],
         threshold: 1,
     };
+    shows(v.recovery_text(new.clone()));
     let c: [u8; 32] = hex::decode(v.recovery_challenge(new.clone()))
         .unwrap()
         .try_into()
@@ -697,6 +708,7 @@ fn agents_deciding_alone_need_the_opt_in_a_person_and_72_hours() {
     let entry = v.list_rule_changes(None, Some(1))[0].clone();
     // An agent cannot veto it; the person can, alone, during the 72 hours.
     let veto = |w: &Wallet, v: &Vault| {
+        shows(v.owner_veto_text(entry.queue_id, U64(u64::MAX)));
         let c: [u8; 32] = hex::decode(v.owner_veto_challenge(entry.queue_id, U64(u64::MAX)))
             .unwrap()
             .try_into()
@@ -787,6 +799,7 @@ fn agents_below_the_threshold_change_nothing_and_a_guardian_is_never_declared_an
     // Nobody vetoes alone while the agents cannot decide alone.
     let mut tmp = vault(&[&person], 1);
     let id = [7u8; 32];
+    shows(tmp.owner_veto_text(id, U64(u64::MAX)));
     let c: [u8; 32] = hex::decode(tmp.owner_veto_challenge(id, U64(u64::MAX)))
         .unwrap()
         .try_into()
@@ -804,8 +817,22 @@ fn agents_below_the_threshold_change_nothing_and_a_guardian_is_never_declared_an
 fn agents_deciding_alone_cannot_upgrade_the_code_before_a_person_can_veto() {
     let (person, a1, a2) = (Wallet::near(1), Wallet::near(2), Wallet::near(3));
     let mut v = vault(&[&person], 1);
-    act_as(&mut v, &[&person], OwnerAction::SetOwnerDelay { seconds: U64(DAYS3) }, 1, 3);
-    act_as(&mut v, &[&person], with_agents(&[&person, &a1, &a2], 2, &[&a1, &a2], true), 2, 4);
+    act_as(
+        &mut v,
+        &[&person],
+        OwnerAction::SetOwnerDelay {
+            seconds: U64(DAYS3),
+        },
+        1,
+        3,
+    );
+    act_as(
+        &mut v,
+        &[&person],
+        with_agents(&[&person, &a1, &a2], 2, &[&a1, &a2], true),
+        2,
+        4,
+    );
     let queued = v.list_rule_changes(None, Some(1))[0].clone();
     context("anyone.testnet", 4 + DAYS3 * 1_000_000_000);
     drop(v.execute_rule_change(queued.queue_id));
@@ -816,12 +843,23 @@ fn agents_deciding_alone_cannot_upgrade_the_code_before_a_person_can_veto() {
     let entry = v.queue_rule_change(RuleChange::Upgrade {
         code_hash: near_sdk::json_types::Base58CryptoHash::from([9u8; 32]),
     });
-    assert!(entry.execute_after_ns.0 >= now + DAYS3 * 1_000_000_000, "the upgrade waits the owners' delay");
+    assert!(
+        entry.execute_after_ns.0 >= now + DAYS3 * 1_000_000_000,
+        "the upgrade waits the owners' delay"
+    );
+    shows(v.owner_veto_text(entry.queue_id, U64(u64::MAX)));
     let c: [u8; 32] = hex::decode(v.owner_veto_challenge(entry.queue_id, U64(u64::MAX)))
         .unwrap()
         .try_into()
         .unwrap();
     context("relayer.testnet", now + 1);
-    v.human_veto(entry.queue_id, U64(u64::MAX), person.approve(c, Spoil::None));
-    assert_eq!(v.list_rule_changes(None, Some(1))[0].state, RuleChangeState::Vetoed);
+    v.human_veto(
+        entry.queue_id,
+        U64(u64::MAX),
+        person.approve(c, Spoil::None),
+    );
+    assert_eq!(
+        v.list_rule_changes(None, Some(1))[0].state,
+        RuleChangeState::Vetoed
+    );
 }

@@ -175,7 +175,13 @@ pub(crate) fn validate_permissions(permissions: &[NearCallPermission]) {
         );
         require!(
             p.max_deposit.0 <= MAX_UNCHARGED_DEPOSIT
-                || matches!(p.charge, Some(Charge { from: ChargeFrom::Deposit, .. })),
+                || matches!(
+                    p.charge,
+                    Some(Charge {
+                        from: ChargeFrom::Deposit,
+                        ..
+                    })
+                ),
             "ERR_NEARC_UNCHARGED_DEPOSIT"
         );
         require!(p.conditions.len() <= MAX_CONDITIONS, "ERR_NEARC_CONDITIONS");
@@ -1002,7 +1008,10 @@ mod tests {
         p.charge = None;
         validate_permissions(std::slice::from_ref(&p));
         p.max_deposit = U128(10u128.pow(24));
-        p.charge = Some(Charge { allowance: BUDGET, from: ChargeFrom::Deposit });
+        p.charge = Some(Charge {
+            allowance: BUDGET,
+            from: ChargeFrom::Deposit,
+        });
         validate_permissions(&[p]);
     }
 

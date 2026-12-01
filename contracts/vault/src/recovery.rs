@@ -107,6 +107,16 @@ fn approvals_key(challenge: &[u8; 32]) -> Vec<u8> {
     [KEY_APPROVALS, challenge.as_slice()].concat()
 }
 
+/// What a key guardian reads and signs: the vault, the recovery's nonce and the new owners.
+fn guardian_text(owners: &Owners) -> String {
+    format!(
+        "Euthyna vault {}\nRecovery {}: {}",
+        env::current_account_id(),
+        read_u64(KEY_NONCE),
+        crate::owners::owners_text(owners, &[])
+    )
+}
+
 fn approvals_at_key(challenge: &[u8; 32]) -> Vec<u8> {
     [KEY_APPROVALS_AT, challenge.as_slice()].concat()
 }
@@ -190,6 +200,11 @@ impl Vault {
         hex::encode(self.recovery_challenge_bytes(&owners))
     }
 
+    /// The text a key guardian reads and signs to make `owners` the owners (audit A-04).
+    pub fn recovery_text(&self, owners: Owners) -> String {
+        guardian_text(&owners)
+    }
+
     /// How many distinct guardians approved making `owners` the owners, at the current nonce.
     pub fn recovery_approvals(&self, owners: Owners) -> u32 {
         self.approved(&self.recovery_challenge_bytes(&owners)).len() as u32
@@ -206,6 +221,7 @@ impl Vault {
         require!(approvals.len() <= MAX_GUARDIANS, "ERR_TOO_MANY_APPROVALS");
         let challenge = self.recovery_challenge_bytes(&owners);
         let vault = env::current_account_id();
+        let text = guardian_text(&owners);
         let mut approved = self.approved(&challenge);
         for approval in &approvals {
             let index = settings
@@ -215,7 +231,7 @@ impl Vault {
                 .unwrap_or_else(|| env::panic_str("ERR_NOT_A_GUARDIAN"));
             approval
                 .public_key
-                .verify(approval, challenge, vault.as_str());
+                .verify_text(approval, &text, challenge, vault.as_str());
             if !approved.contains(&(index as u8)) {
                 approved.push(index as u8);
             }
@@ -283,7 +299,10 @@ impl Vault {
     }
 
     fn approved(&self, challenge: &[u8; 32]) -> Vec<u8> {
-        approvals_at(challenge).into_iter().map(|(index, _)| index).collect()
+        approvals_at(challenge)
+            .into_iter()
+            .map(|(index, _)| index)
+            .collect()
     }
 
     /// Keeps the approvals; at the threshold, queues the owners behind the recovery delay and
@@ -301,11 +320,17 @@ impl Vault {
             let with_times: Vec<(u8, u64)> = approved
                 .iter()
                 .map(|index| {
-                    let at = kept.iter().find(|(i, _)| i == index).map_or(now, |(_, at)| *at);
+                    let at = kept
+                        .iter()
+                        .find(|(i, _)| i == index)
+                        .map_or(now, |(_, at)| *at);
                     (*index, at)
                 })
                 .collect();
-            env::storage_write(&approvals_at_key(challenge), &borsh::to_vec(&with_times).unwrap());
+            env::storage_write(
+                &approvals_at_key(challenge),
+                &borsh::to_vec(&with_times).unwrap(),
+            );
             env::storage_remove(&approvals_key(challenge));
             env::log_str(&format!(
                 "OMNIROLES_RECOVERY_APPROVED:{}:{}",
@@ -392,8 +417,7 @@ mod tests {
             threshold,
         }
     }
-    fn sign(key: &SigningKey, challenge: [u8; 32]) -> (String, Base64VecU8) {
-        let message = "Euthyna: recover acme".to_string();
+    fn sign(key: &SigningKey, challenge: [u8; 32], message: String) -> (String, Base64VecU8) {
         let signature = key.sign(&nep413_hash(&message, challenge, VAULT));
         (message, Base64VecU8(signature.to_bytes().to_vec()))
     }
@@ -449,7 +473,8 @@ mod tests {
                 .unwrap()
                 .try_into()
                 .unwrap();
-        let (message, signature) = sign(owner, challenge);
+        let text = v.owner_action_text(id.clone(), U64(u64::MAX), action.clone());
+        let (message, signature) = sign(owner, challenge, text);
         let approval = OwnerApproval {
             public_key: public(owner),
             message,
@@ -465,7 +490,7 @@ mod tests {
             .unwrap()
             .try_into()
             .unwrap();
-        let (message, signature) = sign(guardian, challenge);
+        let (message, signature) = sign(guardian, challenge, v.recovery_text(new.clone()));
         GuardianApproval {
             public_key: public(guardian),
             message,
@@ -491,16 +516,26 @@ mod tests {
         let mut v = vault(&lost);
         let target = owners(&[&new], 1);
         context("anyone.testnet", 10);
-        assert!(v.approve_recovery(target.clone(), vec![approval(&v, &key(7), &target)]).is_none());
+        assert!(
+            v.approve_recovery(target.clone(), vec![approval(&v, &key(7), &target)])
+                .is_none()
+        );
         assert_eq!(v.recovery_approvals(target.clone()), 1);
         context("anyone.testnet", 10 + APPROVAL_TTL_NS);
-        assert_eq!(v.recovery_approvals(target.clone()), 1, "still valid on its last day");
+        assert_eq!(
+            v.recovery_approvals(target.clone()),
+            1,
+            "still valid on its last day"
+        );
         context("anyone.testnet", 11 + APPROVAL_TTL_NS);
         assert_eq!(v.recovery_approvals(target.clone()), 0, "expired");
         // The email guardian alone is then not enough: nothing is queued.
         context(EMAIL, 12 + APPROVAL_TTL_NS);
         let challenge = v.recovery_challenge(target.clone())[..16].to_string();
-        assert!(v.approve_recovery_by_email(IDENTITY.into(), target.clone(), challenge).is_none());
+        assert!(
+            v.approve_recovery_by_email(IDENTITY.into(), target.clone(), challenge)
+                .is_none()
+        );
         assert_eq!(v.recovery_approvals(target.clone()), 1);
     }
 
@@ -582,7 +617,12 @@ mod tests {
         context("anyone.testnet", 12 + HOUR);
         panics(
             move || {
-                drop(v.approve_recovery(target, vec![first, second]));
+                // Sent without their text, which names the former nonce.
+                let bare = |mut approval: GuardianApproval| {
+                    approval.message.clear();
+                    approval
+                };
+                drop(v.approve_recovery(target, vec![bare(first), bare(second)]));
             },
             "ERR_SIGNATURE",
         );

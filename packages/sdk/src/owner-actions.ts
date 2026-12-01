@@ -1,13 +1,18 @@
 import { sha256 } from "viem";
-import { eip712Approval, signerBorsh, solanaApprovalMessage, toBase64Url, parseSigner, type SignRequest } from "./signers.js";
+import { canonicalSigner, eip712Approval, signerBorsh, solanaApprovalMessage, toBase64Url, parseSigner, type SignRequest } from "./signers.js";
 
 export * from "./signers.js";
 
 /**
  * Owner actions of a vault that is its own multisig (contracts/vault/src/owners.rs), checked on
  * the owner's side before signing: the challenge is computed here from the action in clear and
- * compared with the nonce the owner is asked to sign. Euthyna writes the message a wallet shows;
- * what binds the owner is this challenge, so a client that checks it signs nothing it did not see.
+ * compared with the nonce the owner is asked to sign.
+ *
+ * A vault since audit A-04 writes the text a wallet shows itself (`owner_action_text`): its
+ * challenge covers that text and it checks every signature against it. The API then gives the text
+ * with the action (`text`); `ownerActionText` derives it here again from the action, and the
+ * checks below refuse a text, a challenge or a request that does not match. An older vault gives
+ * no text: its challenge is the former one and the message binds nothing.
  */
 
 export type MultisigAction =
@@ -43,6 +48,8 @@ export interface OwnerActionInClear {
   action_id: string;
   expires_at_ns: string;
   action: MultisigAction;
+  /** The vault's own text for the action (audit A-04); absent for a vault older than it. */
+  text?: string;
 }
 
 export interface MessagePayload {
@@ -53,6 +60,8 @@ export interface MessagePayload {
 }
 
 const DOMAIN = "euthyna:vault-owners:v1";
+const DOMAIN_V2 = "euthyna:vault-owners:v2";
+const VETO_DOMAIN_V2 = "euthyna:vault-owner-veto:v2";
 const RECOVERY_DOMAIN = "euthyna:vault-recovery:v1";
 const VETO_DOMAIN = "euthyna:vault-owner-veto:v1";
 
@@ -148,16 +157,72 @@ function action(writer: Writer, value: MultisigAction) {
   }
 }
 
-/** The 32-byte challenge the vault checks: what each owner signs, in its wallet's form (`signRequest`). */
+const hexOf = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+/** The owners as one line, as the vault writes it (signers in their canonical form). */
+export function ownersText(owners: { owners: string[]; threshold: number }, agents: string[] = []): string {
+  const agentKeys = agents.map(canonicalSigner);
+  const list = owners.owners.map(canonicalSigner).map((owner) => (agentKeys.includes(owner) ? `${owner} (agent)` : owner));
+  return `Owners become ${list.join(", ")}; ${owners.threshold} of ${owners.owners.length} decide`;
+}
+
+/**
+ * What an owner reads and signs for an action, exactly as the vault derives it (owners.rs,
+ * `owner_action_text`): the vault, each change in words (a call: its method and its arguments),
+ * the action's id and expiry. Throws when a call's arguments are not text, as the vault does.
+ */
+export function ownerActionText(input: OwnerActionInClear): string {
+  const id = fromHex(input.action_id);
+  if (id.length !== 32) throw new Error("action_id: 32 bytes, hex");
+  const lines = [`Euthyna vault ${input.vault}`];
+  const value = input.action;
+  if (value === "CancelRecovery") lines.push("Cancel the recovery waiting for its delay");
+  else if ("Calls" in value) {
+    for (const call of value.Calls.calls) {
+      let args: string;
+      try {
+        args = new TextDecoder("utf-8", { fatal: true }).decode(fromBase64(call.args));
+      } catch {
+        throw new Error(`${call.method}: its arguments are not text`);
+      }
+      lines.push(`${call.method} ${args}`);
+    }
+  } else if ("SetOwners" in value) lines.push(ownersText(value.SetOwners.owners));
+  else if ("SetOwnersWithAgents" in value) {
+    const { owners, agents } = value.SetOwnersWithAgents;
+    lines.push(ownersText(owners, agents.agents) + (agents.agents_alone ? "; the agents may decide alone (owner changes wait 72 h, a person may veto)" : ""));
+  } else if ("SetOwnerDelay" in value) {
+    const seconds = BigInt(value.SetOwnerDelay.seconds);
+    lines.push(seconds === 0n ? "Owner changes apply at once" : `Owner changes wait ${seconds} s`);
+  } else {
+    const recovery = value.SetRecovery.recovery;
+    if (!recovery) lines.push("Remove the guardians: no recovery");
+    else {
+      const names = recovery.guardians.map((guardian) => ("Key" in guardian ? canonicalSigner(guardian.Key.public_key) : `the mailbox ${guardian.Email.identity} (ZK Email, ${guardian.Email.contract})`));
+      lines.push(`Guardians: ${names.join(", ")}; ${recovery.threshold} of ${names.length} may replace the owners after ${BigInt(recovery.delay_seconds)} s`);
+    }
+  }
+  lines.push(`Action ${hexOf(id)}, valid until ${BigInt(input.expires_at_ns)} ns`);
+  return lines.join("\n");
+}
+
+/**
+ * The 32-byte challenge the vault checks: what each owner signs, in its wallet's form (`signRequest`).
+ * With the vault's `text` (audit A-04), the challenge covers it, after checking that it is the
+ * action's; without, the former challenge of an older vault.
+ */
 export function ownerChallenge(input: OwnerActionInClear): Uint8Array {
   const writer = new Writer();
-  writer.string(DOMAIN);
+  const text = input.text;
+  if (text !== undefined && text !== ownerActionText(input)) throw new Error("the text given is not this action's: do not sign");
+  writer.string(text === undefined ? DOMAIN : DOMAIN_V2);
   writer.string(input.vault);
   const id = fromHex(input.action_id);
   if (id.length !== 32) throw new Error("action_id: 32 bytes, hex");
   writer.bytes(id);
   writer.u64(BigInt(input.expires_at_ns));
   action(writer, input.action);
+  if (text !== undefined) writer.string(text);
   return fromHex(sha256(writer.done()).slice(2));
 }
 
@@ -167,6 +232,7 @@ export function ownerChallenge(input: OwnerActionInClear): Uint8Array {
  */
 export function checkOwnerPayload(inClear: OwnerActionInClear, payload: MessagePayload, challenge?: Uint8Array): void {
   if (payload.recipient !== inClear.vault) throw new Error(`the message is for ${payload.recipient}, not the vault ${inClear.vault}`);
+  if (inClear.text !== undefined && payload.message !== inClear.text) throw new Error("the message is not the vault's text for this action: do not sign");
   const expected = challenge ?? ownerChallenge(inClear);
   const nonce = fromBase64(payload.nonce);
   if (nonce.length !== 32 || nonce.some((byte, index) => byte !== expected[index])) {
@@ -174,16 +240,32 @@ export function checkOwnerPayload(inClear: OwnerActionInClear, payload: MessageP
   }
 }
 
-/** What a person owner signs to veto a queued owner change alone (`human_veto`). */
-export function ownerVetoChallenge(vault: string, queueId: Uint8Array | number[], expiresAtNs: bigint | number | string): Uint8Array {
+/** What a person owner reads and signs to veto a queued owner change, as the vault writes it. */
+export function ownerVetoText(vault: string, queueId: Uint8Array | number[], expiresAtNs: bigint | number | string): string {
+  const id = Uint8Array.from(queueId);
+  if (id.length !== 32) throw new Error("queue_id: 32 bytes");
+  return `Euthyna vault ${vault}\nVeto the queued owner change ${hexOf(id)}\nValid until ${BigInt(expiresAtNs)} ns`;
+}
+
+/**
+ * What a person owner signs to veto a queued owner change alone (`human_veto`); with `withText`,
+ * a vault's since audit A-04, whose challenge covers `ownerVetoText`.
+ */
+export function ownerVetoChallenge(vault: string, queueId: Uint8Array | number[], expiresAtNs: bigint | number | string, withText = false): Uint8Array {
   const writer = new Writer();
-  writer.string(VETO_DOMAIN);
+  writer.string(withText ? VETO_DOMAIN_V2 : VETO_DOMAIN);
   writer.string(vault);
   const id = Uint8Array.from(queueId);
   if (id.length !== 32) throw new Error("queue_id: 32 bytes");
   writer.bytes(id);
   writer.u64(BigInt(expiresAtNs));
+  if (withText) writer.string(ownerVetoText(vault, id, expiresAtNs));
   return fromHex(sha256(writer.done()).slice(2));
+}
+
+/** What a key guardian reads and signs to make `owners` the owners, as the vault writes it. */
+export function recoveryText(vault: string, nonce: bigint | number | string, owners: { owners: string[]; threshold: number }): string {
+  return `Euthyna vault ${vault}\nRecovery ${BigInt(nonce)}: ${ownersText(owners)}`;
 }
 
 /** The challenge guardians approve to make `owners` the owners, at the vault's recovery `nonce`. */
@@ -202,7 +284,17 @@ export function recoveryChallenge(vault: string, nonce: bigint | number | string
  * Throws unless `request` asks `signer` to sign exactly `challenge` for `vault`, in its wallet's
  * form. Run it before handing the request to the wallet.
  */
-export function checkSignRequest(signer: string, vault: string, challenge: Uint8Array, request: SignRequest): void {
+export function checkSignRequest(signer: string, vault: string, challenge: Uint8Array, request: SignRequest, text?: string): void {
+  // With the vault's text (audit A-04), what the wallet shows is that text and nothing else.
+  if (text !== undefined) {
+    const hexText = hexOf(challenge);
+    const shown =
+      request.kind === "message" ? request.message
+      : request.kind === "typed_data" ? request.typed_data.message.action
+      : request.kind === "solana_message" ? (request.text === solanaApprovalMessage(vault, hexText, text) ? text : null)
+      : text;
+    if (shown !== text) throw new Error("the wallet would not show the vault's text: do not sign");
+  }
   const hex = Array.from(challenge, (byte) => byte.toString(16).padStart(2, "0")).join("");
   const parsed = parseSigner(signer);
   const fail = (why: string) => {

@@ -10,7 +10,10 @@
 //! - passkey: a WebAuthn assertion whose challenge is the challenge (base64url), from its
 //!   relying party (an https origin on it), the user present and verified, `s` low.
 //!
-//! The text shown with it (`message`) is signed too but binds nothing: the challenge does.
+//! The text a wallet shows (`message`) is the vault's own (audit A-04): derived from what is
+//! approved (`owner_action_text`, `owner_veto_text`, `recovery_text`), it is what the vault checks
+//! the signature against, whatever text the approval carries (none, or that one); an owner's
+//! challenge covers it too, for a passkey, which shows no text.
 //!
 //! No NEAR account is made from an address: the vault keeps the address (or key) only.
 //!
@@ -30,6 +33,8 @@ const TAG_SOLANA: u8 = 0x11;
 const TAG_PASSKEY: u8 = 0x12;
 const MAX_MESSAGE_BYTES: usize = 1_024;
 const MAX_RP_ID_BYTES: usize = 253;
+/// The longest text the vault derives for an approval.
+pub const MAX_TEXT_BYTES: usize = 16_384;
 /// The first line of what a Solana wallet signs.
 pub const SOLANA_HEADER: &str = "euthyna:vault-approval:v1";
 pub const EIP712_NAME: &str = "Euthyna";
@@ -141,9 +146,27 @@ impl Signer {
         }
     }
 
-    /// Panics unless `approval` is this signer's valid signature of `challenge` for `vault`.
-    pub(crate) fn verify(&self, approval: &Approval, challenge: [u8; 32], vault: &str) {
-        require!(approval.message.len() <= MAX_MESSAGE_BYTES, "ERR_MESSAGE");
+    /// Panics unless `approval` is this signer's valid signature of `challenge` for `vault`, with
+    /// the vault's own `text` as what the wallet showed (audit A-04). The approval carries no text
+    /// or that one.
+    pub(crate) fn verify_text(
+        &self,
+        approval: &Approval,
+        text: &str,
+        challenge: [u8; 32],
+        vault: &str,
+    ) {
+        require!(text.len() <= MAX_TEXT_BYTES, "ERR_TEXT_TOO_LONG");
+        require!(
+            approval.message.is_empty() || approval.message == text,
+            "ERR_TEXT"
+        );
+        let mut signed = approval.clone();
+        signed.message = text.to_owned();
+        self.check(&signed, challenge, vault);
+    }
+
+    fn check(&self, approval: &Approval, challenge: [u8; 32], vault: &str) {
         let signature = &approval.signature.0;
         let ok = match self {
             Signer::Near(key) => {
