@@ -7,7 +7,7 @@ permissions:
 jobs:
   contracts:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     container:
       image: sourcescan/cargo-near:0.23.0-rust-1.100.0@sha256:265b662a03642196c8a1b97cb8e1bff9156488b584a9e040e9ef1f264e1049f1
       options: --user 0 --ulimit nofile=65535:65535
@@ -69,18 +69,20 @@ jobs:
         run: |
           ulimit -n 65535
           set -o pipefail
-          # A test file whose sandbox stopped answering (seen in CI only, never twice in a row) runs once
-          # more on its own; a test that fails again fails the job. Both runs are in the summary.
-          first=0
-          cargo test -p tests --tests --no-fail-fast -- --test-threads=1 2>&1 | tee /tmp/sandbox-results.log || first=1
-          failed=$(grep -o 'to rerun pass `-p tests --test [a-z_]*`' /tmp/sandbox-results.log | awk '{print $NF}' | tr -d '`' | sort -u)
-          # A failure that names no test file (a build error) is not retried.
+          cargo test -p tests --tests --no-run
+          # Each test file runs on its own, under a time limit: a sandbox that stops answering (seen in
+          # CI only, never twice in a row) ends that file instead of the job. A file that fails or times
+          # out runs once more; failing again fails the job. Every run is in the summary.
           status=0
-          [ "$first" = 0 ] || [ -n "$failed" ] || status=1
-          for test in $failed; do
-            echo "::warning::$test failed; running it once more on its own"
-            echo "Running retry of $test" >> /tmp/sandbox-results.log
-            cargo test -p tests --test "$test" -- --test-threads=1 2>&1 | tee -a /tmp/sandbox-results.log || status=1
+          for file in tests/*.rs; do
+            test=$(basename "$file" .rs)
+            for attempt in 1 2; do
+              echo "Running file $test (attempt $attempt)" >> /tmp/sandbox-results.log
+              if timeout --kill-after=30s 15m cargo test -p tests --test "$test" -- --test-threads=1 2>&1 | tee -a /tmp/sandbox-results.log; then
+                break
+              fi
+              if [ "$attempt" = 2 ]; then status=1; else echo "::warning::$test failed or timed out; running it once more"; fi
+            done
           done
           exit $status
       - name: Report results per file
