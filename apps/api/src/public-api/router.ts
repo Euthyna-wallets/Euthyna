@@ -10,6 +10,7 @@ import { createAgentSchema, type PublicAgents } from "./agents.js";
 import { createAccountSchema, walletCalls, type AccountCreation } from "./account-creation.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
+import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
 import type { WebhookService } from "./webhooks.js";
 import { ApiError, errorResponse } from "./errors.js";
@@ -24,13 +25,27 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "list">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
+  /**
+   * Would this agent's call be allowed now? The same answer as the agent's own
+   * `POST /v1/operations/check`; null when the agent is not on that account.
+   */
+  check?: (organizationId: string, accountId: string, agentId: string, request: unknown) => Promise<Record<string, unknown> | null>;
   limiter: RateLimiter;
   now?: () => Date;
 }
 
 type Variables = { integrator: IntegratorKeyView };
+
+export interface PublicApiOptions {
+  /**
+   * The console's mount (`/v1/console/api`): the caller is the signed-in member, given the rights
+   * of their place in the organization, and no integrator key is read. Only mounted behind the
+   * console's origin check, so a cookie never answers a cross-site request.
+   */
+  identify?: (headers: Headers) => Promise<IntegratorKeyView | null>;
+}
 type PublicContext = Context<{ Variables: Variables }>;
 
 export function keyView(key: IntegratorKeyView) {
@@ -120,15 +135,22 @@ const limit = (value: string | undefined) => {
  * needs an integrator key (`Authorization: Bearer eut_…`) with the right its
  * operation names; errors have the contract's one shape.
  */
-export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variables }> {
+export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions = {}): Hono<{ Variables: Variables }> {
   const now = deps.now ?? (() => new Date());
   const app = new Hono<{ Variables: Variables }>();
 
   const authenticate = async (context: PublicContext, next: Next) => {
-    const header = context.req.header("authorization") ?? "";
-    const match = /^Bearer (\S+)$/.exec(header);
-    const key = match ? await deps.keys.verify(match[1]!, now()) : null;
-    if (!key) throw new ApiError(401, "unauthorized", "A valid integrator key is required (Authorization: Bearer eut_…)");
+    let key: IntegratorKeyView | null;
+    if (options.identify) {
+      // The console's mount: its session, never a key, names the caller.
+      key = await options.identify(context.req.raw.headers);
+      if (!key) throw new ApiError(401, "unauthorized", "Sign in to the console");
+    } else {
+      const header = context.req.header("authorization") ?? "";
+      const match = /^Bearer (\S+)$/.exec(header);
+      key = match ? await deps.keys.verify(match[1]!, now()) : null;
+      if (!key) throw new ApiError(401, "unauthorized", "A valid integrator key is required (Authorization: Bearer eut_…)");
+    }
     if (!deps.limiter.allow(`integrator:${key.id}`)) throw new ApiError(429, "rate_limited", "Too many requests for this key");
     context.set("integrator", key);
     await next();
@@ -238,6 +260,23 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
   app.put("/accounts/:account_id/roles/:role", right("admin"), (context) => {
     const name = newRoleName(context);
     return propose(context, async (raw) => ({ kind: "role.put", summary: `Set the role ${name}`, changes: roleChanges(name, parse(raw, roleWriteSchema)) }));
+  });
+  // The console's role editor: blocks (pay, swap, lend, wrap…) compiled as the kits compile theirs.
+  app.put("/accounts/:account_id/roles/:role/blocks", right("admin"), (context) => {
+    const name = newRoleName(context);
+    return propose(context, async (raw) => ({ kind: "role.put", summary: `Set the role ${name}`, changes: roleBlocksChanges(name, parse(raw, roleBlocksSchema), creation().network) }));
+  });
+  app.get("/accounts/:account_id/actions", right("read"), async (context) => {
+    const page = await actions().list(context.get("integrator").organizationId, context.req.param("account_id") ?? "", limit(context.req.query("limit")));
+    if (!page) throw new ApiError(404, "not_found", "No such account");
+    return context.json(page);
+  });
+  app.post("/accounts/:account_id/agents/:agent_id/check", right("read"), async (context) => {
+    if (!deps.check) throw new ApiError(503, "unavailable", "Checks are not available on this server");
+    const request = await body(context, z.record(z.string(), z.unknown()));
+    const answer = await deps.check(context.get("integrator").organizationId, context.req.param("account_id") ?? "", context.req.param("agent_id") ?? "", request);
+    if (!answer) throw new ApiError(404, "not_found", "No such agent on this account");
+    return context.json(answer);
   });
   app.delete("/accounts/:account_id/roles/:role", right("admin"), (context) => {
     const name = newRoleName(context);

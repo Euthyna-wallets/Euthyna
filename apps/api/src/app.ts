@@ -515,6 +515,47 @@ export function createApp({
   // `/v1/operations` serves agents (x-api-key, the SDK) and integrators (Bearer, the public API):
   // an integrator's request goes to the public API before any agent route sees it.
   const integratorApp = publicApiDependencies ? publicApi(publicApiDependencies) : null;
+
+  // The console's own way to the public API: the signed-in member's session, behind the console's
+  // origin check (`/v1/console/*` above), with the rights of their place in the organization.
+  const consoleCheck = async (organizationId: string, accountId: string, agentId: string, raw: unknown) => {
+    if (!omniroles || !publicApiDependencies?.agents) throw new ApiError(503, "unavailable", "Checks are not available on this server");
+    const [account, agents] = await Promise.all([publicApiDependencies.accounts.get(organizationId, accountId), publicApiDependencies.agents.list(organizationId, accountId)]);
+    const agent = agents?.find((item) => item.id === agentId);
+    if (!account || !agent) return null;
+    const parsed = agentCallSchema.safeParse(raw);
+    if (!parsed.success) throw new ApiError(400, "invalid_request", parsed.error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; "));
+    const call = parsed.data;
+    const request = vaultRequest(call, nearParentAccount.endsWith(".testnet") ? "testnet" : "mainnet");
+    const identity = { agentId: agent.id, organizationId, nearAccountId: agent.address, vaultAccountId: account.vault, role: agent.roles[0] ?? "" };
+    const result = await omniroles.checkOperation(organizationId, identity, request, () => payments.preview(organizationId, identity, request), call.role);
+    return { allowed: result.allowed, role: result.role, reason: result.reason, refused_by: result.refusedBy, requires_delay: result.requires_delay, requires_cosign: result.requires_cosign, wallet_busy: result.wallet_busy ?? false };
+  };
+  const consoleApp = publicApiDependencies
+    ? publicApi({ ...publicApiDependencies, check: consoleCheck }, {
+      identify: async (headers) => {
+        const identity = await auth.identifyConsole(headers);
+        if (!identity) return null;
+        const at = new Date();
+        return {
+          id: `console:${identity.userId}`,
+          organizationId: identity.organizationId,
+          name: identity.email,
+          prefix: "console",
+          rights: isAdmin(identity) ? ["read", "operations", "admin"] : ["read"],
+          createdAt: at,
+          expiresAt: at,
+          lastUsedAt: null,
+        };
+      },
+    })
+    : null;
+  app.all("/v1/console/api/*", async (context) => {
+    if (!consoleApp) throw new ApiError(503, "unavailable", "The console API is not configured on this server");
+    const url = new URL(context.req.url);
+    url.pathname = url.pathname.replace(/^\/v1\/console\/api/, "");
+    return consoleApp.fetch(new Request(url, context.req.raw));
+  });
   const toPublicApi = async (context: AppContext, next: Next) => {
     if (!integratorApp || !/^Bearer /.test(context.req.header("authorization") ?? "")) return next();
     const url = new URL(context.req.url);

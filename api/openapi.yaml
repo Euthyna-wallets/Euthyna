@@ -27,6 +27,11 @@ info:
     **Long operations** answer `202` with their status resource; nothing waits
     for a chain. Webhooks tell what changed.
 
+    **The console** reaches the same routes under `/v1/console/api` with the
+    signed-in member's session instead of a key, from the console's origin
+    only: an admin of the organization has every right, any other member
+    `read`. A key never opens that mount, and a session never opens `/v1`.
+
     **Errors** have one shape (`Error`) and stable codes.
 
     **Idempotency.** Every `POST` that moves funds or changes a rule takes an
@@ -867,6 +872,93 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/roles/{role}/blocks:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/RoleName'
+    put:
+      tags: [Roles]
+      operationId: putRoleBlocks
+      summary: Create or replace a role written as blocks (pay, swap, lend, wrap, transfers), after the rule delay
+      description: |
+        The blocks are compiled as a kit's roles are, so the owners sign the
+        same rule changes; the safeguards apply to the whole role. A role
+        whose co-signers are itself is refused.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleBlocks'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/actions:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: listActions
+      summary: The account's latest owner actions, newest first, each as its chain shows it now
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: Up to `limit` actions; those whose state could not be read now are counted, not shown
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, unreadable]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Action'
+                  unreadable:
+                    type: integer
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/agents/{agent_id}/check:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/AgentId'
+    post:
+      tags: [Operations]
+      operationId: checkAgentOperation
+      summary: Would the account let this agent make this call now? Nothing is reserved
+      description: The answer the agent itself gets from `POST /v1/operations/check`.
+      x-rights: [read]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OperationRequest'
+      responses:
+        '200':
+          description: The vault's answer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Check'
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -2373,6 +2465,59 @@ components:
                 type: integer
               reserved:
                 type: string
+
+    RoleBlocks:
+      type: object
+      additionalProperties: false
+      description: |
+        A role as the console's editor writes it. Block amounts are token units
+        ("5000" is 5,000 USDC) and periods days; the safeguards are base units
+        of what the vault measures, as `RoleView` reads them back.
+      required: [blocks]
+      properties:
+        blocks:
+          type: array
+          minItems: 1
+          maxItems: 12
+          items:
+            type: object
+            required: [kind]
+            properties:
+              kind:
+                type: string
+                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer]
+            additionalProperties: true
+        keep_budgets:
+          type: array
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/AllowanceKey'
+        delay:
+          type: [object, 'null']
+          required: [above, seconds]
+          properties:
+            above:
+              type: string
+            seconds:
+              type: integer
+              minimum: 60
+        co_sign:
+          type: [object, 'null']
+          required: [above, role]
+          properties:
+            above:
+              type: string
+            role:
+              type: string
+        velocity:
+          type: [object, 'null']
+          required: [limit, window_seconds]
+          properties:
+            limit:
+              type: string
+            window_seconds:
+              type: integer
+              minimum: 60
 
     RoleWrite:
       type: object
