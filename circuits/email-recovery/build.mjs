@@ -1,5 +1,5 @@
 // Compile the circuit (nargo 1.0.0-beta.26) and publish what the app needs:
-//   apps/console/public/circuits/email_recovery.json  the circuit, for proving in the browser
+//   apps/api/circuits/email_recovery.json             the circuit, proved by the API from a received email
 //   packages/sdk/src/email-recovery-vk.ts              its verification key, for the API and the browser check
 //   contracts/email-recovery/src/vk.bin                the same key, built into the recovery contract
 // The key is for zero-knowledge proofs with a Keccak transcript (bb's "evm" target), the
@@ -18,8 +18,8 @@ const nargo = process.env.NARGO ?? join(homedir(), ".nargo/bin/nargo");
 execFileSync(nargo, ["compile"], { cwd: here, stdio: "inherit" });
 const circuitPath = join(here, "target/email_recovery.json");
 const circuit = JSON.parse(readFileSync(circuitPath, "utf8"));
-mkdirSync(join(root, "apps/console/public/circuits"), { recursive: true });
-copyFileSync(circuitPath, join(root, "apps/console/public/circuits/email_recovery.json"));
+mkdirSync(join(root, "apps/api/circuits"), { recursive: true });
+copyFileSync(circuitPath, join(root, "apps/api/circuits/email_recovery.json"));
 
 const { Barretenberg, UltraHonkBackend } = await import(join(root, "apps/api/node_modules/@aztec/bb.js/dest/node/index.js"));
 const api = await Barretenberg.new({ threads: 1 });

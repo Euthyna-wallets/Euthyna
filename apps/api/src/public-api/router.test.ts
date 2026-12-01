@@ -226,6 +226,10 @@ class MemoryActions {
     this.calls.push({ method: "emailGuardian", input });
     return input.accountId === "a1" ? { identity: "11", salt: "22", domain: "gmail.com" } : null;
   }
+  async emailGuardianStatus(organizationId: string, accountId: string) {
+    this.calls.push({ method: "emailGuardianStatus", input: { organizationId, accountId } });
+    return accountId === "a1" ? { to: "proof@recover.euthyna.io", subject: "euthyna guardian vault:a1.vault.testnet", contract: "recovery.testnet", proved: null } : null;
+  }
   async moveToMultisig(input: Record<string, unknown>) {
     const action = this.record("moveToMultisig", input);
     return action && { stage: "adopt" as const, action };
@@ -516,6 +520,11 @@ describe("public API v1", () => {
     expect((await call("/accounts/a1/recovery/approvals", { method: "POST", key: admin, body: JSON.stringify({ owners, email: { proof: "cA==", public_inputs: "cA==" } }) })).status).toBe(200);
     expect((await call("/accounts/a1/recovery/approvals", { method: "POST", key: reader, body: JSON.stringify({ owners, email: { proof: "cA==", public_inputs: "cA==" } }) })).status).toBe(403);
     expect((await call("/accounts/a1/recovery/email-guardian", { method: "POST", key: admin, body: JSON.stringify({ proof: "cA==", public_inputs: "cA==" }) })).status).toBe(200);
+    const guardian = await call("/accounts/a1/recovery/email-guardian", { key: admin });
+    expect(guardian.status).toBe(200);
+    expect(await guardian.json()).toMatchObject({ to: "proof@recover.euthyna.io", subject: "euthyna guardian vault:a1.vault.testnet", proved: null });
+    expect((await call("/accounts/a1/recovery/email-guardian", { key: reader })).status).toBe(403);
+    expect((await call("/accounts/zz/recovery/email-guardian", { key: admin })).status).toBe(404);
   });
 
   it("asks a DAO to hand its vault over to the owners' keys", async () => {

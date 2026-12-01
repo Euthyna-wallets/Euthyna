@@ -66,39 +66,30 @@ fetched from Nomos. Accounts made through the API are their own multisig.
 | Publish the reproducible vault with protocol roles (`publish_version`, 114.82 NEAR), built by CI from `0239018` | version `6HBBi1kxYAkQSvbdgzBpGyJWEWTe1Juf3CbMMAQQyfBX` (1,148,180 bytes) | `CRtP4mCkuvWHNdJKa7YJCnSnwvK5ETy118DXyUzyHBiB` |
 | A vault made on `54n3Tt1x…` upgrades the same way to `6HBBi1kx…`; its metadata names `?rev=0239018` | `repro2e1acd.euthyna-accounts.testnet` | `DvhFosbRJ7cchVfBB8oMj2aFcsMFrRkdsYztGbJpWkMh`, `CSyFnfBJ2v3gfHYbwADUu2Auk1W421craf7duHdkqr6z`, `Y9D6RGTYZjBxpwNi5dxDLZaD8snSHBxPUCyQwM1XqGG` |
 
-Mailbox guardians are approved by `euthyna-recovery-v7.testnet` (`contracts/res/email_recovery.wasm`, no
+Mailbox guardians were first approved by `euthyna-recovery-v7.testnet` (`contracts/res/email_recovery.wasm`, no
 access key, keeper `euthyna-vaults-owner.testnet`, 60 s), with the DKIM keys DNS served on 2026-12-01 for
 Gmail and Googlemail (`20251104`, `20260707`), Outlook (`selector1`, `selector2`), Hotmail and Live
 (`selector1`), iCloud and me.com (`1a1hai`), Yahoo (`s2048`), Proton (`protonmail`, `protonmail2`), and,
 testnet only, `yopmail.com` and the end-to-end runs' test domains. `euthyna-recovery-v6.testnet` keeps the
 founders' seats of DAO-owned accounts.
 
-**The keeper as a DAO (2026-12-01).** `euthyna-recovery-v7.testnet` has no way to change its keeper
-(no method, no key), so its replacement is a new deployment whose keeper is a Sputnik DAO
-(`scripts/dkim-keeper-dao.mjs`): the DAO `euthyna-dkim.sputnikv2.testnet` (council
-`euthyna-vaults-owner.testnet` and `euthyna-dkim-b.testnet`, 2 of 2), and
-`recovery.euthyna-vaults-owner.testnet` (no access key, keeper the DAO, 60 s). A DKIM key reaches it
-only through a voted proposal: proposal 0 added the end-to-end test domain's key
-(`ad4a59de…5c07`) once both members approved.
+**Keepers who sign (2026-12-01).** The DKIM keys are now kept by EVM keepers who sign each change
+off chain (EIP-712 `DkimKeeperChange`), relayed by Euthyna; an added key waits 7 days before any
+proof may use it ([email-recovery.md](email-recovery.md)). The contract is deployed with
+`scripts/deploy-email-recovery.mjs` (create, deploy, `new`, delete the key, in one transaction),
+with the 14 keys above read again from DNS as its starting keys:
 
 | Step | Account | Transaction |
 |---|---|---|
-| DAO created by `sputnikv2.testnet` | `euthyna-dkim.sputnikv2.testnet` | `FksfX5YaCknm7jYnQmkYCbsVTdt58qpqe81vNUefp1EW` |
-| Recovery contract: create, deploy, `new(keeper = the DAO)`, delete the key, in one transaction | `recovery.euthyna-vaults-owner.testnet` | `6fTa9t5Bg8iAr3HevKzdeGe4zReB4ZNtqqm17ZpsfjAi` |
-| Proposal 0, `add_dkim_key`; approved by the second vote | the DAO | `5huY35gQgpAGcaxPBGjorQ9fKU7NzdFeca5nZcE1skoZ`, `BHbKasiRuBc8d2cSHWjnjyvZwJzrT7xnDiBU9BLD6mKP`, `DLn619rF2wSktRjV7x2w2ZAGPC32sibwuPB5Ryvs8QBK` |
+| Create, deploy `contracts/res/email_recovery.wasm` (reproducible, sha256 `2567496b…eef1`, built from `14b783c`, code hash `3X1S4sStQw3Dh3SvLom6K4gmdFgWg4pmqLxJKTs2rN3J`), `new` (keeper `evm:0x1d693a4425bf7ed10fe7775e2b65b072019ffceb`, threshold 1, seat delay 60 s, 14 keys), delete the key | `email-recovery-2.mandateos.testnet` | `TTKK6WbVDSPGkSEzQpyfdYYwpAxzZn9YGNJidfcKQwc` |
 
-The API still names `euthyna-recovery-v7.testnet` (`VAULT_RECOVERY_CONTRACT_ID`): moving it means
-voting the providers' keys into the new contract first. On mainnet the same script makes the DAO on
-`sputnik-dao.near` with the team's own accounts (each person's, 2 of 3 or more) and deploys the
-recovery contract from the reproducible build, keeper the DAO from the start:
+A first deployment, `email-recovery.mandateos.testnet` (`8CWUvdCAuSowuzehZQe5aP23nbJebRQ3sCVafWotkxdi`), ran a build of a commit later rebased away; it is not used.
 
-```
-NETWORK=mainnet SIGNER=<team account> NEAR_RPC_URL=<mainnet endpoint> \
-  node scripts/dkim-keeper-dao.mjs create-dao euthyna-dkim <a.near,b.near,c.near> 2
-NETWORK=mainnet SIGNER=<team account> NEAR_RPC_URL=<mainnet endpoint> \
-  node scripts/dkim-keeper-dao.mjs deploy recovery.<team account> euthyna-dkim.sputnik-dao.near 86400 contracts/res/email_recovery.wasm
-# then, for each provider's key: propose-key, and each member: vote
-```
+The API names it (`VAULT_RECOVERY_CONTRACT_ID`). Mailbox guardians named earlier keep pointing to
+`euthyna-recovery-v7.testnet`, which still verifies their proofs.
+
+The Sputnik DAO tried first (`euthyna-dkim.sputnikv2.testnet`, `recovery.euthyna-vaults-owner.testnet`)
+is no longer used; nothing points to it.
 
 The earlier factory `euthyna-vaults.testnet` keeps serving its versions' code to
 the vaults it created (`contracts/res/nomos_v1_CpT2v3ir.wasm`, the build deployed

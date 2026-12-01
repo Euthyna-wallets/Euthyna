@@ -1490,6 +1490,7 @@ dependencies = [
  "ark-ec",
  "ark-ff 0.5.0",
  "hex",
+ "k256",
  "near-sdk",
  "num-bigint 0.4.8",
  "schemars 0.8.22",

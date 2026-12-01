@@ -1,4 +1,7 @@
+import { timingSafeEqual } from "node:crypto";
+
 import { checkInvoice } from "./payments.js";
+import { emlFromBytes } from "@euthyna/sdk/email-proof";
 import type { RoleDraft } from "@euthyna/sdk/roles";
 import { OmniRolesError, type OmniRolesService } from "./omniroles.js";
 import { listingCreateSchema, listingUpdateSchema, registerMarketPublicRoutes, registerMarketWorkerRoutes } from "./market/routes.js";
@@ -6,6 +9,8 @@ import { registerRobRoutes } from "./rob/routes.js";
 import { RobError, type RobService } from "./rob/service.js";
 import { MarketError, type MarketService } from "./market/service.js";
 import { CardError, createCard } from "./cards.js";
+import { InboundError, type InboundRecovery } from "./recovery/inbound.js";
+import { KeeperError, type DkimKeepers } from "./recovery/keepers.js";
 import { RecoveryError, type RecoveryService } from "./recovery/service.js";
 import { cardAccountIdOf, SOLANA_DEVNET } from "@euthyna/sdk";
 
@@ -133,6 +138,8 @@ export interface AppDependencies {
   marketTrustProxy?: boolean;
   /** Founder seat recovery with ZK Email; absent when not configured. */
   recovery?: RecoveryService | undefined;
+  /** Mailbox guardians of vaults (emails received at the recovery address) and the DKIM keys' keepers. */
+  mailboxRecovery?: { inbound: InboundRecovery; keepers: DkimKeepers; inboundSecret: string | null } | undefined;
   agentGasKeeper?: AgentGasKeeper | undefined;
   /** Agents' NEAR gas paid by the relayer (NEP-366); absent when off. */
   agentRelay?: AgentRelay | undefined;
@@ -338,6 +345,7 @@ export function createApp({
   publicBaseUrl,
   marketTrustProxy,
   recovery,
+  mailboxRecovery,
   agentGasKeeper,
   solanaFuel,
   agentRelay,
@@ -1270,6 +1278,75 @@ export function createApp({
       const selector = context.req.query("selector") ?? "";
       await limited(`recovery-dkim:${domain}`);
       return context.json({ records: await recovery.dkimRecords(domain, selector) });
+    });
+  }
+
+  if (mailboxRecovery) {
+    const { inbound, keepers, inboundSecret } = mailboxRecovery;
+    const mailLimiter = limiter("recovery-mail", 30, 60 * 60_000);
+    const limitedMail = async (key: string) => {
+      if (!(await mailLimiter.allow(key))) throw new HTTPException(429, { message: "rate limit exceeded" });
+    };
+    const fail = (error: unknown): never => {
+      if (error instanceof InboundError || error instanceof KeeperError) {
+        throw new HTTPException(error.status, { res: new Response(JSON.stringify({ error: { code: error.code, message: error.message } }), { status: error.status, headers: { "content-type": "application/json" } }) });
+      }
+      throw error;
+    };
+    const vaultId = z.string().min(2).max(64).regex(/^[a-z0-9._-]+$/);
+    const ownersInput = z.strictObject({ owners: z.array(z.string().min(1).max(200)).min(1).max(20), threshold: z.number().int().min(1).max(20) });
+    // Emails sent to the recovery address, from its Cloudflare Worker (workers/recovery-inbound).
+    // Only the Worker knows the secret; a forged email would fail its DKIM proof anyway.
+    app.post("/v1/inbound/recovery", async (context) => {
+      const given = context.req.header("x-euthyna-inbound") ?? "";
+      if (!inboundSecret || given.length !== inboundSecret.length || !timingSafeEqual(Buffer.from(given), Buffer.from(inboundSecret))) {
+        throw new HTTPException(401, { message: "unauthorized" });
+      }
+      const length = Number(context.req.header("content-length") ?? "0");
+      if (length > 512 * 1024) throw new HTTPException(413, { message: "email too large" });
+      const bytes = new Uint8Array(await context.req.arrayBuffer());
+      if (bytes.length > 512 * 1024) throw new HTTPException(413, { message: "email too large" });
+      return context.json(await inbound.receive(emlFromBytes(bytes)));
+    });
+    // The recovery page: someone who lost the keys asks for new owners, then a guardian mailbox
+    // sends the subject it is given. Nothing here changes the vault: the guardians' proofs do.
+    app.post("/v1/recovery/vaults/:vault/requests", async (context) => {
+      const vault = vaultId.parse(context.req.param("vault"));
+      await limitedMail(`recovery-ask:${context.req.header("cf-connecting-ip") ?? "?"}`);
+      const input = await parseJson(context, z.strictObject({ owners: ownersInput }));
+      return context.json(await inbound.ask(vault, input.owners).catch(fail), 201);
+    });
+    app.get("/v1/recovery/vaults/:vault/requests/:code", async (context) => {
+      const vault = vaultId.parse(context.req.param("vault"));
+      const code = z.string().regex(/^[0-9a-f]{16}$/i).parse(context.req.param("code"));
+      return context.json(await inbound.status(vault, code).catch(fail));
+    });
+    // The DKIM keys and their keepers: anyone reads them; only the keepers' signatures change them.
+    app.get("/v1/recovery/dkim", async (context) => context.json(await keepers.overview()));
+    app.get("/v1/recovery/dkim/dns", async (context) => {
+      const domain = z.string().min(3).max(64).regex(/^[a-z0-9.-]+$/i).parse(context.req.query("domain"));
+      const selector = z.string().min(1).max(63).regex(/^[a-z0-9._-]+$/i).parse(context.req.query("selector"));
+      await limitedMail(`recovery-dns:${context.req.header("cf-connecting-ip") ?? "?"}`);
+      return context.json(await keepers.fromDns(domain, selector));
+    });
+    const keeperChange = z.union([
+      z.strictObject({ AddKey: z.strictObject({ domain: z.string().min(3).max(64), modulus_hex: z.string().regex(/^[0-9a-fA-F]{256,1024}$/) }) }),
+      z.strictObject({ RemoveKey: z.strictObject({ domain: z.string().min(3).max(64), key_hash: z.string().regex(/^[0-9a-f]{64}$/) }) }),
+      z.strictObject({ SetKeepers: z.strictObject({ keepers: z.array(z.string().regex(/^evm:0x[0-9a-fA-F]{40}$/)).min(1).max(10), threshold: z.number().int().min(1).max(10) }) }),
+    ]);
+    app.post("/v1/recovery/dkim/request", async (context) => {
+      const input = await parseJson(context, z.strictObject({ changes: z.array(keeperChange).min(1).max(20) }));
+      return context.json(await keepers.request(input.changes).catch(fail));
+    });
+    app.post("/v1/recovery/dkim/act", async (context) => {
+      await limitedMail(`recovery-keeper:${context.req.header("cf-connecting-ip") ?? "?"}`);
+      const input = await parseJson(context, z.strictObject({
+        changes: z.array(keeperChange).min(1).max(20),
+        nonce: z.string().regex(/^\d{1,19}$/),
+        expires_at: z.string().regex(/^\d{1,20}$/),
+        approvals: z.array(z.strictObject({ signer: z.string().regex(/^evm:0x[0-9a-fA-F]{40}$/), signature: z.string().min(1).max(200) })).min(1).max(10),
+      }));
+      return context.json(await keepers.act(input).catch(fail));
     });
   }
 

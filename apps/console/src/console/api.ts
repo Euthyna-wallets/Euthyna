@@ -218,6 +218,8 @@ export const consoleApi = {
   setRecovery: (accountId: string, recovery: { guardians: Array<{ kind: "key"; public_key: string } | { kind: "email"; identity: string }>; threshold: number; delay_seconds: number }) =>
     call<Action>(`/accounts/${enc(accountId)}/recovery`, { method: "PUT", body: json(recovery), idempotent: true }),
   removeRecovery: (accountId: string) => call<Action>(`/accounts/${enc(accountId)}/recovery`, { method: "DELETE", idempotent: true }),
+  emailGuardian: (accountId: string) =>
+    call<{ to: string; subject: string; contract: string; proved: { identity: string; domain: string; proved_at: string } | null }>(`/accounts/${enc(accountId)}/recovery/email-guardian`),
   cancelRecovery: (accountId: string) => call<Action>(`/accounts/${enc(accountId)}/recovery/cancel`, { method: "POST", body: "{}", idempotent: true }),
   operations: (accountId?: string) => call<{ data: Operation[]; next_cursor: string | null }>(`/operations?limit=50${accountId ? `&account_id=${enc(accountId)}` : ""}`),
   webhooks: () => call<{ data: Webhook[] }>("/webhooks"),

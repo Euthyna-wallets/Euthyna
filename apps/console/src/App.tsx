@@ -1,5 +1,6 @@
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { KeepersPage, RecoverPage } from "./console/pages/RecoveryPages.js";
 import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from "react-router-dom";
 
 import { authClient } from "./auth.js";
@@ -71,6 +72,8 @@ export function App() {
 export function AppRoutes() {
   return (
     <Routes>
+      <Route path="/recover" element={<RecoverPage />} />
+      <Route path="/recovery/keys" element={<KeepersPage />} />
       <Route element={<Gate />}>
         <Route path="/onboarding" element={<Onboarding />} />
         <Route element={<Shell />}>
