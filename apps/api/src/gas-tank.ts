@@ -7,7 +7,8 @@
  * Testnet only (Base Sepolia, Ethereum Sepolia). The tank's key moves only the tank's own test ETH:
  * it can neither sign for a company wallet nor touch a vault.
  */
-import { createPublicClient, createWalletClient, http, parseTransaction, recoverTransactionAddress, type Address, type Chain, type Hex } from "viem";
+import { evmTransport } from "./endpoints.js";
+import { createPublicClient, createWalletClient, parseTransaction, recoverTransactionAddress, type Address, type Chain, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia, sepolia } from "viem/chains";
 
@@ -33,7 +34,7 @@ export class GasTank {
 
   constructor(
     privateKey: Hex,
-    rpcUrl: string,
+    rpcUrl: string | string[],
     chainId: number,
     private readonly perWalletPerDayWei: bigint,
     private readonly now: () => Date = () => new Date(),
@@ -42,8 +43,8 @@ export class GasTank {
     if (!chain) throw new Error(`the gas tank runs on testnets only, not chain ${chainId}`);
     this.chain = chain;
     this.account = privateKeyToAccount(privateKey);
-    this.client = createPublicClient({ chain, transport: http(rpcUrl) });
-    this.wallet = createWalletClient({ chain, transport: http(rpcUrl), account: this.account });
+    this.client = createPublicClient({ chain, transport: evmTransport(rpcUrl) });
+    this.wallet = createWalletClient({ chain, transport: evmTransport(rpcUrl), account: this.account });
   }
 
   get address(): Address {

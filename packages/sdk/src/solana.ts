@@ -90,18 +90,41 @@ export function solanaTokenOf(profile: SolanaProfile, mintOrSymbol: string | nul
 
 export type SolanaRpc = <T>(method: string, params: unknown[]) => Promise<T>;
 
-export function solanaRpc(url: string): SolanaRpc {
+/**
+ * A Solana JSON-RPC over one endpoint or a list, tried in order: the next one is used when one
+ * does not answer in time, refuses for its rate (429) or fails (5xx, network). A JSON-RPC error is
+ * the chain's answer, from any endpoint. A signed transaction resent is the same transaction (same
+ * signature): it cannot pay twice.
+ */
+export function solanaRpc(urls: string | string[], options: { timeoutMs?: number } = {}): SolanaRpc {
+  const list = [...new Set((Array.isArray(urls) ? urls : urls.split(",")).map((url) => url.trim()).filter(Boolean))];
+  if (!list.length) throw new Error("no Solana RPC endpoint");
+  const timeoutMs = options.timeoutMs ?? 15_000;
   return async <T>(method: string, params: unknown[]): Promise<T> => {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) throw new Error(`Solana RPC HTTP ${response.status}`);
-    const body = (await response.json()) as { result: T; error?: { message: string } };
-    if (body.error) throw new Error(body.error.message);
-    return body.result;
+    let last: unknown;
+    for (const url of list) {
+      let response: Response;
+      try {
+        response = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch (error) {
+        last = error;
+        continue;
+      }
+      if (response.status === 429 || response.status >= 500) {
+        last = new Error(`Solana RPC HTTP ${response.status}`);
+        continue;
+      }
+      if (!response.ok) throw new Error(`Solana RPC HTTP ${response.status}`);
+      const body = (await response.json()) as { result: T; error?: { message: string } };
+      if (body.error) throw new Error(body.error.message);
+      return body.result;
+    }
+    throw last instanceof Error ? last : new Error("Solana RPC: no endpoint answered");
   };
 }
 

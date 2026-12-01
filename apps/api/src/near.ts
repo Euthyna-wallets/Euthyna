@@ -1,3 +1,4 @@
+import { TESTNET_PUBLIC } from "./endpoints.js";
 import { hexToBytes, type Hex } from "viem";
 import { transactions, utils, type Account } from "near-api-js";
 import type { Env } from "./env.js";
@@ -23,8 +24,10 @@ function textOfError(text: string): string {
 }
 
 /** The pool in order: NEAR_RPC_URL (paid), NEAR_RPC_URLS (comma separated), then NEAR_RPC_FALLBACK_URL. */
-export function rpcEndpoints(env: { NEAR_RPC_URL: string; NEAR_RPC_URLS?: string | undefined; NEAR_RPC_FALLBACK_URL?: string | undefined }): string[] {
-  return [env.NEAR_RPC_URL, ...(env.NEAR_RPC_URLS ?? "").split(",").map((url) => url.trim()).filter(Boolean), env.NEAR_RPC_FALLBACK_URL]
+export function rpcEndpoints(env: { NEAR_RPC_URL: string; NEAR_RPC_URLS?: string | undefined; NEAR_RPC_FALLBACK_URL?: string | undefined; NEAR_NETWORK_ID?: string | undefined }): string[] {
+  // On testnet the free public endpoints follow the configured ones (endpoints.ts); never on mainnet.
+  const publicOnes = env.NEAR_NETWORK_ID === "testnet" ? TESTNET_PUBLIC.near ?? [] : [];
+  return [env.NEAR_RPC_URL, ...(env.NEAR_RPC_URLS ?? "").split(",").map((url) => url.trim()).filter(Boolean), env.NEAR_RPC_FALLBACK_URL, ...publicOnes]
     .filter((url): url is string => Boolean(url));
 }
 

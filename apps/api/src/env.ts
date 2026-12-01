@@ -63,8 +63,14 @@ const schema = z.object({
   /** NEAR RPC calls at once, and the least time between two starts (a public RPC rate-limits). */
   NEAR_RPC_CONCURRENCY: z.coerce.number().int().min(1).max(32).default(3),
   NEAR_RPC_MIN_INTERVAL_MS: z.coerce.number().int().min(0).max(5_000).default(150),
-  BASE_SEPOLIA_RPC_URL: z.string().url().default("https://sepolia.base.org"),
-  BASE_MAINNET_RPC_URL: z.string().url().optional(),
+  /** Base Sepolia endpoints, comma separated, best first; the public ones follow (endpoints.ts). */
+  BASE_SEPOLIA_RPC_URL: z.string().min(1).default("https://sepolia.base.org"),
+  BASE_MAINNET_RPC_URL: z.string().min(1).optional(),
+  /** Mainnet EVM endpoints by chain, comma separated (EVM_RPC_URLS_1, _42161, _8453, _999): none built in. */
+  EVM_RPC_URLS_1: z.string().min(1).optional(),
+  EVM_RPC_URLS_42161: z.string().min(1).optional(),
+  EVM_RPC_URLS_8453: z.string().min(1).optional(),
+  EVM_RPC_URLS_999: z.string().min(1).optional(),
   VENDOR_REGISTRY_PATH: z.string().default("config/clients/acme/vendors.json"),
   NEAR_RELAYER_ACCOUNT_ID: z.string().min(1),
   NEAR_RELAYER_PRIVATE_KEY: z.string().min(1),
@@ -100,7 +106,8 @@ const schema = z.object({
   /** Nomos factory: creates company vaults from published versions. */
   NOMOS_ID: z.string().min(1).default("euthyna-accounts.testnet"),
   /** Solana RPC for the company's Solana wallet (devnet on testnet). */
-  SOLANA_RPC_URL: z.string().url().default("https://api.devnet.solana.com"),
+  /** Comma separated, best first; on testnet the public devnet endpoints follow. */
+  SOLANA_RPC_URL: z.string().min(1).default("https://api.devnet.solana.com"),
   /**
    * Euthyna pays Solana fees: its tank tops a company wallet up before an agent's transfer.
    * The tank key is this secret (base58), else derived from NEAR_RELAYER_PRIVATE_KEY.
@@ -132,7 +139,7 @@ const schema = z.object({
   BASE_TX_MAX_FEE_PER_GAS_CAP_WEI: z.string().regex(/^[1-9]\d*$/).default("100000000000"),
   BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI: z.string().regex(/^[1-9]\d*$/).default("10000000000"),
   CONTRACT_ARTIFACTS_DIR: z.string().default("contracts/res"),
-  ETHEREUM_SEPOLIA_RPC_URL: z.string().url().default("https://ethereum-sepolia-rpc.publicnode.com"),
+  ETHEREUM_SEPOLIA_RPC_URL: z.string().min(1).default("https://ethereum-sepolia-rpc.publicnode.com"),
   // The veto window of new vaults. 60 s suits testnet demos; set a day or more on mainnet.
   OMNIROLES_RULE_DELAY_SECONDS: z.coerce.number().int().min(60).default(60),
   OMNIROLES_SHARES_DEPOSIT_YOCTO: z.string().regex(/^\d+$/).default("2900000000000000000000000"),
@@ -228,6 +235,11 @@ export type Env = Omit<ParsedEnv, "NEAR_ACCOUNT_PARENT"> & {
 
 export function loadEnv(input: NodeJS.ProcessEnv = process.env): Env {
   const parsed = schema.parse(input);
+  if (parsed.NEAR_NETWORK_ID === "mainnet") {
+    // Mainnet never runs on a built-in or testnet endpoint: each chain is configured (docs/rpc.md).
+    if (/testnet/.test(parsed.NEAR_RPC_URL) || input.NEAR_RPC_URL === undefined) throw new Error("NEAR_RPC_URL must name a mainnet endpoint on mainnet");
+    if (input.SOLANA_RPC_URL === undefined || /devnet/.test(parsed.SOLANA_RPC_URL)) throw new Error("SOLANA_RPC_URL must name mainnet endpoints on mainnet");
+  }
   if (BigInt(parsed.BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI) > BigInt(parsed.BASE_TX_MAX_FEE_PER_GAS_CAP_WEI)) {
     throw new Error("BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI must not exceed BASE_TX_MAX_FEE_PER_GAS_CAP_WEI");
   }

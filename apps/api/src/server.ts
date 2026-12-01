@@ -1,3 +1,5 @@
+import { solanaEndpoints } from "./endpoints.js";
+import { baseSepolia } from "./relayer.js";
 import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
 import { ChainRoles } from "./public-api/roles.js";
 import { OwnerActions } from "./public-api/owner-actions.js";
@@ -44,7 +46,7 @@ import { BankService } from "./bank/service.js";
 
 const env = loadEnv();
 const near = new NearClient(env);
-const gasEstimator = BaseGasEstimator.fromRpc(env.BASE_SEPOLIA_RPC_URL, {
+const gasEstimator = BaseGasEstimator.fromRpc(baseSepolia(env), {
   gasLimit: BigInt(env.BASE_TX_GAS_LIMIT_CAP),
   maxFeePerGas: BigInt(env.BASE_TX_MAX_FEE_PER_GAS_CAP_WEI),
   maxPriorityFeePerGas: BigInt(env.BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI),
@@ -84,7 +86,7 @@ const omniroles = new OmniRolesService(prisma, near, {
   nearNetwork: env.NEAR_NETWORK_ID,
   daoFactoryId: env.DAO_FACTORY_ID,
   nomosId: env.NOMOS_ID,
-  solanaRpcUrl: env.SOLANA_RPC_URL,
+  solanaRpcUrl: solanaEndpoints(env).join(","),
   txIndexerUrl: env.NEAR_TX_INDEXER_URL ?? (env.NEAR_NETWORK_ID === "mainnet" ? "https://tx.main.fastnear.com" : "https://tx.test.fastnear.com"),
   mpcContractId: env.MPC_CONTRACT_ID,
   artifactsDir: env.CONTRACT_ARTIFACTS_DIR,
@@ -101,7 +103,13 @@ const omniroles = new OmniRolesService(prisma, near, {
   previousRegistryIds: (env.OMNIROLES_PREVIOUS_REGISTRY_IDS ?? (env.NEAR_NETWORK_ID === "testnet" ? "atlantis-registry.testnet" : "")).split(",").map((id) => id.trim()).filter(Boolean),
   sealedOrdersId: env.SEALED_ORDERS_ACCOUNT_ID,
   baseRpcUrl: env.BASE_SEPOLIA_RPC_URL,
-  extraRpcUrls: { 11155111: env.ETHEREUM_SEPOLIA_RPC_URL },
+  extraRpcUrls: {
+    11155111: env.ETHEREUM_SEPOLIA_RPC_URL,
+    ...(env.EVM_RPC_URLS_1 ? { 1: env.EVM_RPC_URLS_1 } : {}),
+    ...(env.EVM_RPC_URLS_42161 ? { 42161: env.EVM_RPC_URLS_42161 } : {}),
+    ...(env.EVM_RPC_URLS_8453 ? { 8453: env.EVM_RPC_URLS_8453 } : {}),
+    ...(env.EVM_RPC_URLS_999 ? { 999: env.EVM_RPC_URLS_999 } : {}),
+  },
   ruleDelayNs: env.OMNIROLES_RULE_DELAY_SECONDS * 1_000_000_000,
   ruleExpirationNs: (env.OMNIROLES_RULE_DELAY_SECONDS + 7 * 86_400) * 1_000_000_000,
   operationTtlNs: 600_000_000_000,
@@ -325,7 +333,7 @@ const app = createApp({
     })
     : undefined,
   solanaFuel: BigInt(env.SOLANA_FUEL_TO_LAMPORTS) > 0n
-    ? SolanaFuel.fromRpcUrl(env.SOLANA_RPC_URL, {
+    ? SolanaFuel.fromRpcUrl(solanaEndpoints(env).join(","), {
       seed: solanaTankSeed(env.SOLANA_FEE_TANK_SECRET, env.NEAR_RELAYER_PRIVATE_KEY),
       readWallet: (vault) => solanaWalletOf((account, method, args) => near.viewFunction(account, method, args), vault),
       belowLamports: BigInt(env.SOLANA_FUEL_BELOW_LAMPORTS),

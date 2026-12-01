@@ -1,7 +1,7 @@
+import { evmTransport } from "./endpoints.js";
 import {
   createPublicClient,
   getAddress,
-  http,
   type Address,
   type Hex,
 } from "viem";
@@ -63,8 +63,8 @@ export interface BaseGasGateway {
 class ViemBaseGasGateway implements BaseGasGateway {
   private readonly client;
 
-  constructor(rpcUrl: string) {
-    this.client = createPublicClient({ chain: baseSepolia, transport: http(rpcUrl) });
+  constructor(rpcUrl: string | string[]) {
+    this.client = createPublicClient({ chain: baseSepolia, transport: evmTransport(rpcUrl) });
   }
 
   async feeHistory(): Promise<FeeHistorySnapshot> {
@@ -141,7 +141,7 @@ export class BaseGasEstimator implements BaseGasQuoter {
     }
   }
 
-  static fromRpc(rpcUrl: string, caps: BaseGasCaps): BaseGasEstimator {
+  static fromRpc(rpcUrl: string | string[], caps: BaseGasCaps): BaseGasEstimator {
     return new BaseGasEstimator(new ViemBaseGasGateway(rpcUrl), caps);
   }
 
