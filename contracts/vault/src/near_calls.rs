@@ -116,8 +116,9 @@ pub struct NearCallOperation {
 }
 
 fn read<T: BorshDeserialize>(key: &[u8]) -> Option<T> {
-    env::storage_read(key)
-        .map(|bytes| T::try_from_slice(&bytes).unwrap_or_else(|_| env::panic_str("ERR_NEARC_STATE")))
+    env::storage_read(key).map(|bytes| {
+        T::try_from_slice(&bytes).unwrap_or_else(|_| env::panic_str("ERR_NEARC_STATE"))
+    })
 }
 fn write<T: BorshSerialize>(key: &[u8], value: &T) {
     env::storage_write(
@@ -146,23 +147,34 @@ fn valid_json(text: &str) -> bool {
 }
 
 pub(crate) fn validate_permissions(permissions: &[NearCallPermission]) {
-    require!(permissions.len() <= MAX_PERMISSIONS, "ERR_NEARC_PERMISSIONS");
+    require!(
+        permissions.len() <= MAX_PERMISSIONS,
+        "ERR_NEARC_PERMISSIONS"
+    );
     for p in permissions {
         require!(p.contract != env::current_account_id(), "ERR_NEARC_SELF");
         require!(
             !p.method.is_empty()
                 && p.method.len() <= MAX_METHOD_CHARS
-                && p.method.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                && p.method
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_'),
             "ERR_NEARC_METHOD"
         );
-        require!(!REFUSED_METHODS.contains(&p.method.as_str()), "ERR_NEARC_METHOD");
+        require!(
+            !REFUSED_METHODS.contains(&p.method.as_str()),
+            "ERR_NEARC_METHOD"
+        );
         require!(
             p.max_gas_tgas > 0 && p.max_gas_tgas <= MAX_CALL_GAS_TGAS,
             "ERR_NEARC_GAS"
         );
         require!(p.conditions.len() <= MAX_CONDITIONS, "ERR_NEARC_CONDITIONS");
         for c in &p.conditions {
-            require!(!c.path.is_empty() && c.path.len() <= MAX_PATH, "ERR_NEARC_PATH");
+            require!(
+                !c.path.is_empty() && c.path.len() <= MAX_PATH,
+                "ERR_NEARC_PATH"
+            );
             match &c.check {
                 ArgCheck::Eq(value) => require!(valid_json(value), "ERR_NEARC_VALUE"),
                 ArgCheck::OneOf(values) => require!(
@@ -217,7 +229,9 @@ fn at(root: &Value, path: &[String]) -> Result<Option<Value>, &'static str> {
 fn integer(value: &Value) -> Option<u128> {
     match value {
         Value::Number(n) => n.as_u64().map(u128::from),
-        Value::String(s) if !s.is_empty() && s.len() <= 39 && s.bytes().all(|b| b.is_ascii_digit()) => {
+        Value::String(s)
+            if !s.is_empty() && s.len() <= 39 && s.bytes().all(|b| b.is_ascii_digit()) =>
+        {
             if s.len() > 1 && s.starts_with('0') {
                 None
             } else {
@@ -398,6 +412,7 @@ fn store(op: &NearCallOperation) {
     write(&key(KEY_OPERATION, &op.op_id), op);
 }
 
+#[allow(dead_code)]
 #[ext_contract(ext_nearc_self)]
 trait ExtNearCallSelf {
     fn on_near_call(&mut self, op_id: OperationId) -> near_tokens::NearOperationState;
@@ -813,14 +828,18 @@ mod tests {
     }
 
     fn reason(v: &Vault, req: NearCallRequest) -> Option<String> {
-        v.check_near_call("defi".into(), AGENT.parse().unwrap(), req).reason
+        v.check_near_call("defi".into(), AGENT.parse().unwrap(), req)
+            .reason
     }
 
     #[test]
     fn a_swap_within_the_role_is_admitted() {
         let v = vault();
         context(AGENT, 2);
-        assert_eq!(reason(&v, request(&swap(4_000_000, REF, "wrap.testnet"), "a")), None);
+        assert_eq!(
+            reason(&v, request(&swap(4_000_000, REF, "wrap.testnet"), "a")),
+            None
+        );
     }
 
     #[test]
@@ -844,7 +863,10 @@ mod tests {
             r#"{{"receiver_id":"{REF}","amount":"1","msg":{}}}"#,
             near_sdk::serde_json::to_string(two).unwrap()
         );
-        assert_eq!(reason(&v, request(&args, "a")).as_deref(), Some("parameterNotAllowed"));
+        assert_eq!(
+            reason(&v, request(&args, "a")).as_deref(),
+            Some("parameterNotAllowed")
+        );
     }
 
     #[test]
@@ -853,7 +875,10 @@ mod tests {
         context(AGENT, 2);
         let mut other = request(&swap(1, REF, "wrap.testnet"), "a");
         other.contract = "dai.testnet".parse().unwrap();
-        assert_eq!(reason(&v, other).as_deref(), Some("TargetAddressNotAllowed"));
+        assert_eq!(
+            reason(&v, other).as_deref(),
+            Some("TargetAddressNotAllowed")
+        );
         let mut method = request(&swap(1, REF, "wrap.testnet"), "a");
         method.method = "ft_transfer".into();
         assert_eq!(reason(&v, method).as_deref(), Some("FunctionNotAllowed"));
@@ -879,20 +904,29 @@ mod tests {
             r#"{{"receiver_id":"{REF}","receiver_id":"evil.testnet","amount":"1","msg":{}}}"#,
             msg("wrap.testnet")
         );
-        assert_eq!(reason(&v, request(&dup, "a")).as_deref(), Some("ERR_NEARC_DUPLICATE_KEY"));
+        assert_eq!(
+            reason(&v, request(&dup, "a")).as_deref(),
+            Some("ERR_NEARC_DUPLICATE_KEY")
+        );
         let inner = r#"{"actions":[{"token_out":"wrap.testnet","token_out":"evil.testnet"}]}"#;
         let args = format!(
             r#"{{"receiver_id":"{REF}","amount":"1","msg":{}}}"#,
             near_sdk::serde_json::to_string(inner).unwrap()
         );
-        assert_eq!(reason(&v, request(&args, "a")).as_deref(), Some("ERR_NEARC_DUPLICATE_KEY"));
+        assert_eq!(
+            reason(&v, request(&args, "a")).as_deref(),
+            Some("ERR_NEARC_DUPLICATE_KEY")
+        );
     }
 
     #[test]
     fn budget_is_charged_and_a_reference_runs_once() {
         let mut v = vault();
         context(AGENT, 2);
-        v.execute_near_call("defi".into(), request(&swap(5_000_000, REF, "wrap.testnet"), "r1"));
+        let _ = v.execute_near_call(
+            "defi".into(),
+            request(&swap(5_000_000, REF, "wrap.testnet"), "r1"),
+        );
         assert_eq!(v.allowances.get(&BUDGET).unwrap().reserved.0, 5_000_000);
         // 3 left: a second call of 4 is over budget.
         assert_eq!(
@@ -918,8 +952,14 @@ mod tests {
     fn a_replayed_reference_is_refused() {
         let mut v = vault();
         context(AGENT, 2);
-        v.execute_near_call("defi".into(), request(&swap(1_000_000, REF, "wrap.testnet"), "r1"));
-        v.execute_near_call("defi".into(), request(&swap(1_000_000, REF, "wrap.testnet"), "r1"));
+        let _ = v.execute_near_call(
+            "defi".into(),
+            request(&swap(1_000_000, REF, "wrap.testnet"), "r1"),
+        );
+        let _ = v.execute_near_call(
+            "defi".into(),
+            request(&swap(1_000_000, REF, "wrap.testnet"), "r1"),
+        );
     }
 
     #[test]
@@ -979,9 +1019,15 @@ mod tests {
         req.gas_tgas = 10;
         assert!(admit(std::slice::from_ref(&p), &req).is_ok());
         req.args = r#"{"account_id":"other.testnet","n":2}"#.into();
-        assert_eq!(admit(std::slice::from_ref(&p), &req).err(), Some("parameterNotAllowed"));
+        assert_eq!(
+            admit(std::slice::from_ref(&p), &req).err(),
+            Some("parameterNotAllowed")
+        );
         req.args = r#"{"account_id":"vault.testnet","n":"01"}"#.into();
-        assert_eq!(admit(std::slice::from_ref(&p), &req).err(), Some("parameterNotAllowed"));
+        assert_eq!(
+            admit(std::slice::from_ref(&p), &req).err(),
+            Some("parameterNotAllowed")
+        );
         let _ = v;
     }
 }

@@ -507,6 +507,11 @@ pub enum RuleChange {
         role: String,
         permissions: Vec<crate::solana_programs::SolanaProgramPermission>,
     },
+    /// What the role may do on Hyperliquid (None: nothing).
+    SetHyperliquidPermission {
+        role: String,
+        permission: Option<crate::hyperliquid_roles::HyperliquidPermission>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

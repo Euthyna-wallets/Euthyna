@@ -3,6 +3,7 @@ pub mod bank;
 mod conditions;
 mod evm;
 mod foreign;
+pub mod hyperliquid_roles;
 pub mod near_calls;
 pub mod near_tokens;
 pub mod owners;
@@ -1806,6 +1807,9 @@ impl Vault {
             RuleChange::SetSolanaProgramPermissions { role, permissions } => {
                 solana_programs::set_permissions(&role, permissions);
             }
+            RuleChange::SetHyperliquidPermission { role, permission } => {
+                hyperliquid_roles::set_permission(&role, permission);
+            }
             // The registration call is made by `execute_rule_change`.
             RuleChange::NearStorageDeposit { .. } => {}
 
@@ -1827,6 +1831,7 @@ impl Vault {
                 near_tokens::set_permissions(&role, Vec::new());
                 near_calls::set_permissions(&role, Vec::new());
                 solana_programs::set_permissions(&role, Vec::new());
+                hyperliquid_roles::set_permission(&role, None);
                 set_agent_cosigners(&role, false);
             }
             RuleChange::GrantMembership {
@@ -1947,6 +1952,7 @@ impl Vault {
             | RuleChange::SetNearCallPermissions { role, .. }
             | RuleChange::SetAgentCoSigners { role, .. }
             | RuleChange::SetSolanaProgramPermissions { role, .. }
+            | RuleChange::SetHyperliquidPermission { role, .. }
             | RuleChange::SetBankPermission { role, .. } => Self::validate_role_name(role),
             _ => {}
         }
@@ -2026,6 +2032,12 @@ impl Vault {
             RuleChange::SetSolanaProgramPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 solana_programs::validate_permissions(permissions);
+            }
+            RuleChange::SetHyperliquidPermission { role, permission } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+                if let Some(permission) = permission {
+                    hyperliquid_roles::validate_permission(permission);
+                }
             }
             RuleChange::NearStorageDeposit { token } => {
                 require!(token != &env::current_account_id(), "ERR_NEAR_SELF");

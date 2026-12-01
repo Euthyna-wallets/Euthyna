@@ -162,9 +162,8 @@ pub struct SolanaProgramOperation {
 }
 
 fn read<T: BorshDeserialize>(key: &[u8]) -> Option<T> {
-    env::storage_read(key).map(|bytes| {
-        T::try_from_slice(&bytes).unwrap_or_else(|_| env::panic_str("ERR_SOLP_STATE"))
-    })
+    env::storage_read(key)
+        .map(|bytes| T::try_from_slice(&bytes).unwrap_or_else(|_| env::panic_str("ERR_SOLP_STATE")))
 }
 fn write<T: BorshSerialize>(key: &[u8], value: &T) {
     env::storage_write(
@@ -210,17 +209,15 @@ pub(crate) fn validate_permissions(permissions: &[SolanaProgramPermission]) {
             let end = usize::from(rule.offset) + rule.field.len();
             require!(end <= MAX_DATA, "ERR_SOLP_OFFSET");
             match &rule.check {
-                DataCheck::Eq(bytes) => require!(
-                    bytes.0.len() == rule.field.len(),
-                    "ERR_SOLP_EQ_LENGTH"
-                ),
+                DataCheck::Eq(bytes) => {
+                    require!(bytes.0.len() == rule.field.len(), "ERR_SOLP_EQ_LENGTH")
+                }
                 DataCheck::IsVault => {
                     require!(rule.field == Field::Address, "ERR_SOLP_IS_VAULT")
                 }
-                DataCheck::Lte(_) | DataCheck::Gte(_) => require!(
-                    rule.field != Field::Address,
-                    "ERR_SOLP_INTEGER"
-                ),
+                DataCheck::Lte(_) | DataCheck::Gte(_) => {
+                    require!(rule.field != Field::Address, "ERR_SOLP_INTEGER")
+                }
             }
         }
         if let Some(charge) = &p.charge {
@@ -247,8 +244,7 @@ fn account_matches(is: &AccountIs, account: &SolanaAddress, vault: &SolanaAddres
             &solana::associated_token_account_of(vault, mint, solana::TOKEN_PROGRAM) == account
         }
         AccountIs::VaultToken2022Account(mint) => {
-            &solana::associated_token_account_of(vault, mint, solana::TOKEN_2022_PROGRAM)
-                == account
+            &solana::associated_token_account_of(vault, mint, solana::TOKEN_2022_PROGRAM) == account
         }
     }
 }
@@ -265,8 +261,7 @@ fn instruction_matches(
     if p.data_len.is_some_and(|len| usize::from(len) != data.len()) {
         return Err("parameterNotAllowed");
     }
-    if p
-        .account_count
+    if p.account_count
         .is_some_and(|n| usize::from(n) != ix.accounts.len())
     {
         return Err("parameterNotAllowed");
@@ -337,8 +332,10 @@ pub(crate) fn admit(
         if ix.program == *vault {
             return Err("ERR_SOLP_PROGRAM");
         }
-        let candidates: Vec<&SolanaProgramPermission> =
-            permissions.iter().filter(|p| p.program == ix.program).collect();
+        let candidates: Vec<&SolanaProgramPermission> = permissions
+            .iter()
+            .filter(|p| p.program == ix.program)
+            .collect();
         if candidates.is_empty() {
             return Err("TargetAddressNotAllowed");
         }
@@ -417,7 +414,12 @@ pub(crate) fn build_message(
             data: ix.data.0.clone(),
         })
         .collect();
-    let message = solana::message(&keys, readonly_count, request.recent_blockhash, &instructions);
+    let message = solana::message(
+        &keys,
+        readonly_count,
+        request.recent_blockhash,
+        &instructions,
+    );
     if message.len() > MAX_MESSAGE {
         return Err("ERR_SOLANA_TX_TOO_LARGE");
     }
@@ -444,7 +446,10 @@ impl Vault {
         permissions_of(&role)
     }
 
-    pub fn get_solana_program_operation(&self, op_id: OperationId) -> Option<SolanaProgramOperation> {
+    pub fn get_solana_program_operation(
+        &self,
+        op_id: OperationId,
+    ) -> Option<SolanaProgramOperation> {
         read(&key(KEY_OPERATION, &op_id))
     }
 
@@ -468,7 +473,11 @@ impl Vault {
     }
 
     /// Agent: checked, charged and signed in one call, like Solana transfers.
-    pub fn execute_solana_program(&mut self, role: String, request: SolanaProgramRequest) -> Promise {
+    pub fn execute_solana_program(
+        &mut self,
+        role: String,
+        request: SolanaProgramRequest,
+    ) -> Promise {
         self.assert_not_paused();
         let member = env::predecessor_account_id();
         let now = env::block_timestamp();
@@ -630,6 +639,7 @@ impl Vault {
 }
 
 impl Vault {
+    #[allow(clippy::type_complexity)]
     fn solana_program_admitted(
         &self,
         role: &str,
@@ -886,7 +896,11 @@ mod tests {
         let v = vault();
         context(AGENT, 2);
         assert_eq!(
-            reason(&v, request(vec![transfer(4_000_000), transfer(4_000_001)], "a")).as_deref(),
+            reason(
+                &v,
+                request(vec![transfer(4_000_000), transfer(4_000_001)], "a")
+            )
+            .as_deref(),
             Some("ERR_ALLOWANCE_EXCEEDED")
         );
         assert_eq!(
@@ -952,15 +966,15 @@ mod tests {
     fn a_replayed_reference_is_refused() {
         let mut v = vault();
         context(AGENT, 2);
-        v.execute_solana_program("sol".into(), request(vec![transfer(1)], "r"));
-        v.execute_solana_program("sol".into(), request(vec![transfer(1)], "r"));
+        let _ = v.execute_solana_program("sol".into(), request(vec![transfer(1)], "r"));
+        let _ = v.execute_solana_program("sol".into(), request(vec![transfer(1)], "r"));
     }
 
     #[test]
     fn execution_reserves_the_budget_and_keeps_the_message() {
         let mut v = vault();
         context(AGENT, 2);
-        v.execute_solana_program("sol".into(), request(vec![transfer(3_000_000)], "r"));
+        let _ = v.execute_solana_program("sol".into(), request(vec![transfer(3_000_000)], "r"));
         assert_eq!(v.allowances.get(&BUDGET).unwrap().reserved.0, 3_000_000);
     }
 }
