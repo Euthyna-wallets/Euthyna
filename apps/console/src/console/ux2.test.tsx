@@ -94,7 +94,7 @@ describe("the account card", () => {
       { number: 1, code_hash: "54n3Tt1x", size: 1, notes: "", published_at: "2026-11-30T11:00:00.000Z" },
     ];
     expect(versionOf("6HBBi1kx", versions)).toMatchObject({ known: { number: 2 }, latest: true });
-    expect(versionOf("54n3Tt1x", versions)).toMatchObject({ known: { number: 1 }, latest: false });
+    expect(versionOf("54n3Tt1x", versions)).toMatchObject({ known: { number: 1 }, latest: false, newest: { number: 2 } });
     expect(versionOf("unknown", versions).known).toBeNull();
     expect(versionOf(null, versions).known).toBeNull();
   });

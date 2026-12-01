@@ -393,3 +393,13 @@ describe("identity helpers", () => {
     expect(eip712DomainFields({ name: "Euthyna", version: "1" }).map((field) => field.name)).toEqual(["name", "version"]);
   });
 });
+
+describe("sign-in errors", () => {
+  it("says Euthyna could not be reached for a network failure or a 5xx, and keeps a refusal's own words", async () => {
+    const { signInError, UNREACHABLE } = await import("../identity.js");
+    expect(signInError(undefined, undefined).message).toBe(UNREACHABLE);
+    expect(signInError(502, "Bad Gateway").message).toBe(UNREACHABLE);
+    expect(signInError(401, "Invalid signature").message).toBe("Invalid signature");
+    expect(signInError(400, undefined).message).toBe("Sign-in refused");
+  });
+});

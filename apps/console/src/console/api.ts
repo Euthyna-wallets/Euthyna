@@ -198,6 +198,7 @@ export const consoleApi = {
   deleteRole: (accountId: string, name: string) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "DELETE", idempotent: true }),
   kits: () => call<{ data: Kit[] }>("/kits"),
   vaultVersions: () => call<{ data: VaultVersion[] }>("/vault-versions"),
+  upgradeVault: (accountId: string, codeHash: string) => call<Action>(`/accounts/${enc(accountId)}/version`, { method: "PUT", body: json({ code_hash: codeHash }), idempotent: true }),
   /** The protocol registry: this server's network (`own`), or every network's. */
   protocols: (scope: "own" | "all" = "own") => call<{ data: RegistryEntry[] }>(scope === "all" ? "/protocols?network=all" : "/protocols"),
   applyKit: (accountId: string, kitId: string, profile: string, parameters: Record<string, unknown>) => call<Action>(`/accounts/${enc(accountId)}/kits/${enc(kitId)}`, { method: "PUT", body: json({ profile, parameters }), idempotent: true }),

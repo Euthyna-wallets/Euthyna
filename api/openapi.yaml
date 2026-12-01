@@ -801,6 +801,40 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/accounts/{account_id}/version:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    put:
+      tags: [Owners]
+      operationId: upgradeVault
+      summary: Move the account's vault to a published version
+      description: |
+        An owner action like any rule change: the owners sign it, then it waits the
+        account's rule delay (and the owners' delay while agents may decide alone,
+        so that a person can veto it). `code_hash` must be one of
+        `GET /v1/vault-versions` (`unknown_version` otherwise); the vault deploys
+        only the code with exactly that hash.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code_hash]
+              properties:
+                code_hash:
+                  type: string
+                  description: Base58 hash of a published version.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/threshold:
     parameters:
       - $ref: '#/components/parameters/AccountId'
