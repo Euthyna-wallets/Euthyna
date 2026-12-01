@@ -466,6 +466,28 @@ export class OwnerActions {
     return this.view(row as ActionRow, treasury);
   }
 
+  /**
+   * The account's latest actions, newest first, as `get` reads each: what waits for the owners'
+   * signatures and what they decided lately. An action whose state cannot be read now is left out
+   * of the page rather than shown with a guessed state.
+   */
+  async list(organizationId: string, accountId: string, limit = 20): Promise<{ data: ActionView[]; unreadable: number } | null> {
+    const treasury = await this.treasury(organizationId, accountId);
+    if (!treasury) return null;
+    const rows = await this.db.ownerAction.findMany({ where: { organizationId, treasuryId: treasury.id }, orderBy: { createdAt: "desc" }, take: limit });
+    const data: ActionView[] = [];
+    let unreadable = 0;
+    for (const row of rows) {
+      try {
+        data.push(await this.view(row as ActionRow, treasury));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) throw error;
+        unreadable += 1;
+      }
+    }
+    return { data, unreadable };
+  }
+
   /** Records an action without reading the chain: for an account still being created. */
   async prepare(input: { organizationId: string; accountId: string; keyId: string; kind: string; summary: string; calls: VaultCall[] }): Promise<string | null> {
     const treasury = await this.treasury(input.organizationId, input.accountId);

@@ -421,7 +421,7 @@ export async function signDaoAction(
 export async function signVaultCall(
   signerId: string,
   vaultAccountId: string,
-  methodName: "veto_rule_change" | "pause" | "veto_operation",
+  methodName: "veto_rule_change" | "pause" | "veto_operation" | "co_sign",
   args: Record<string, unknown>,
 ): Promise<string> {
   const wallet = await transactionWallet();
