@@ -797,3 +797,31 @@ fn agents_below_the_threshold_change_nothing_and_a_guardian_is_never_declared_an
         "ERR_AGENTS_NOT_ALONE",
     );
 }
+
+/// Audit A-01: with agents deciding alone, an upgrade could replace the code, and with it the
+/// person's veto, after the rule delay alone. It waits the owners' delay and the person may veto it.
+#[test]
+fn agents_deciding_alone_cannot_upgrade_the_code_before_a_person_can_veto() {
+    let (person, a1, a2) = (Wallet::near(1), Wallet::near(2), Wallet::near(3));
+    let mut v = vault(&[&person], 1);
+    act_as(&mut v, &[&person], OwnerAction::SetOwnerDelay { seconds: U64(DAYS3) }, 1, 3);
+    act_as(&mut v, &[&person], with_agents(&[&person, &a1, &a2], 2, &[&a1, &a2], true), 2, 4);
+    let queued = v.list_rule_changes(None, Some(1))[0].clone();
+    context("anyone.testnet", 4 + DAYS3 * 1_000_000_000);
+    drop(v.execute_rule_change(queued.queue_id));
+    assert!(v.get_owner_agents().agents_alone);
+    // The agents' owner action queues an upgrade (owner_act calls queue_rule_change as the vault).
+    let now = 10 + DAYS3 * 1_000_000_000;
+    context(VAULT, now);
+    let entry = v.queue_rule_change(RuleChange::Upgrade {
+        code_hash: near_sdk::json_types::Base58CryptoHash::from([9u8; 32]),
+    });
+    assert!(entry.execute_after_ns.0 >= now + DAYS3 * 1_000_000_000, "the upgrade waits the owners' delay");
+    let c: [u8; 32] = hex::decode(v.owner_veto_challenge(entry.queue_id, U64(u64::MAX)))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    context("relayer.testnet", now + 1);
+    v.human_veto(entry.queue_id, U64(u64::MAX), person.approve(c, Spoil::None));
+    assert_eq!(v.list_rule_changes(None, Some(1))[0].state, RuleChangeState::Vetoed);
+}

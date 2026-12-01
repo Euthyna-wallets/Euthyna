@@ -374,7 +374,8 @@ impl Vault {
     }
 
     /// While the agents alone reach the threshold, any one owner who is a person vetoes a change
-    /// of the owners, their delay or the guardians waiting for its delay, by its own signature.
+    /// of the owners, their delay, the guardians or the code (an upgrade) waiting for its delay,
+    /// by its own signature.
     pub fn human_veto(&mut self, queue_id: QueueId, expires_at_ns: U64, approval: OwnerApproval) {
         let owners: Owners =
             read(KEY_OWNERS).unwrap_or_else(|| env::panic_str("ERR_NOT_A_MULTISIG"));
@@ -418,6 +419,7 @@ impl Vault {
                         | RuleChange::SetOwnersWithAgents { .. }
                         | RuleChange::SetOwnerDelay { .. }
                         | RuleChange::SetRecovery { .. }
+                        | RuleChange::Upgrade { .. }
                 ),
             "ERR_NOT_AN_OWNER_CHANGE"
         );

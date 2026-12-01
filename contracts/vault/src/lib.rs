@@ -439,6 +439,14 @@ impl Vault {
     pub fn queue_rule_change(&mut self, change: RuleChange) -> QueuedRuleChange {
         self.assert_owner();
         Self::validate_rule_change(&change);
+        // An upgrade replaces the code, and with it every rule below: while agents decide alone it
+        // waits the owners' delay too, so that a person can veto it (`human_veto`, audit A-01).
+        if matches!(change, RuleChange::Upgrade { .. }) && owners::agents_alone_now() {
+            let delay = self
+                .rule_delay_ns
+                .max(owners::owner_delay_seconds().saturating_mul(1_000_000_000));
+            return self.enqueue_rule_change_after(change, env::predecessor_account_id(), delay);
+        }
         self.enqueue_rule_change(change, env::predecessor_account_id())
     }
 

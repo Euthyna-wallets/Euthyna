@@ -1099,6 +1099,9 @@ const json = (text: string, what: string) => {
   }
 };
 
+/** The most a NEAR call permission without a budget may attach (0.01 NEAR), as the vault checks. */
+export const MAX_UNCHARGED_DEPOSIT = 10n ** 22n;
+
 function compileNearCall(block: Extract<RoleBlock, { kind: "near-call" }>, allowance: number[] | null): NearCallPermission {
   if (!NEAR_ACCOUNT.test(block.contract) || block.contract.length < 2 || block.contract.length > 64) throw new Error(`${block.contract} is not a NEAR account id`);
   if (!/^[A-Za-z0-9_]{1,64}$/.test(block.method)) throw new Error(`${block.method} is not a method name`);
@@ -1113,6 +1116,10 @@ function compileNearCall(block: Extract<RoleBlock, { kind: "near-call" }>, allow
   }
   if (block.conditions.length > 32) throw new Error("at most 32 conditions");
   if (allowance && !block.chargeFrom) throw new Error("a budget needs chargeFrom");
+  // As the vault checks (audit A-02): above a storage deposit, the deposit itself is budgeted.
+  if (BigInt(block.maxDeposit) > MAX_UNCHARGED_DEPOSIT && !(allowance && block.chargeFrom === "deposit")) {
+    throw new Error("a deposit above 0.01 NEAR needs a budget charged from the deposit");
+  }
   return {
     contract: block.contract,
     method: block.method,
