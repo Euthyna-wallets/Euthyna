@@ -436,12 +436,12 @@ describe("agent and console boundaries", () => {
 });
 
 describe("rate limiting", () => {
-  it("blocks the first request over the window budget", () => {
+  it("blocks the first request over the window budget", async () => {
     const limiter = new MemoryRateLimiter(2, 60_000);
-    expect(limiter.allow("agent:a")).toBe(true);
-    expect(limiter.allow("agent:a")).toBe(true);
-    expect(limiter.allow("agent:a")).toBe(false);
-    expect(limiter.allow("agent:b")).toBe(true);
+    expect(await limiter.allow("agent:a")).toBe(true);
+    expect(await limiter.allow("agent:a")).toBe(true);
+    expect(await limiter.allow("agent:a")).toBe(false);
+    expect(await limiter.allow("agent:b")).toBe(true);
   });
 });
 
@@ -895,7 +895,7 @@ describe("integrator keys from the console", () => {
         list: async () => ({ data: [], next_cursor: null }),
         get: async (_organizationId: string, id: string) => (id === "ab".repeat(32) ? ({ id, status: "confirmed" } as never) : null),
       },
-      limiter: { allow: () => true },
+      limiter: { allow: async () => true },
     };
     const member = testApp({ consoleRole: "member", publicApi }).app;
     const refused = await member.request("/v1/console/api-keys", { method: "POST", headers: consoleHeaders({ cookie: "session-member" }), body: JSON.stringify({ name: "ci", rights: ["read"] }) });

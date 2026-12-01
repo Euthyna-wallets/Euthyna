@@ -79,7 +79,7 @@ export function registerMarketPublicRoutes(app: Hono<any>, market: MarketService
   let waiting = 0;
   const limited = async (context: Context, next: () => Promise<void>) => {
     const ip = clientIp(context, options.trustProxy ?? false);
-    if (!options.limiter.allow(`market:${ip}`)) return context.json({ error: "rate_limited" }, 429);
+    if (!(await options.limiter.allow(`market:${ip}`))) return context.json({ error: "rate_limited" }, 429);
     await next();
   };
 
@@ -166,7 +166,7 @@ const deliverSchema = z.object({
 
 export function registerMarketWorkerRoutes(app: Hono<any>, market: MarketService, limiter: RateLimiter) {
   const worker = async (context: Context) => {
-    if (!limiter.allow(`market-worker:${context.req.header("authorization")?.slice(-12) ?? "none"}`)) throw new MarketError(503, "rate_limited", "slow down");
+    if (!(await limiter.allow(`market-worker:${context.req.header("authorization")?.slice(-12) ?? "none"}`))) throw new MarketError(503, "rate_limited", "slow down");
     return market.workerListing(context.req.header("authorization"));
   };
   const taskId = (context: Context) => {

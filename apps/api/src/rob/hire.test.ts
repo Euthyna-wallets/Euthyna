@@ -250,7 +250,7 @@ describe("routes", () => {
     const app = new Hono();
     app.onError((error, context) => (error instanceof RobError ? context.json({ error: error.code, message: error.message }, error.status) : context.json({ error: "internal" }, 500)));
     const rob = { asRuggy: () => desk, clientHash: (address: string) => `hash:${address}` } as unknown as RobService;
-    const allow = { allow: () => true };
+    const allow = { allow: async () => true };
     registerHireRoutes(app, { rob, limiters: { session: allow, play: allow, read: allow }, trustProxy: false }, { settings, store, deliver: false });
     const publicKey = key();
     const post = (path: string, body: unknown) => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });

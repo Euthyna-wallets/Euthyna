@@ -10,6 +10,7 @@
  * Capped per agent per day and in total per day, in memory.
  */
 import { decodeCheque, relayAction } from "./market/cheque.js";
+import { MemoryQuota, type Quota } from "./quota.js";
 
 export type RelayOutcome = {
   transaction_outcome: { id: string };
@@ -31,13 +32,11 @@ const MAX_GAS = 300_000_000_000_000n;
 const DAY_MS = 86_400_000;
 
 export class AgentRelay {
-  private readonly perAgent = new Map<string, number[]>();
-  private all: number[] = [];
-
   constructor(
     private readonly near: AgentRelayNear,
     private readonly config: { sealedOrdersId: string | null; perAgentPerDay: number; totalPerDay: number },
-    private readonly now: () => number = () => Date.now(),
+    /** Where the day's relayed calls are counted: PostgreSQL in production (A-12). */
+    private readonly quota: Quota = new MemoryQuota(),
   ) {}
 
   async relay(agent: { nearAccountId: string; vaultAccountId: string }, signedDelegate: string): Promise<{ receiverId: string; outcome: RelayOutcome }> {
@@ -56,14 +55,13 @@ export class AgentRelay {
     }
     if (cheque.gas <= 0n || cheque.gas > MAX_GAS) throw new AgentRelayError(403, "delegate_gas", "at most 300 Tgas");
 
-    const now = this.now();
-    const recent = (this.perAgent.get(agent.nearAccountId) ?? []).filter((at) => now - at < DAY_MS);
-    this.all = this.all.filter((at) => now - at < DAY_MS);
-    if (recent.length >= this.config.perAgentPerDay || this.all.length >= this.config.totalPerDay) {
-      throw new AgentRelayError(429, "relay_capped", "the daily quota of relayed calls is reached: the agent pays its gas itself");
+    const capped = () => new AgentRelayError(429, "relay_capped", "the daily quota of relayed calls is reached: the agent pays its gas itself");
+    const agentKey = `relay:agent:${agent.nearAccountId}`;
+    if (!(await this.quota.take(agentKey, 1n, BigInt(this.config.perAgentPerDay), DAY_MS))) throw capped();
+    if (!(await this.quota.take("relay:all", 1n, BigInt(this.config.totalPerDay), DAY_MS))) {
+      await this.quota.release(agentKey, 1n);
+      throw capped();
     }
-    this.perAgent.set(agent.nearAccountId, [...recent, now]);
-    this.all.push(now);
     const outcome = await this.near.relayDelegate(agent.nearAccountId, relayAction(signedDelegate));
     return { receiverId: cheque.receiverId, outcome };
   }

@@ -1,29 +1,29 @@
+import { MemoryQuota, type Quota } from "./quota.js";
+
 export interface RateLimiter {
-  allow(key: string): boolean;
+  allow(key: string): Promise<boolean>;
 }
 
 /**
- * Fixed-window limiter for a single API instance. UAT deployments use it as a
- * second, coarser guard behind Better Auth's per-key limiter; a multi-instance
- * deployment must replace it with a shared store.
+ * At most `maxRequests` per key in a fixed window of `windowMs`, counted in a `Quota`: PostgreSQL
+ * in production, shared by every API machine and kept across restarts (audit A-12).
  */
-export class MemoryRateLimiter implements RateLimiter {
-  private readonly buckets = new Map<string, { count: number; resetAt: number }>();
-
+export class QuotaRateLimiter implements RateLimiter {
   constructor(
+    private readonly quota: Quota,
+    private readonly name: string,
     private readonly maxRequests: number,
     private readonly windowMs: number,
   ) {}
 
-  allow(key: string): boolean {
-    const now = Date.now();
-    const bucket = this.buckets.get(key);
-    if (!bucket || now >= bucket.resetAt) {
-      this.buckets.set(key, { count: 1, resetAt: now + this.windowMs });
-      return true;
-    }
-    if (bucket.count >= this.maxRequests) return false;
-    bucket.count += 1;
-    return true;
+  allow(key: string): Promise<boolean> {
+    return this.quota.take(`rate:${this.name}:${key}`, 1n, BigInt(this.maxRequests), this.windowMs);
+  }
+}
+
+/** One process only: tests and local runs. */
+export class MemoryRateLimiter extends QuotaRateLimiter {
+  constructor(maxRequests: number, windowMs: number) {
+    super(new MemoryQuota(), "memory", maxRequests, windowMs);
   }
 }

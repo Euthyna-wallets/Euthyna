@@ -989,3 +989,25 @@ model CreationChallenge {
   @@index([organizationId])
   @@map("creation_challenge")
 }
+
+/// Better Auth's rate limits (`rateLimit.storage: "database"`): one row per client and path, so
+/// that every API machine counts the same requests and a restart forgets none.
+model RateLimit {
+  id          String @id
+  key         String @unique
+  count       Int
+  lastRequest BigInt
+
+  @@map("rateLimit")
+}
+
+/// The API's own limits and daily quotas (apps/api/src/quota.ts): what a key has used in its
+/// current window, shared by every API machine and kept across restarts.
+model ApiQuota {
+  key        String   @id
+  used       BigInt
+  windowEnds DateTime
+
+  @@index([windowEnds])
+  @@map("apiQuota")
+}

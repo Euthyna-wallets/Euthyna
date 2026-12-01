@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { canonicalSigner, evmSignature, passkeySignature, signerKind, signerProofChallenge, signRequest, verifyApproval, fromBase64 as bytesOfBase64, type Approval, type SignRequest } from "@euthyna/sdk/owner-actions";
 
 import type { PrismaClient } from "@euthyna/db";
+import { MemoryQuota, type Quota } from "../quota.js";
 import { PROPOSAL_MARKER, proposalArgs, type RuleChange, type VaultCall } from "@euthyna/sdk/roles";
 import { verifySignature } from "@near-wallet-selector/core";
 import { getAddress } from "viem";
@@ -436,14 +437,14 @@ const PROPOSAL_STATES: Record<string, ActionView["status"]> = {
 };
 
 export class OwnerActions {
-  private readonly relays = new Map<string, number[]>();
-
   constructor(
     private readonly db: PrismaClient,
     private readonly chain: OwnerChain,
     private readonly now: () => Date = () => new Date(),
     /** Told of each relayed signature, so that the vault's queued changes are applied when due. */
     private readonly onRelayed: (vaultAccountId: string) => void = () => {},
+    /** Where the day's relays are counted: PostgreSQL in production (A-12). */
+    private readonly quota: Quota = new MemoryQuota(now),
   ) {}
 
   private async treasury(organizationId: string, accountId: string): Promise<Treasury | null> {
@@ -784,7 +785,7 @@ export class OwnerActions {
     const owners = await this.read(() => this.vaultOwners(vault));
     const valid_approvals = approvals.filter((approval) => owners.owners.includes(approval.public_key));
     if (valid_approvals.length >= owners.threshold) {
-      if (!this.allowRelay(row.organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
+      if (!(await this.allowRelay(row.organizationId))) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
       const { multisig } = saved.proposal as MultisigProposal;
       let outcome: { hash: string; failure: string | null };
       try {
@@ -856,12 +857,8 @@ export class OwnerActions {
     return { state, execute_after: new Date(Number(BigInt(entry.execute_after_ns) / 1_000_000n)).toISOString() };
   }
 
-  private allowRelay(organizationId: string): boolean {
-    const now = this.now().getTime();
-    const recent = (this.relays.get(organizationId) ?? []).filter((at) => now - at < 86_400_000);
-    if (recent.length >= RELAYS_PER_DAY) return false;
-    this.relays.set(organizationId, [...recent, now]);
-    return true;
+  private allowRelay(organizationId: string): Promise<boolean> {
+    return this.quota.take(`owner-relay:${organizationId}`, 1n, BigInt(RELAYS_PER_DAY), 86_400_000);
   }
 
   /** One owner's signed delegate: checked, then relayed. */
@@ -903,7 +900,7 @@ export class OwnerActions {
       if (delegate.nonce <= key.nonce) throw new ApiError(400, "invalid_signature", "The delegate's nonce was already used; sign again");
       if (delegate.maxBlockHeight <= height) throw new ApiError(400, "invalid_signature", "The delegate has expired; sign again");
     });
-    if (!this.allowRelay(organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed signatures for this organization today");
+    if (!(await this.allowRelay(organizationId))) throw new ApiError(429, "rate_limited", "Too many relayed signatures for this organization today");
 
     const proposing = row.kind !== SUSPEND && row.proposalId === null;
     if (proposing) {
@@ -1227,7 +1224,7 @@ export class OwnerActions {
   async humanVeto(input: { organizationId: string; accountId: string; queueId: string; expiresAtNs: string; ownerId: string; signed: SignedApproval }) {
     const vault = await this.multisigOf(input.organizationId, input.accountId);
     if (!vault) return this.notMultisig(input);
-    if (!this.allowRelay(input.organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
+    if (!(await this.allowRelay(input.organizationId))) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
     const id = vault.treasury.vaultAccountId;
     const owner = signerOrFail(input.ownerId, "owner_id");
     const challenge = await this.read(() => this.chain.view<string>(id, "owner_veto_challenge", { queue_id: queueBytes(input.queueId), expires_at_ns: input.expiresAtNs }, "optimistic"));
@@ -1324,7 +1321,7 @@ export class OwnerActions {
   async approveRecovery(input: { organizationId: string; accountId: string; owners: VaultOwners; approvals?: Array<{ public_key: string; message?: string | undefined } & SignedApproval>; email?: { proof: string; public_inputs: string } }) {
     const vault = await this.multisigOf(input.organizationId, input.accountId);
     if (!vault) return null;
-    if (!this.allowRelay(input.organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
+    if (!(await this.allowRelay(input.organizationId))) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
     const id = vault.treasury.vaultAccountId;
     let outcome: { hash: string; failure: string | null };
     if (input.email) {

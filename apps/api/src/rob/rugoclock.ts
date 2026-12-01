@@ -369,8 +369,8 @@ const voteSchema = z.object({ invoiceId: z.string().uuid() }).strict();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function registerRugOClockRoutes(app: Hono<any>, context: RobExtrasContext, dropLimiter: RateLimiter = new MemoryRateLimiter(3, HOUR_MS)) {
   const ipOf = (request: Context) => clientIp(request, context.trustProxy);
-  const limited = (limiter: RateLimiter, name: string, request: Context) => {
-    if (!limiter.allow(`rob:${name}:${ipOf(request)}`)) throw new RobError(429, "rate_limited", "slow down: try again later");
+  const limited = async (limiter: RateLimiter, name: string, request: Context) => {
+    if (!(await limiter.allow(`rob:${name}:${ipOf(request)}`))) throw new RobError(429, "rate_limited", "slow down: try again later");
   };
   const body = async <T>(request: Context, schema: z.ZodType<T>): Promise<T> => {
     const parsed = schema.safeParse(await request.req.json().catch(() => null));
@@ -380,7 +380,7 @@ export function registerRugOClockRoutes(app: Hono<any>, context: RobExtrasContex
   const rug = () => instances.get(context.rob) ?? null;
 
   app.get("/v1/rob/rugoclock", async (request) => {
-    limited(context.limiters.read, "read", request);
+    await limited(context.limiters.read, "read", request);
     request.header("cache-control", "public, max-age=5");
     const instance = rug();
     if (!instance) {
@@ -393,13 +393,13 @@ export function registerRugOClockRoutes(app: Hono<any>, context: RobExtrasContex
     const instance = rug();
     if (!instance?.enabled) throw new RobError(503, "rugoclock_offline", "Rug O'Clock is offline: no LLM is configured, so no invoice would be read");
     const { text } = await body(request, invoiceSchema);
-    limited(dropLimiter, "invoice", request);
+    await limited(dropLimiter, "invoice", request);
     return request.json(await instance.drop(text, context.rob.clientHash(ipOf(request))));
   });
   app.post("/v1/rob/rugoclock/vote", async (request) => {
     const instance = rug();
     if (!instance?.enabled) throw new RobError(503, "rugoclock_offline", "Rug O'Clock is offline: no LLM is configured, so no invoice would be read");
-    limited(context.limiters.play, "play", request);
+    await limited(context.limiters.play, "play", request);
     const { invoiceId } = await body(request, voteSchema);
     return request.json(await instance.vote(invoiceId, context.rob.clientHash(ipOf(request))));
   });

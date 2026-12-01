@@ -1,3 +1,5 @@
+import { MemoryQuota, type Quota } from "./quota.js";
+
 /**
  * Keeps agents' NEAR accounts able to pay gas. An agent starts with 0.5 NEAR, and each call it
  * makes on the vault is paid from it. A call reserves its gas up front at a pessimistic price, so a
@@ -27,8 +29,6 @@ const DAY_MS = 24 * 60 * 60_000;
 
 export class AgentGasKeeper {
   private readonly checkedAt = new Map<string, number>();
-  private readonly topUps = new Map<string, number[]>();
-  private spent: Array<{ at: number; yocto: bigint }> = [];
   private readonly busy = new Set<string>();
 
   constructor(
@@ -36,6 +36,8 @@ export class AgentGasKeeper {
     private readonly config: AgentGasConfig,
     private readonly now: () => number = () => Date.now(),
     private readonly log: (event: Record<string, unknown>) => void = (event) => console.log(JSON.stringify(event)),
+    /** Where the day's top-ups are counted: PostgreSQL in production (A-12). */
+    private readonly quota: Quota = new MemoryQuota(() => new Date(now())),
   ) {}
 
   /** Called on each request of an agent. Never throws; at most one read every few minutes per agent. */
@@ -49,16 +51,22 @@ export class AgentGasKeeper {
       const available = BigInt(account.amount) - BigInt(account.storage_usage ?? 0) * STORAGE_YOCTO_PER_BYTE;
       if (available >= this.config.belowYocto) return;
       const amount = this.config.toYocto - (available > 0n ? available : 0n);
-      const recent = (this.topUps.get(agentAccountId) ?? []).filter((at) => now - at < DAY_MS);
-      this.spent = this.spent.filter((item) => now - item.at < DAY_MS);
-      const spentToday = this.spent.reduce((sum, item) => sum + item.yocto, 0n);
-      if (recent.length >= this.config.perAgentPerDay || spentToday + amount > this.config.totalPerDayYocto) {
-        this.log({ event: "agent.gas_topup_capped", agentAccountId, availableYocto: available.toString(), topUpsToday: recent.length, spentTodayYocto: spentToday.toString() });
-        return;
+      const agentKey = `gas-topup:agent:${agentAccountId}`;
+      const capped = () => this.log({ event: "agent.gas_topup_capped", agentAccountId, availableYocto: available.toString() });
+      if (!(await this.quota.take(agentKey, 1n, BigInt(this.config.perAgentPerDay), DAY_MS))) return capped();
+      if (!(await this.quota.take("gas-topup:all", amount, this.config.totalPerDayYocto, DAY_MS))) {
+        await this.quota.release(agentKey, 1n);
+        return capped();
       }
-      const transactionHash = await this.near.executeActions(agentAccountId, [{ type: "Transfer", depositYocto: amount.toString() }]);
-      this.topUps.set(agentAccountId, [...recent, now]);
-      this.spent.push({ at: now, yocto: amount });
+      let transactionHash: string;
+      try {
+        transactionHash = await this.near.executeActions(agentAccountId, [{ type: "Transfer", depositYocto: amount.toString() }]);
+      } catch (error) {
+        // Not sent: what was counted for it is given back.
+        await this.quota.release(agentKey, 1n);
+        await this.quota.release("gas-topup:all", amount);
+        throw error;
+      }
       this.log({ event: "agent.gas_topped_up", agentAccountId, fromYocto: available.toString(), amountYocto: amount.toString(), transactionHash });
     } catch (error) {
       this.log({ event: "agent.gas_topup_failed", agentAccountId, message: String(error).slice(0, 160) });

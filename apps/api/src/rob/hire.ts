@@ -311,11 +311,11 @@ export function registerHireRoutes(app: Hono<any>, context: RobExtrasContext, op
   };
 
   app.post("/v1/rob/hire/terms", async (request) => {
-    if (!context.limiters.read.allow(`rob:hire-terms:${ipOf(request)}`)) return request.json({ error: "rate_limited", message: "slow down: try again in a minute" }, 429);
+    if (!(await context.limiters.read.allow(`rob:hire-terms:${ipOf(request)}`))) return request.json({ error: "rate_limited", message: "slow down: try again in a minute" }, 429);
     return request.json(await hire.terms(await publicKeyOf(request)));
   });
   app.post("/v1/rob/hire/topup", async (request) => {
-    if (!topupLimiter.allow(`rob:hire-topup:${ipOf(request)}`)) return request.json({ error: "rate_limited", message: "slow down: try again later" }, 429);
+    if (!(await topupLimiter.allow(`rob:hire-topup:${ipOf(request)}`))) return request.json({ error: "rate_limited", message: "slow down: try again later" }, 429);
     const publicKey = await publicKeyOf(request);
     return request.json(await hire.topup(publicKey, context.rob.clientHash(ipOf(request))));
   });

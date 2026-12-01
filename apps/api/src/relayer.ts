@@ -1,4 +1,5 @@
 import { bytesToHex, createPublicClient, keccak256, TransactionReceiptNotFoundError, type Address, type Hex } from "viem";
+import type { Quota } from "./quota.js";
 import { endpointsFor, evmTransport } from "./endpoints.js";
 import type { Env } from "./env.js";
 import { GasTank, type WalletAuthorization } from "./gas-tank.js";
@@ -115,9 +116,10 @@ export class BaseRelayer {
   }
 }
 
-export function createBaseRelayer(env: Env, near: NearClient): BaseRelayer {
+/** `quota`: where the gas tank counts what it sent each day (PostgreSQL in production, A-12). */
+export function createBaseRelayer(env: Env, near: NearClient, quota?: Quota): BaseRelayer {
   const tank = env.BASE_GAS_TANK_PRIVATE_KEY && env.NEAR_NETWORK_ID === "testnet"
-    ? new GasTank(env.BASE_GAS_TANK_PRIVATE_KEY as `0x${string}`, baseSepolia(env), 84532, BigInt(env.BASE_GAS_TANK_PER_WALLET_DAY_WEI))
+    ? new GasTank(env.BASE_GAS_TANK_PRIVATE_KEY as `0x${string}`, baseSepolia(env), 84532, BigInt(env.BASE_GAS_TANK_PER_WALLET_DAY_WEI), undefined, quota)
     : null;
   if (tank) console.info(JSON.stringify({ event: "gas_tank.on", address: tank.address }));
   return new BaseRelayer(baseSepolia(env), near, tank, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized");

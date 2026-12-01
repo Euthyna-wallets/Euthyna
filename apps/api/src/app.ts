@@ -22,7 +22,8 @@ import type { AgentIdentity, AuthGateway, ConsoleIdentity } from "./auth-gateway
 import type { SolanaFuel } from "./solana-fuel.js";
 import { AgentRelayError, type AgentRelay } from "./agent-relay.js";
 import { OperationNotFoundError, type NearClient } from "./near.js";
-import { MemoryRateLimiter, type RateLimiter } from "./rate-limit.js";
+import { MemoryQuota, type Quota } from "./quota.js";
+import { QuotaRateLimiter, type RateLimiter } from "./rate-limit.js";
 import { RegistryError, type RegistryService } from "./registry-db.js";
 import { PaymentError, type PaymentService } from "./payments.js";
 import { routeLabel, rpcUsage, withOrigin } from "./rpc-usage.js";
@@ -110,6 +111,8 @@ export interface TreasuryLookup {
 }
 
 export interface AppDependencies {
+  /** Where rate limits are counted; one process's memory when absent (tests). */
+  quota?: Quota;
   near: NearClient;
   auth: AuthGateway;
   agentProvisioning: AgentProvisioningService;
@@ -237,7 +240,7 @@ function requireAgent(auth: AuthGateway, limiter: RateLimiter) {
   return async (context: AppContext, next: Next) => {
     const identity = await auth.identifyAgent(context.req.header("x-api-key"));
     if (!identity) throw new HTTPException(401, { message: "unauthorized" });
-    if (!limiter.allow(`agent:${identity.agentId}`)) {
+    if (!(await limiter.allow(`agent:${identity.agentId}`))) {
       throw new HTTPException(429, { message: "rate limit exceeded" });
     }
     // In the background: an agent low on NEAR for gas is topped up before it is stuck.
@@ -253,7 +256,7 @@ function requireConsole(auth: AuthGateway, limiter: RateLimiter) {
   return async (context: AppContext, next: Next) => {
     const identity = await auth.identifyConsole(context.req.raw.headers);
     if (!identity) throw new HTTPException(401, { message: "unauthorized" });
-    if (!limiter.allow(`organization:${identity.organizationId}`)) {
+    if (!(await limiter.allow(`organization:${identity.organizationId}`))) {
       throw new HTTPException(429, { message: "rate limit exceeded" });
     }
     context.set("console", identity);
@@ -350,6 +353,7 @@ export function createApp({
   agentRelay,
   publicApi: publicApiDependencies,
   onlyViaCloudflare,
+  quota,
 }: AppDependencies): Hono<{ Variables: AppVariables }> {
   const app = new Hono<{ Variables: AppVariables }>();
   // Fly's proxy names the client it received the request from. Through Cloudflare that is an
@@ -366,10 +370,13 @@ export function createApp({
     });
   }
   agentGas = agentGasKeeper;
-  const agentLimiter = new MemoryRateLimiter(120, 60_000);
-  const consoleLimiter = new MemoryRateLimiter(600, 60_000);
-  const agentProvisionLimiter = new MemoryRateLimiter(10, 60 * 60_000);
-  const pairingLimiter = new MemoryRateLimiter(20, 60_000);
+  // Counted in PostgreSQL in production: shared by every API machine, kept across restarts (A-12).
+  const limits: Quota = quota ?? new MemoryQuota();
+  const limiter = (name: string, max: number, windowMs: number) => new QuotaRateLimiter(limits, name, max, windowMs);
+  const agentLimiter = limiter("agent", 120, 60_000);
+  const consoleLimiter = limiter("console", 600, 60_000);
+  const agentProvisionLimiter = limiter("agent-provision", 10, 60 * 60_000);
+  const pairingLimiter = limiter("pairing", 20, 60_000);
   const networkId = nearParentAccount.endsWith(".testnet") ? "testnet" : "mainnet";
 
   /** Active agents this member hired that hold no voted role yet; null when the vault cannot be read. */
@@ -819,7 +826,7 @@ export function createApp({
 
   app.post("/v1/agents/pair", async (context) => {
     const caller = context.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "direct";
-    if (!pairingLimiter.allow(`pair:${caller}`) || !pairingLimiter.allow("pair:all")) {
+    if (!(await pairingLimiter.allow(`pair:${caller}`)) || !(await pairingLimiter.allow("pair:all"))) {
       return context.json({ error: "rate_limited" }, 429);
     }
     const input = await parseJson(context, redeemPairingSchema);
@@ -883,7 +890,7 @@ export function createApp({
     const consoleIdentity = context.get("console");
     const agentId = z.string().uuid().parse(context.req.param("id"));
     await managedAgent(context, agentId);
-    if (!agentProvisionLimiter.allow(`agent-provision:${consoleIdentity.organizationId}:${consoleIdentity.userId}`)) {
+    if (!(await agentProvisionLimiter.allow(`agent-provision:${consoleIdentity.organizationId}:${consoleIdentity.userId}`))) {
       return context.json({ error: "agent_provision_rate_limited" }, 429);
     }
     const provisioned = await agentProvisioning.provision(consoleIdentity.organizationId, agentId);
@@ -1233,15 +1240,15 @@ export function createApp({
 
   if (rob) {
     registerRobRoutes(app, rob, {
-      limiters: { session: new MemoryRateLimiter(5, 3_600_000), play: new MemoryRateLimiter(30, 60_000), read: new MemoryRateLimiter(120, 60_000) },
+      limiters: { session: limiter("rob-session", 5, 3_600_000), play: limiter("rob-play", 30, 60_000), read: limiter("rob-read", 120, 60_000) },
       trustProxy: marketTrustProxy ?? false,
     });
   }
 
   if (market) {
-    const marketLimiter = new MemoryRateLimiter(120, 60_000);
+    const marketLimiter = limiter("market", 120, 60_000);
     registerMarketPublicRoutes(app, market, { baseUrl: publicBaseUrl ?? "http://localhost:3000", limiter: marketLimiter, trustProxy: marketTrustProxy ?? false });
-    registerMarketWorkerRoutes(app, market, new MemoryRateLimiter(600, 60_000));
+    registerMarketWorkerRoutes(app, market, limiter("market-worker", 600, 60_000));
     const vaultOf = async (organizationId: string) => {
       const treasury = await treasuries.activeTreasury(organizationId);
       if (!treasury || treasury.status !== "active") throw new MarketError(409, "treasury_not_active", "the company vault is not active yet");
@@ -1285,9 +1292,9 @@ export function createApp({
   });
 
   if (recovery) {
-    const recoveryLimiter = new MemoryRateLimiter(10, 60 * 60_000);
-    const limited = (key: string) => {
-      if (!recoveryLimiter.allow(key)) throw new HTTPException(429, { message: "rate limit exceeded" });
+    const recoveryLimiter = limiter("recovery", 10, 60 * 60_000);
+    const limited = async (key: string) => {
+      if (!(await recoveryLimiter.allow(key))) throw new HTTPException(429, { message: "rate limit exceeded" });
     };
     // Enrollments, recoveries and cancellations are transactions on the recovery contract, signed
     // in the browser. Here: what the contract holds, for the console, and the members' vote.
@@ -1305,7 +1312,7 @@ export function createApp({
     // makes the server read the chain again.
     app.post("/v1/recovery/requested", async (context) => {
       const input = await parseJson(context, z.object({ daoId: z.string().min(2).max(64) }));
-      limited(`recovery-requested:${input.daoId}`);
+      await limited(`recovery-requested:${input.daoId}`);
       return context.json({ ok: (await omniroles?.recoveryRequested(input.daoId)) ?? false });
     });
     // The browser needs the domain's DKIM key to build a proof (it cannot query DNS); the
@@ -1313,7 +1320,7 @@ export function createApp({
     app.get("/v1/recovery/dkim-key", async (context) => {
       const domain = (context.req.query("domain") ?? "").toLowerCase();
       const selector = context.req.query("selector") ?? "";
-      limited(`recovery-dkim:${domain}`);
+      await limited(`recovery-dkim:${domain}`);
       return context.json({ records: await recovery.dkimRecords(domain, selector) });
     });
   }
