@@ -181,6 +181,10 @@ class MemoryActions {
   async setOwnerDelay(input: Record<string, unknown>) {
     return this.record("setOwnerDelay", input);
   }
+  async moveToMultisig(input: Record<string, unknown>) {
+    const action = this.record("moveToMultisig", input);
+    return action && { stage: "adopt" as const, action };
+  }
   async payees(organizationId: string, accountId: string) {
     return organizationId === "acme" && accountId === "a1" ? [{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }] : null;
   }
@@ -385,6 +389,16 @@ describe("public API v1", () => {
     expect((await put(admin, { seconds: 3600 }, "delay-0002")).status).toBe(202);
     expect(actions.calls.at(-1)).toMatchObject({ method: "setOwnerDelay", input: { seconds: 3600 } });
     expect((await put(admin, { seconds: 91 * 86_400 }, "delay-0003")).status).toBe(400);
+  });
+
+  it("asks a DAO to hand its vault over to the owners' keys", async () => {
+    const { call, admin, actions } = await setup();
+    const owner = { kind: "wallet", address: "alice.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln", nonce: "AA==" };
+    const moved = await call("/accounts/a1/multisig", { method: "POST", key: admin, body: JSON.stringify({ owners: [owner], threshold: 1 }), headers: { "idempotency-key": "move-00001" } });
+    expect(moved.status).toBe(202);
+    expect(await moved.json()).toMatchObject({ stage: "adopt" });
+    expect(actions.calls.at(-1)).toMatchObject({ method: "moveToMultisig", input: { owners: [{ address: "alice.testnet", publicKey: owner.public_key }], threshold: 1 } });
+    expect((await call("/accounts/a9/multisig", { method: "POST", key: admin, headers: { "idempotency-key": "move-00002" } })).status).toBe(404);
   });
 
   it("shows an action and takes an owner's signed delegate", async () => {

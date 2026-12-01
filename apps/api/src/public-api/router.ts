@@ -24,7 +24,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "setOwnerDelay" | "moveToMultisig">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   limiter: RateLimiter;
   now?: () => Date;
@@ -272,6 +272,19 @@ export function publicApi(deps: PublicApiDependencies): Hono<{ Variables: Variab
     decide(context, async (raw, base) => {
       const { seconds } = parse(raw, z.strictObject({ seconds: z.number().int().min(0).max(90 * 86_400) }));
       return actions().setOwnerDelay({ ...base, seconds });
+    }));
+  app.post("/accounts/:account_id/multisig", right("admin"), (context) =>
+    decide(context, async (raw, base) => {
+      const input = parse(raw || "{}", z.strictObject({
+        owners: z.array(z.strictObject({ kind: z.literal("wallet"), address: z.string().min(2).max(64), public_key: z.string().min(1).max(128), signature: z.string().min(1).max(256), nonce: z.string().min(1).max(64) })).min(1).max(20).optional(),
+        threshold: z.number().int().min(1).max(20).optional(),
+      }));
+      const moved = await actions().moveToMultisig({
+        ...base,
+        ...(input.owners ? { owners: input.owners.map((owner) => ({ address: owner.address, publicKey: owner.public_key, signature: owner.signature, nonce: owner.nonce })) } : {}),
+        ...(input.threshold ? { threshold: input.threshold } : {}),
+      });
+      return moved && { ...moved.action, stage: moved.stage };
     }));
   app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
   app.put("/accounts/:account_id/kits/:kit_id", right("admin"), (context) => {

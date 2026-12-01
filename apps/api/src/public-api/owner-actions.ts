@@ -244,7 +244,10 @@ type MultisigProposal = {
 type VaultOwners = { owners: string[]; threshold: number };
 
 /** An account whose vault is its own multisig: no DAO, its owners are keys held by the vault. */
-export const isMultisig = (treasury: { daoAccountId: string; vaultAccountId: string }) => treasury.daoAccountId === treasury.vaultAccountId;
+export const isMultisig = (treasury: { daoAccountId: string; vaultAccountId: string; ownedByVault?: boolean }) =>
+  treasury.daoAccountId === treasury.vaultAccountId || treasury.ownedByVault === true;
+
+const isMultisigRow = (row: { proposal: unknown }) => Boolean(row.proposal && typeof row.proposal === "object" && "multisig" in row.proposal);
 
 /** The NEP-413 message an owner's wallet shows; its nonce is the action's challenge, which the vault checks. */
 export const multisigMessage = (summary: string, vault: string, actionId: string) =>
@@ -267,6 +270,9 @@ const MAX_OWNERS = 20;
 export const OWNER_PROOF_RECIPIENT = "api.euthyna.io";
 /** What a new owner signs (NEP-413) to show it holds its account, for this account only. */
 export const ownerProofMessage = (owner: string, accountId: string) => `Add ${owner} as an owner of the Euthyna account ${accountId}`;
+/** What each owner signs (NEP-413) so that its key becomes an owner when the vault becomes its own multisig. */
+export const multisigProofMessage = (owner: string, accountId: string) => `Make ${owner}'s key an owner of the Euthyna account ${accountId}`;
+export const MOVE = "account.multisig";
 /** How long an action waits for its proposal before it expires. */
 const ACTION_DAYS = 7;
 /** Relayed transactions Euthyna pays per organization per day. */
@@ -367,7 +373,7 @@ type ActionRow = {
   createdAt: Date;
   expiresAt: Date;
 };
-type Treasury = { id: string; daoAccountId: string; vaultAccountId: string };
+type Treasury = { id: string; daoAccountId: string; vaultAccountId: string; ownedByVault?: boolean };
 type QueuedRule = { change: unknown; state: string; proposed_by: string; queued_at_ns: string; execute_after_ns: string };
 
 const PROPOSAL_STATES: Record<string, ActionView["status"]> = {
@@ -392,7 +398,7 @@ export class OwnerActions {
   ) {}
 
   private async treasury(organizationId: string, accountId: string): Promise<Treasury | null> {
-    return this.db.treasury.findFirst({ where: { id: accountId, organizationId }, select: { id: true, daoAccountId: true, vaultAccountId: true } });
+    return this.db.treasury.findFirst({ where: { id: accountId, organizationId }, select: { id: true, daoAccountId: true, vaultAccountId: true, ownedByVault: true } });
   }
 
   /** The NEAR account of one of the organization's agents on this account's vault. */
@@ -473,7 +479,7 @@ export class OwnerActions {
   async get(organizationId: string, id: string): Promise<ActionView | null> {
     const row = await this.db.ownerAction.findFirst({ where: { id, organizationId } });
     if (!row) return null;
-    const treasury = await this.db.treasury.findFirst({ where: { id: row.treasuryId }, select: { id: true, daoAccountId: true, vaultAccountId: true } });
+    const treasury = await this.db.treasury.findFirst({ where: { id: row.treasuryId }, select: { id: true, daoAccountId: true, vaultAccountId: true, ownedByVault: true } });
     if (!treasury) return null;
     return this.view(row as ActionRow, treasury);
   }
@@ -492,7 +498,8 @@ export class OwnerActions {
     if (state?.status === "creating") throw new ApiError(409, "account_creating", "The account is still being created; retry in a minute");
     if (state?.status === "failed") throw new ApiError(409, "account_failed", "The account could not be created");
     if (row.kind === SUSPEND) return this.suspensionView(row, treasury);
-    if (isMultisig(treasury)) return this.multisigView(row, treasury);
+    // By how it was made: an action the DAO decided stays the DAO's after a move to the multisig.
+    if (isMultisigRow(row)) return this.multisigView(row, treasury);
     return this.read(async () => {
       const policy = await this.chain.view<DaoPolicy>(treasury.daoAccountId, "get_policy", {});
       const { members, threshold } = owners(policy);
@@ -510,6 +517,12 @@ export class OwnerActions {
         const deadline = BigInt(onChain.submission_time) + BigInt(policy.proposal_period);
         if (status === "awaiting_signatures" && BigInt(now.getTime()) * 1_000_000n > deadline) status = "expired";
         if (status === "executed") ruleChange = await this.ruleChange(treasury, row);
+        // The DAO handed the vault over: from now on the vault is the account's multisig.
+        if (status === "executed" && row.kind === MOVE) {
+          const owners = await this.chain.view<VaultOwners | null>(treasury.vaultAccountId, "get_owners", {}, "optimistic").catch(() => null);
+          const owner = await this.chain.view<string>(treasury.vaultAccountId, "owner_id", {}, "optimistic").catch(() => null);
+          if (owners && owner === treasury.vaultAccountId) await this.db.treasury.update({ where: { id: treasury.id }, data: { ownedByVault: true } });
+        }
         if (status === "awaiting_signatures") {
           payloads = members.filter((member) => !votes[member]).map((member) => this.payload(treasury, member, expectedCalls(proposal, policy.proposal_bond, false, row.proposalId!)));
         }
@@ -738,9 +751,9 @@ export class OwnerActions {
   async sign(organizationId: string, id: string, ownerId: string, signed: string | { signature: string }): Promise<ActionView | null> {
     const row = (await this.db.ownerAction.findFirst({ where: { id, organizationId } })) as ActionRow | null;
     if (!row) return null;
-    const treasury = await this.db.treasury.findFirst({ where: { id: row.treasuryId }, select: { id: true, daoAccountId: true, vaultAccountId: true } });
+    const treasury = await this.db.treasury.findFirst({ where: { id: row.treasuryId }, select: { id: true, daoAccountId: true, vaultAccountId: true, ownedByVault: true } });
     if (!treasury) return null;
-    if (isMultisig(treasury) && row.kind !== SUSPEND) {
+    if (isMultisigRow(row)) {
       if (typeof signed !== "string") return this.multisigSign(row, treasury, ownerId, signed.signature);
       throw new ApiError(400, "invalid_signature", "This account's owners sign the action's message (signature), not a delegate");
     }
@@ -946,6 +959,65 @@ export class OwnerActions {
       summary: `Remove ${input.owner} as an owner`,
       daoKind: { RemoveMemberFromRole: { member_id: input.owner, role: role.name } },
     });
+  }
+
+  /**
+   * Moves an account owned by a DAO to its vault's own multisig, as decided by that DAO. First, if
+   * the vault's version has no owners, an upgrade to the latest version of its factory (behind the
+   * rule delay). Then each DAO member proves its key, and one DAO action makes those keys the
+   * vault's owners (`adopt_owners`, at once) and queues the move to that version's global code.
+   */
+  async moveToMultisig(input: { organizationId: string; accountId: string; keyId: string; owners?: { address: string; publicKey: string; signature: string; nonce: string }[]; threshold?: number }) {
+    const treasury = await this.treasury(input.organizationId, input.accountId);
+    if (!treasury) return null;
+    if (isMultisig(treasury)) throw new ApiError(409, "already_a_multisig", "This account's vault is already its own multisig");
+    const vault = treasury.vaultAccountId;
+    const [hasOwners, source] = await this.read(async () => [
+      await this.chain.view<unknown>(vault, "get_owners", {}, "optimistic").then(() => true, (error: unknown) => {
+        if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;
+        throw error;
+      }),
+      await this.chain.view<string>(vault, "code_source", {}),
+    ] as const);
+    // A vault whose source publishes no version (one deployed by hand) stays on its code.
+    const latest = await this.chain.view<{ code_hash: string } | null>(source, "latest_version", {}).catch(() => null);
+    const upgrade = latest ? ({ Upgrade: { code_hash: latest.code_hash } } as RuleChange) : null;
+    if (!hasOwners) {
+      if (!upgrade) throw new ApiError(409, "no_version", `${source} publishes no vault version that can hold owners`);
+      return { stage: "upgrade" as const, action: await this.create({ ...input, kind: "account.upgrade", summary: `Move the vault to version ${latest!.code_hash.slice(0, 8)}, which can hold its owners`, changes: [upgrade] }) };
+    }
+    const found = (await this.policyOf(input.organizationId, input.accountId))!;
+    const proofs = input.owners ?? [];
+    const proven = new Set<string>();
+    for (const proof of proofs) {
+      if (!found.members.includes(proof.address)) throw new ApiError(400, "invalid_proof", `${proof.address} is not an owner of this account`);
+      const nonce = Buffer.from(proof.nonce, "base64");
+      let valid = false;
+      try {
+        valid = nonce.length === 32 && verifySignature({ publicKey: proof.publicKey, signature: proof.signature, message: multisigProofMessage(proof.address, input.accountId), nonce, recipient: OWNER_PROOF_RECIPIENT });
+      } catch {
+        valid = false;
+      }
+      if (!valid) throw new ApiError(400, "invalid_proof", `${proof.address}: the NEP-413 signature does not match the message for this account`);
+      const key = await this.read(() => this.chain.accessKey(proof.address, proof.publicKey));
+      if (key?.permission !== "FullAccess") throw new ApiError(400, "invalid_proof", `${proof.address}: the key is not a full-access key of the account`);
+      proven.add(proof.address);
+    }
+    const missing = found.members.filter((member) => !proven.has(member));
+    if (missing.length) throw new ApiError(400, "owners_required", `Every owner proves its key: missing ${missing.join(", ")}`);
+    const threshold = input.threshold ?? found.threshold;
+    if (threshold < 1 || threshold > proofs.length) throw new ApiError(400, "invalid_request", `threshold: 1 to ${proofs.length}`);
+    const owners = { owners: proofs.map((proof) => proof.publicKey), threshold };
+    return {
+      stage: "adopt" as const,
+      action: await this.create({
+        ...input,
+        kind: MOVE,
+        summary: `Make the vault its own multisig: ${threshold} of ${proofs.length} owners' keys decide`,
+        // Then the vault moves to that version's global code, behind the rule delay.
+        calls: [{ method: "adopt_owners", owners }, ...(upgrade ? [{ method: "queue_rule_change" as const, change: upgrade }] : [])],
+      }),
+    };
   }
 
   /** How long owner changes wait from now on (0: at once), under the council's veto; itself behind the current delay. */

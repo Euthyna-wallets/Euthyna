@@ -7,7 +7,7 @@
  *
  *   NEAR_SANDBOX_RPC=http://127.0.0.1:3030 NEAR_SANDBOX_KEY_FILE=<home>/validator_key.json pnpm vitest run src/public-api/owner-actions.integration
  */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -23,7 +23,7 @@ import { ApiError } from "./errors.js";
 import { checkOwnerPayload } from "@euthyna/sdk/owner-actions";
 
 import { kitChanges, profileRoles } from "./kits.js";
-import { grantChanges, OwnerActions, ownerProofMessage, OWNER_PROOF_RECIPIENT, roleChanges, roleWriteSchema, type ActionCall, type ActionView, type OwnerChain } from "./owner-actions.js";
+import { grantChanges, multisigProofMessage, OwnerActions, ownerProofMessage, OWNER_PROOF_RECIPIENT, roleChanges, roleWriteSchema, type ActionCall, type ActionView, type OwnerChain } from "./owner-actions.js";
 import { candidates, executedChanges, readRole } from "./roles.js";
 
 /** This DAO-owned account's payloads are all delegates. */
@@ -55,6 +55,7 @@ function memoryDb(treasury: { id: string; organizationId: string; daoAccountId: 
   return {
     treasury: {
       findFirst: async ({ where }: { where: Record<string, unknown> }) => (matches(treasury, where) ? treasury : null),
+      update: async ({ data }: { data: Record<string, unknown> }) => Object.assign(treasury, data),
     },
     agent: { findFirst: async () => null },
     ownerAction: {
@@ -326,6 +327,22 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     expect(await chain.view(ids.vault, "get_membership", { role: "ops-base", member: ids.agent })).toMatchObject({ active: true });
     expect(await chain.view(ids.vault, "get_membership", { role: "ops-solana", member: ids.agent })).toMatchObject({ active: true });
     expect(await service.payees("acme", "acc-1")).toEqual([{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }]);
+
+    // The DAO hands the vault over: each owner proves its key, one DAO action, then the vault is the multisig.
+    const proofOf = (owner: string, key: KeyPair) => {
+      const nonce = randomBytes(32);
+      const signature = Buffer.from(key.sign(createHash("sha256").update(serializeNep413({ message: multisigProofMessage(owner, "acc-1"), recipient: OWNER_PROOF_RECIPIENT, nonce })).digest()).signature).toString("base64");
+      return { address: owner, publicKey: key.getPublicKey().toString(), signature, nonce: nonce.toString("base64") };
+    };
+    await expect(service.moveToMultisig({ ...base, owners: [proofOf(ids.alice, keys.alice)] })).rejects.toMatchObject({ code: "owners_required" });
+    const move = (await service.moveToMultisig({ ...base, owners: [proofOf(ids.alice, keys.alice), proofOf(ids.bob, keys.bob)], threshold: 2 }))!;
+    expect(move.stage).toBe("adopt");
+    expect((await decide(move.action!, [[ids.alice, keys.alice]])).status).toBe("executed");
+    expect(await chain.view(ids.vault, "owner_id", {}, "optimistic")).toBe(ids.vault);
+    expect(await chain.view(ids.vault, "get_owners", {}, "optimistic")).toEqual({ owners: [keys.alice.getPublicKey().toString(), keys.bob.getPublicKey().toString()], threshold: 2 });
+    // The account is the vault's multisig now: its owners are the keys.
+    expect(await service.ownersOf("acme", "acc-1")).toMatchObject({ multisig: ids.vault, threshold: 2 });
+    await expect(service.moveToMultisig(base)).rejects.toMatchObject({ code: "already_a_multisig" });
   }, 600_000);
 
   it("runs the owners' actions on a vault that is its own multisig: one transaction, no DAO", async () => {

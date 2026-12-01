@@ -51,6 +51,7 @@ type TreasuryRow = {
   status: string;
   baseChainId: number;
   daoAccountId: string;
+  ownedByVault?: boolean;
   vaultAccountId: string;
   vaultWasmSha256: string;
   createdAt: Date;
@@ -65,7 +66,7 @@ export function accountView(row: TreasuryRow, network: ServerNetwork, codeHash: 
     name: row.name ?? row.organization.name,
     status: (CREATING.has(row.status) ? "creating" : STATUSES.has(row.status) ? row.status : "failed") as AccountView["status"],
     vault: row.vaultAccountId,
-    multisig: row.daoAccountId,
+    multisig: row.ownedByVault ? row.vaultAccountId : row.daoAccountId,
     // Read from NEAR, not from what was recorded at creation: a vault can be upgraded.
     code_hash: codeHash,
     // Each wallet's address is derived by NEAR MPC and read from the vault, never kept here.
