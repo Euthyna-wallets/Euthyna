@@ -599,6 +599,8 @@ export class OwnerActions {
       return await work();
     } catch (error) {
       if (error instanceof ApiError) throw error;
+      // The cause stays in the server's log (a chain read's error: no key, no personal data).
+      console.error(JSON.stringify({ event: "owner_actions.read_failed", error: String(error).slice(0, 500) }));
       throw new ApiError(503, "unavailable", "The account's owners could not be read on chain; retry");
     }
   }
