@@ -20,6 +20,8 @@ import { describe, expect, it } from "vitest";
 import { chequeChain } from "../market/near-market.js";
 import { relayAction } from "../market/cheque.js";
 import { ApiError } from "./errors.js";
+import { checkOwnerPayload } from "@euthyna/sdk/owner-actions";
+
 import { kitChanges, profileRoles } from "./kits.js";
 import { grantChanges, OwnerActions, ownerProofMessage, OWNER_PROOF_RECIPIENT, roleChanges, roleWriteSchema, type ActionCall, type ActionView, type OwnerChain } from "./owner-actions.js";
 import { candidates, executedChanges, readRole } from "./roles.js";
@@ -396,6 +398,8 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       let current = action;
       for (const key of signers) {
         const payload = current.payloads.find((item) => item.owner_id === pk(key)) as Message;
+        // As an owner's client does: the nonce must be the challenge of the action in clear.
+        checkOwnerPayload(current.owner_action!, payload);
         current = (await service.sign("acme", action.id, pk(key), { signature: signMessage(key, payload) }))!;
       }
       return current;

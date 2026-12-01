@@ -345,6 +345,11 @@ export interface ActionView {
   rule_change: { state: "queued" | "executed" | "vetoed" | "expired"; execute_after: string } | null;
   transactions: string[];
   failure: string | null;
+  /**
+   * When the vault is its own multisig: the action in clear, as the vault will run it. An owner
+   * computes its challenge from it (the SDK's checkOwnerPayload) before signing the payload.
+   */
+  owner_action: { vault: string; action_id: string; expires_at_ns: string; action: MultisigAction } | null;
   created_at: string;
   expires_at: string;
 }
@@ -529,6 +534,7 @@ export class OwnerActions {
         rule_change: ruleChange,
         transactions: row.transactions,
         failure: row.failure,
+        owner_action: null,
         created_at: row.createdAt.toISOString(),
         expires_at: row.expiresAt.toISOString(),
       };
@@ -587,6 +593,7 @@ export class OwnerActions {
         rule_change: status === "executed" ? await this.multisigRuleChange(treasury, row, multisig.action) : null,
         transactions: row.transactions,
         failure: row.failure,
+        owner_action: { vault, action_id: multisig.action_id, expires_at_ns: multisig.expires_at_ns, action: multisig.action },
         created_at: row.createdAt.toISOString(),
         expires_at: new Date(Number(BigInt(multisig.expires_at_ns) / 1_000_000n)).toISOString(),
       };
@@ -698,6 +705,7 @@ export class OwnerActions {
         rule_change: null,
         transactions: row.transactions,
         failure: row.failure,
+        owner_action: null,
         created_at: row.createdAt.toISOString(),
         expires_at: row.expiresAt.toISOString(),
       };
@@ -821,6 +829,7 @@ export class OwnerActions {
       rule_change: null,
       transactions: relayed.transactions,
       failure: null,
+      owner_action: null,
       created_at: relayed.createdAt.toISOString(),
       expires_at: relayed.expiresAt.toISOString(),
     };

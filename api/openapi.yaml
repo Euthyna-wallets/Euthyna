@@ -1680,8 +1680,18 @@ components:
 
     Action:
       type: object
-      required: [id, account_id, kind, summary, status, threshold, multisig, proposal_id, payloads, signatures, rule_change, transactions, failure, created_at, expires_at]
+      required: [id, account_id, kind, summary, status, threshold, multisig, proposal_id, payloads, signatures, rule_change, transactions, failure, owner_action, created_at, expires_at]
       properties:
+        owner_action:
+          type: [object, 'null']
+          description: |
+            When the vault is its own multisig: the action in clear, as the
+            vault will run it (`vault`, `action_id`, `expires_at_ns`,
+            `action`). An owner's client computes its challenge from it and
+            checks it is the payload's `nonce` before signing (the SDK's
+            `checkOwnerPayload`): the message text is Euthyna's, the
+            challenge is what binds the owner.
+          additionalProperties: true
         id:
           type: string
         account_id:

@@ -79,6 +79,10 @@
       "types": "./dist/sealed-agent.d.ts",
       "default": "./dist/sealed-agent.js"
     },
-    "./circuits/sealed_order.json": "./circuits/sealed_order.json"
+    "./circuits/sealed_order.json": "./circuits/sealed_order.json",
+    "./owner-actions": {
+      "types": "./dist/owner-actions.d.ts",
+      "default": "./dist/owner-actions.js"
+    }
   }
 }
