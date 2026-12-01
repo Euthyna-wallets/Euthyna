@@ -35,6 +35,7 @@ import { PAIRING_TTL_MS, newPairingCode, pairingCodeHash, type PairingRecord, ty
 import { agentCallSchema, nearTransactionSchema, operationIdBytes, submitSchema, vaultRequest } from "./public-api/agent-call.js";
 import { fromCloudflare } from "./cloudflare.js";
 import { PeopleError, type People } from "./people.js";
+import type { Invitations } from "./invitations.js";
 import { ApiError, errorResponse } from "./public-api/errors.js";
 import { operationStatus } from "./public-api/operations.js";
 import { body as contractBody, createKeySchema, keyView, publicApi, type PublicApiDependencies } from "./public-api/router.js";
@@ -127,6 +128,8 @@ export interface AppDependencies {
   pairings: PairingStore;
   /** The people of an organization, added by wallet (Settings). */
   people?: Pick<People, "list" | "add" | "setRole" | "remove"> | undefined;
+  /** Invitations by email to the organization's console (Members). */
+  invitations?: Pick<Invitations, "list" | "invite" | "resend" | "cancel"> | undefined;
   omniroles?: OmniRolesService;
   /** Euthyna Market gateway; absent when not configured. */
   market?: MarketService | undefined;
@@ -339,6 +342,7 @@ export function createApp({
   nearParentAccount,
   pairings,
   people,
+  invitations,
   omniroles,
   market,
   rob,
@@ -1372,6 +1376,30 @@ export function createApp({
   });
   app.delete("/v1/console/people/:id", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
     await peopleOf().remove(context.get("console").organizationId, context.req.param("id") ?? "", context.get("console").userId);
+    return context.body(null, 204);
+  });
+
+  // Invitations: an email with a link that works once, for seven days (invitations.ts).
+  const invitationsOf = () => {
+    if (!invitations) throw new HTTPException(404, { message: "invitations are not configured on this server" });
+    return invitations;
+  };
+  app.get("/v1/console/invitations", requireConsole(auth, consoleLimiter), async (context) => {
+    return context.json({ data: await invitationsOf().list(context.get("console").organizationId) });
+  });
+  app.post("/v1/console/invitations", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    const input = await parseJson(context, z.strictObject({ email: z.string().trim().toLowerCase().max(254).email(), name: z.string().max(80).optional(), role: roleSchema.default("member") }));
+    const identity = context.get("console");
+    await invitationsOf().invite(identity.organizationId, identity.userId, input);
+    return context.json({ data: await invitationsOf().list(identity.organizationId) }, 201);
+  });
+  app.post("/v1/console/invitations/:id/resend", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    const identity = context.get("console");
+    await invitationsOf().resend(identity.organizationId, context.req.param("id") ?? "", identity.userId);
+    return context.json({ data: await invitationsOf().list(identity.organizationId) });
+  });
+  app.delete("/v1/console/invitations/:id", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
+    await invitationsOf().cancel(context.get("console").organizationId, context.req.param("id") ?? "");
     return context.body(null, 204);
   });
 

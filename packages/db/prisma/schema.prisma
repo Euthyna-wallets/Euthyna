@@ -178,6 +178,10 @@ model Invitation {
   organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   email          String
   role           String?
+  /// The name the inviter gave; the person's own account keeps theirs.
+  name           String?
+  /// SHA-256 of the one-time link's secret: the link itself is only in the email.
+  tokenHash      String?      @unique
   status         String       @default("pending")
   expiresAt      DateTime
   createdAt      DateTime     @default(now())

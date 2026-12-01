@@ -31,6 +31,9 @@ info:
     signed-in member's session instead of a key, from the console's origin
     only: an admin of the organization has every right, any other member
     `read`. A key never opens that mount, and a session never opens `/v1`.
+    The console's own routes, who may sign in and as what (`/v1/console/people`,
+    `/v1/console/invitations`, and the invitation links under `/api/auth/invitation`),
+    take a session only and are not part of this contract.
 
     **Errors** have one shape (`Error`) and stable codes.
 

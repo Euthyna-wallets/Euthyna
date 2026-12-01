@@ -1,6 +1,6 @@
 /**
- * Settings: the organization (its name), its people (who may sign in to this console, added by the
- * wallet they sign in with) and the security of the person signed in (keys on their devices).
+ * Settings: the organization (its name), the profile and the security of the person signed in (their
+ * email and the keys on their devices). People are added and their console roles set in Members.
  * Owners of accounts are not here: each account's owners are under Owners & recovery.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,8 +9,8 @@ import { useState } from "react";
 import { api } from "../../api.js";
 import { authClient } from "../../auth.js";
 import { linkEmailCode, linkedEmail, sendEmailCode } from "../identity.js";
-import { PersonName, nameOf } from "../people.js";
-import { Address, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tag, Verdict } from "../ui.js";
+import { nameOf } from "../people.js";
+import { Button, Card, ErrorLine, Field, Loading, PageHead } from "../ui.js";
 
 export type Person = {
   id: string;
@@ -124,79 +124,6 @@ function OrganizationCard() {
         </form>
         <ErrorLine error={rename.error} />
       </div>
-    </Card>
-  );
-}
-
-function PeopleCard() {
-  const queryClient = useQueryClient();
-  const people = useQuery({ queryKey: ["people"], queryFn: peopleApi.list });
-  const [wallet, setWallet] = useState("");
-  const [name, setName] = useState("");
-  const [role, setRole] = useState<"admin" | "member">("member");
-  const refresh = () => void queryClient.invalidateQueries({ queryKey: ["people"] });
-  const add = useMutation({
-    mutationFn: () => peopleApi.add({ wallet: wallet.trim(), ...(name.trim() ? { name: name.trim() } : {}), role }),
-    onSuccess: () => {
-      setWallet("");
-      setName("");
-      refresh();
-    },
-  });
-  const change = useMutation({ mutationFn: (input: { id: string; role: "admin" | "member" }) => peopleApi.setRole(input.id, input.role), onSuccess: refresh });
-  const remove = useMutation({ mutationFn: peopleApi.remove, onSuccess: refresh });
-  return (
-    <Card title="People" meta={people.data ? `${people.data.data.length}` : undefined}>
-      {people.isLoading ? <Loading /> : null}
-      {people.data && !people.data.data.length ? <Empty>No one yet.</Empty> : null}
-      <ul className="kl-rows">
-        {(people.data?.data ?? []).map((person) => (
-          <li key={person.id}>
-            <span className="kl-text">
-              {/* The name, else the address in short; a click shows every wallet, passkey and email. */}
-              <PersonName person={person} />
-              {person.wallets.length ? null : <span className="kl-sub">No wallet</span>}
-              {person.device_keys ? <span className="kl-sub">{`${person.device_keys} passkey${person.device_keys > 1 ? "s" : ""}`}</span> : null}
-            </span>
-            {person.signed_in ? null : <Verdict kind="outline">Not signed in yet</Verdict>}
-            {person.role === "owner" || person.you ? (
-              <span className="kl-label">{person.role === "owner" ? "Creator" : person.role}</span>
-            ) : (
-              <>
-                <select className="kl-select" style={{ width: "auto" }} aria-label={`Role of ${person.name}`} value={person.role} onChange={(event) => change.mutate({ id: person.id, role: event.target.value as "admin" | "member" })}>
-                  <option value="admin">Admin</option>
-                  <option value="member">Member</option>
-                </select>
-                <Button size="small" variant="danger" onClick={() => remove.mutate(person.id)} disabled={remove.isPending}>
-                  Remove
-                </Button>
-              </>
-            )}
-          </li>
-        ))}
-      </ul>
-      <form className="kl-card-body" style={{ borderTop: "1px solid var(--border)" }} onSubmit={(event) => { event.preventDefault(); add.mutate(); }}>
-        <div className="kl-fields">
-          <Field label="Wallet" hint="Their NEAR account, EVM address or Solana address: the one they sign in with.">
-            <input required value={wallet} onChange={(event) => setWallet(event.target.value)} placeholder="0x… · name.near · Solana address" />
-          </Field>
-          <Field label="Name">
-            <input value={name} maxLength={80} onChange={(event) => setName(event.target.value)} placeholder="Optional" />
-          </Field>
-          <Field label="Role" hint="Admins change settings and propose changes; members read.">
-            <select value={role} onChange={(event) => setRole(event.target.value as "admin" | "member")}>
-              <option value="member">Member</option>
-              <option value="admin">Admin</option>
-            </select>
-          </Field>
-        </div>
-        <div className="kl-row">
-          <Button variant="primary" type="submit" disabled={!wallet.trim() || add.isPending}>
-            Add person
-          </Button>
-        </div>
-        <ErrorLine error={add.error ?? change.error ?? remove.error} />
-      </form>
     </Card>
   );
 }
@@ -378,15 +305,16 @@ function AccountEmail() {
 export function SettingsPage() {
   return (
     <>
-      <PageHead eyebrow="Settings" title="Settings" lead="Your name, your organization, the people who may sign in to its console, your email and your passkeys." />
+      <PageHead eyebrow="Settings" title="Settings" lead="Your organization, your name, your email and your passkeys. People and their console roles are in Members." />
       <div className="kl-grid-2">
         <div className="kl-stack">
-          <ProfileCard />
           <OrganizationCard />
+          <ProfileCard />
+        </div>
+        <div className="kl-stack">
           <AccountEmail />
           <SecurityCard />
         </div>
-        <PeopleCard />
       </div>
     </>
   );

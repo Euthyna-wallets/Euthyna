@@ -159,6 +159,59 @@ describe("members: people and agents under one model", () => {
   });
 });
 
+describe("members: adding people and their console role", () => {
+  const base = {
+    "GET /accounts?limit=100": { data: [account("a1", "Treasury")], next_cursor: null },
+    "GET /v1/console/people": { data: [
+      { id: "u1", name: "Ana Ruiz", role: "owner", wallets: [{ kind: "near", id: "ana.testnet" }], device_keys: 0, signed_in: true, you: true },
+      { id: "u2", name: "Marc", role: "member", wallets: [{ kind: "near", id: "marc.testnet" }], device_keys: 0, signed_in: false, you: false },
+    ] },
+    "GET /accounts/a1/agents": { data: [] },
+    "GET /accounts/a1/roles": { data: [] },
+    "GET /accounts/a1/owners": { multisig: "a1.vault.testnet", threshold: 1, owners: [] },
+  };
+
+  it("invites by email or adds by wallet from one window, and says the console role gives no right on accounts", async () => {
+    const calls = stubApi({ ...base, "GET /v1/console/invitations": { data: [] }, "POST /v1/console/invitations": { data: [] }, "POST /v1/console/people": { data: [] } });
+    renderAt("/members", [["/members", <MembersPage />]]);
+    fireEvent.click(await screen.findByRole("button", { name: "Add a person" }));
+    const dialog = screen.getByRole("dialog", { name: "Add a person" });
+    expect(dialog.textContent).toContain("gives no right on accounts");
+    fireEvent.change(screen.getByPlaceholderText("Ana Ruiz"), { target: { value: "Lina" } });
+    fireEvent.change(screen.getByPlaceholderText("ana@company.com · name.near · 0x…"), { target: { value: "Lina@Acme.com" } });
+    expect(dialog.textContent).toContain("expires in 7 days");
+    fireEvent.click(screen.getByRole("button", { name: "Send the invitation" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "POST" && call.path === "/v1/console/invitations")?.body).toEqual({ email: "lina@acme.com", name: "Lina", role: "member" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: "Add a person" }));
+    fireEvent.change(screen.getByPlaceholderText("ana@company.com · name.near · 0x…"), { target: { value: "zoe.near" } });
+    fireEvent.change(screen.getByDisplayValue("Member"), { target: { value: "admin" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "POST" && call.path === "/v1/console/people")?.body).toEqual({ wallet: "zoe.near", role: "admin" }));
+  });
+
+  it("lists pending invitations to resend or cancel, and changes a person's role from their panel", async () => {
+    const calls = stubApi({
+      ...base,
+      "GET /v1/console/invitations": { data: [{ id: "i1", email: "lina@acme.com", name: "Lina", role: "admin", status: "pending", expires_at: "2026-12-08T10:00:00.000Z", created_at: "2026-12-01T10:00:00.000Z" }] },
+      "POST /v1/console/invitations/i1/resend": { data: [] },
+      "PUT /v1/console/people/u2/role": { data: [] },
+    });
+    renderAt("/members", [["/members", <MembersPage />]]);
+    expect(await screen.findByText("Pending invitations")).toBeTruthy();
+    expect(screen.getByText("Lina")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resend" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.path === "/v1/console/invitations/i1/resend")).toBe(true));
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+
+    fireEvent.click(screen.getByText("Marc"));
+    fireEvent.change(await screen.findByLabelText("Console role of Marc"), { target: { value: "admin" } });
+    await waitFor(() => expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ role: "admin" }));
+    expect(screen.getByRole("button", { name: "Remove from the organization" })).toBeTruthy();
+  });
+});
+
 describe("requests: one inbox, two kinds", () => {
   it("shows what members ask and what owners must sign, across accounts", async () => {
     stubApi({

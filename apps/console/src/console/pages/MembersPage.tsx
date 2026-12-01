@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { peopleApi, type Person } from "./SettingsPage.js";
+import { AddPersonDialog, ConsoleRolePanel, InvitationsCard, isConsoleAdmin } from "./people-admin.js";
 import { PersonDetails, identityKeys, nameOf } from "../people.js";
 import { useAccounts } from "../account-context.js";
 import { consoleApi, proposed, type Account, type Agent, type Check, type Role } from "../api.js";
@@ -208,6 +209,8 @@ export function MembersPage() {
   const owners = useQueries({ queries: accounts.map((account) => ({ queryKey: ["c-owners", account.id], queryFn: () => consoleApi.owners(account.id), retry: false })) });
   const [filter, setFilter] = useState<Filter>("all");
   const [selected, setSelected] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const admin = isConsoleAdmin(people.data?.data);
   const members = useMemo(
     () =>
       buildMembers({
@@ -233,7 +236,7 @@ export function MembersPage() {
         lead="People and agents, under the same roles and rules. Approving and owning an account are rights the owners give."
         actions={
           <>
-            <Link className="kl-btn" to="/settings">Add a person</Link>
+            {admin ? <Button onClick={() => setAdding(true)}>Add a person</Button> : null}
             <Link className="kl-btn kl-btn-primary" to="/members/new-agent">Add an agent</Link>
           </>
         }
@@ -250,6 +253,8 @@ export function MembersPage() {
         ]}
       />
       <ErrorLine error={error} />
+      {adding ? <AddPersonDialog onClose={() => setAdding(false)} /> : null}
+      <InvitationsCard admin={admin} />
       <div className="kl-split">
         <Card>
           {loading ? <Loading /> : shown.length === 0 ? <Empty>No member here yet.</Empty> : (
@@ -302,6 +307,7 @@ export function MembersPage() {
               {current.roles.length ? current.roles.map((held) => <span key={`${held.account.id}:${held.role}`} className="kl-chip">{`${held.account.name} · ${held.role}`}</span>) : <span className="kl-small kl-muted">No role: this person acts through the owners only.</span>}
               <span className="kl-label">Authority</span>
               <span className="kl-small">{current.authority.length ? current.authority.join(" · ") : "None"}</span>
+              {current.person ? <ConsoleRolePanel person={current.person} admin={admin} onRemoved={() => setSelected(null)} /> : null}
             </div>
           )}
         </Card>

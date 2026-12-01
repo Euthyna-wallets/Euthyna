@@ -151,7 +151,7 @@ Not public: who is paid, their account, their name.
 
 ### Enclave updates: one vote, or none with a veto window
 
-The enclave runs from an OutLayer **project** (`euthyna-ops.testnet/bank-signer`). The project's
+The enclave runs from an OutLayer **project** (`euthyna-bank.testnet/bank-signer`; the first version's vaults keep `euthyna-ops.testnet/bank-signer`, below). The project's
 secrets row is shared by its versions and locked to the builds it names, so a fixed enclave keeps
 its generated seed: the same partner key, the same box key, no beneficiary to seal again. The vault
 still runs exactly one hash: OutLayer is called with `Project { project_id, version_key: signer_hash }`.

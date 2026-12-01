@@ -26,7 +26,8 @@ import { BaseGasEstimator } from "./base-gas.js";
 import { createApp } from "./app.js";
 import { PrismaPairingStore } from "./pairings.js";
 import { createAuth } from "./auth.js";
-import { cloudflareMail } from "./email.js";
+import { cloudflareMail, noMail } from "./email.js";
+import { Invitations } from "./invitations.js";
 import { hasFullAccessKey } from "./near-auth.js";
 import { BetterAuthGateway } from "./auth-gateway.js";
 import { loadEnv } from "./env.js";
@@ -56,6 +57,12 @@ const gasEstimator = BaseGasEstimator.fromRpc(baseSepolia(env), {
   maxFeePerGas: BigInt(env.BASE_TX_MAX_FEE_PER_GAS_CAP_WEI),
   maxPriorityFeePerGas: BigInt(env.BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI),
 });
+// Rate limits and daily quotas, counted in PostgreSQL: shared by every API machine, kept across restarts (A-12).
+const quota = new PrismaQuota(prisma);
+const mail = env.CLOUDFLARE_EMAIL_TOKEN && env.CLOUDFLARE_ACCOUNT_ID
+  ? cloudflareMail({ accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_EMAIL_TOKEN, from: env.EMAIL_FROM })
+  : undefined;
+const invitations = new Invitations(prisma, { send: mail ?? noMail, consoleUrl: env.CONSOLE_ORIGIN, quota });
 const auth = new BetterAuthGateway(createAuth(env, prisma, {
   recipient: new URL(env.CONSOLE_ORIGIN).host,
   // An unknown account has no key; any other RPC failure is thrown, so sign-in says NEAR is not answering.
@@ -72,9 +79,7 @@ const auth = new BetterAuthGateway(createAuth(env, prisma, {
     () => true,
     (error: unknown) => !/does not exist|UNKNOWN_ACCOUNT/i.test(error instanceof Error ? error.message : String(error)),
   ),
-}, env.CLOUDFLARE_EMAIL_TOKEN && env.CLOUDFLARE_ACCOUNT_ID
-  ? cloudflareMail({ accountId: env.CLOUDFLARE_ACCOUNT_ID, token: env.CLOUDFLARE_EMAIL_TOKEN, from: env.EMAIL_FROM })
-  : undefined), prisma);
+}, mail, invitations), prisma);
 const agentProvisioning = new AgentProvisioningService(
   prisma,
   near,
@@ -236,8 +241,6 @@ function relayOutcome(outcome: { transaction_outcome: { id: string }; receipts_o
 
 // Owner actions: the owners' signed delegates, relayed by Euthyna's relayer, which pays the gas.
 const ownerReads = chequeChain((method, params) => near.proxyRpc(method, params));
-// Rate limits and daily quotas, counted in PostgreSQL: shared by every API machine, kept across restarts (A-12).
-const quota = new PrismaQuota(prisma);
 const ownerActions = new OwnerActions(prisma, {
   async view<T>(account: string, method: string, args: Record<string, unknown>, finality: "final" | "optimistic" = "final") {
     const result = await near.proxyRpc<{ result?: number[]; error?: string }>("query", {
@@ -305,6 +308,7 @@ const publicAccounts = new PrismaAccounts(
 const app = createApp({
   quota,
   people: new People(prisma),
+  invitations,
   onlyViaCloudflare: env.ONLY_VIA_CLOUDFLARE === "true",
   publicApi: {
     keys: new PrismaIntegratorKeys(prisma),
