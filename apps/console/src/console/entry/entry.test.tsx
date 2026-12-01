@@ -305,11 +305,15 @@ describe("settings", () => {
       "POST /v1/console/people": { data: [] },
     });
     wrap(<SettingsPage />, "/settings");
-    // Ana by her name; her address once, short, with a button that copies the whole.
-    await waitFor(() => expect(screen.getByText("Ana")).toBeTruthy());
-    expect(screen.getAllByText("0xAbC0…0001")).toHaveLength(1);
+    // Ana by her name; a click shows her wallets, each short, with a button that copies the whole.
+    await waitFor(() => expect(screen.getByRole("button", { name: "Ana" })).toBeTruthy());
+    expect(screen.queryByText("0xAbC0…0001")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ana" }));
+    expect(screen.getAllByText("0xAbC000…0001")).toHaveLength(1);
     expect(screen.getByRole("button", { name: "Copy 0xAbC0000000000000000000000000000000000001" })).toBeTruthy();
-    expect(screen.getByText("You")).toBeTruthy();
+    expect(screen.getAllByText("You").length).toBeGreaterThan(0);
+    // Her name is hers to change, from Settings.
+    expect((screen.getByPlaceholderText("Ana Ruiz") as HTMLInputElement).value).toBe("Ana");
     expect(screen.getByText("MacBook")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("0x… · name.near · Solana address"), { target: { value: "lina.near" } });
     fireEvent.click(screen.getByRole("button", { name: "Add person" }));

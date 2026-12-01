@@ -7,9 +7,10 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { peopleApi, type Person } from "./SettingsPage.js";
+import { PersonDetails, identityKeys, nameOf } from "../people.js";
 import { useAccounts } from "../account-context.js";
 import { consoleApi, proposed, type Account, type Agent, type Check, type Role } from "../api.js";
-import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tabs, Tag, Verdict, short, when } from "../ui.js";
+import { Address, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tabs, Tag, Verdict, networkName, short, when } from "../ui.js";
 
 export type Member = {
   key: string;
@@ -22,6 +23,7 @@ export type Member = {
   roles: Array<{ account: Account; role: string }>;
   authority: string[];
   agentRecord?: { account: Account; agent: Agent };
+  person?: Person;
 };
 
 /** Who holds what, from the accounts' roles and owners: nothing here is the console's own record. */
@@ -33,7 +35,7 @@ export function personAddress(person: Pick<Person, "wallets">): string | null {
 }
 
 export function buildMembers(input: {
-  people: Array<{ id: string; nearAccountId: string | null; name: string | null; role: string }>;
+  people: Array<{ id: string; nearAccountId: string | null; name: string | null; role: string; addresses?: string[]; person?: Person }>;
   accounts: Array<{ account: Account; agents: Agent[]; roles: Role[]; owners: string[] }>;
 }): Member[] {
   const holders = new Map<string, Array<{ account: Account; role: string }>>();
@@ -48,13 +50,14 @@ export function buildMembers(input: {
       }
     }
   }
-  const authorityOf = (address: string | null) => {
-    if (!address) return [];
+  const authorityOf = (address: string | string[] | null) => {
+    const addresses = (Array.isArray(address) ? address : address ? [address] : []).map((item) => (item.startsWith("evm:") ? item.toLowerCase() : item));
+    if (!addresses.length) return [];
     const lines: string[] = [];
-    const owned = input.accounts.filter(({ owners }) => owners.includes(address)).map(({ account }) => account.name);
+    const owned = input.accounts.filter(({ owners }) => owners.some((owner) => addresses.includes(owner.startsWith("evm:") ? owner.toLowerCase() : owner))).map(({ account }) => account.name);
     if (owned.length) lines.push(`Owner · ${owned.join(", ")}`);
-    const approves = approvers.get(address);
-    if (approves?.size) lines.push(`Co-signs · ${[...approves].join(", ")}`);
+    const approves = new Set(addresses.flatMap((item) => [...(approvers.get(item) ?? [])]));
+    if (approves.size) lines.push(`Co-signs · ${[...approves].join(", ")}`);
     return lines;
   };
   const people: Member[] = input.people.map((person) => ({
@@ -63,8 +66,9 @@ export function buildMembers(input: {
     agent: false,
     address: person.nearAccountId,
     sub: person.role,
-    roles: person.nearAccountId ? holders.get(person.nearAccountId) ?? [] : [],
-    authority: authorityOf(person.nearAccountId),
+    roles: (person.addresses ?? (person.nearAccountId ? [person.nearAccountId] : [])).flatMap((address) => holders.get(address) ?? []),
+    authority: authorityOf(person.addresses ?? person.nearAccountId),
+    ...(person.person ? { person: person.person } : {}),
   }));
   const agents: Member[] = input.accounts.flatMap(({ account, agents }) =>
     agents.map((agent) => ({
@@ -101,7 +105,7 @@ export function TryCall({ account, agent }: { account: Account; agent: Agent }) 
         <Field label="Network">
           <select value={network} onChange={(event) => setNetwork(event.target.value)}>
             {networks.map((wallet) => (
-              <option key={wallet.network}>{wallet.network}</option>
+              <option key={wallet.network} value={wallet.network}>{networkName(wallet.network)}</option>
             ))}
           </select>
         </Field>
@@ -207,7 +211,7 @@ export function MembersPage() {
   const members = useMemo(
     () =>
       buildMembers({
-        people: (people.data?.data ?? []).map((person) => ({ id: person.id, nearAccountId: personAddress(person), name: person.name, role: person.role })),
+        people: (people.data?.data ?? []).map((person) => ({ id: person.id, nearAccountId: personAddress(person), name: nameOf(person) ?? (person.wallets[0] ? short(person.wallets[0].id, 6) : person.name), role: person.role, addresses: identityKeys(person), person })),
         accounts: accounts.map((account, index) => ({
           account,
           agents: agents[index]?.data?.data ?? [],
@@ -264,8 +268,9 @@ export function MembersPage() {
                       <td>
                         <button type="button" onClick={() => setSelected(member.key)} style={{ all: "unset", cursor: "pointer", display: "flex", flexDirection: "column", gap: 4 }}>
                           <span className="kl-row">
-                            <strong style={{ fontWeight: 500, color: "var(--text)" }}>{member.name}</strong>
+                            <strong className="kl-ellipsis" title={member.name} style={{ fontWeight: 500, color: "var(--text)", maxWidth: 320 }}>{member.name}</strong>
                             {member.agent ? <Tag>Agent</Tag> : null}
+                            {member.person?.you ? <Tag>You</Tag> : null}
                           </span>
                           <span className="kl-sub">{member.sub}</span>
                         </button>
@@ -285,14 +290,14 @@ export function MembersPage() {
           ) : current.agentRecord ? (
             <>
               <div className="kl-card-body" style={{ borderBottom: "1px solid var(--border)" }}>
-                <span className="kl-code">{current.address}</span>
+                {current.address ? <Address value={current.address} keep={8} /> : null}
                 <span className="kl-small kl-muted">{`Added ${when(current.agentRecord.agent.created_at)} · ${current.agentRecord.agent.status}`}</span>
               </div>
               <AgentPanel account={current.agentRecord.account} agent={current.agentRecord.agent} roles={roles[accounts.indexOf(current.agentRecord.account)]?.data?.data ?? []} />
             </>
           ) : (
             <div className="kl-card-body">
-              <span className="kl-code">{current.address ? short(current.address, 18) : "No NEAR account linked"}</span>
+              <PersonDetails person={current.person ?? null} {...(current.address ? { address: current.address } : {})} />
               <span className="kl-label">Roles</span>
               {current.roles.length ? current.roles.map((held) => <span key={`${held.account.id}:${held.role}`} className="kl-chip">{`${held.account.name} · ${held.role}`}</span>) : <span className="kl-small kl-muted">No role: this person acts through the owners only.</span>}
               <span className="kl-label">Authority</span>

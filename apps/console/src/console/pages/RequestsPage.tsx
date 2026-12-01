@@ -3,6 +3,7 @@
  * a co-signature or its delay), and what would change who holds authority (owner actions waiting
  * for the owners' signatures, applied after the account's delay).
  */
+import { PersonName } from "../people.js";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -40,6 +41,12 @@ function ChangeRow({ action, accountName }: { action: Action; accountName: strin
           <strong>{action.summary}</strong>
         </span>
         <span className="kl-sub">{`${accountName} · proposed ${when(action.created_at)} · expires ${when(action.expires_at)}`}</span>
+        {action.signatures.length ? (
+          <span className="kl-row kl-small">
+            <span className="kl-muted">Signed by</span>
+            {action.signatures.map((signature) => <PersonName key={signature.owner_id} address={signature.owner_id} />)}
+          </span>
+        ) : null}
         {lines.length ? (
           <span className="kl-small kl-muted" aria-label="The action in clear">
             {lines.join(" · ")}

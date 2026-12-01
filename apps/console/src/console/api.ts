@@ -120,6 +120,9 @@ export type AccountOwnerProof =
 /** A new account's first owner action, signed once at creation: its wallets' networks and, if chosen, a kit. */
 export type AccountSetup = { networks: string[]; kit?: { id: string; profile: string; parameters: Record<string, unknown> } };
 
+/** A vault version published on Nomos, newest first, numbered from 1. */
+export type VaultVersion = { number: number; code_hash: string; size: number; notes: string; published_at: string };
+
 export type Kit = { id: string; name: string; description: string; networks: string[]; roles: { name: string; summary: string }[]; parameters: Record<string, unknown> };
 export type Payee = { address: string; label: string };
 export type Check = { allowed: boolean; role?: string | null; reason: string | null; refused_by?: string | null; requires_delay: boolean; requires_cosign: boolean; wallet_busy: boolean };
@@ -164,6 +167,7 @@ export const consoleApi = {
   putRoleRaw: (accountId: string, name: string, raw: unknown) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "PUT", body: json(raw), idempotent: true }),
   deleteRole: (accountId: string, name: string) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "DELETE", idempotent: true }),
   kits: () => call<{ data: Kit[] }>("/kits"),
+  vaultVersions: () => call<{ data: VaultVersion[] }>("/vault-versions"),
   /** The protocol registry: this server's network (`own`), or every network's. */
   protocols: (scope: "own" | "all" = "own") => call<{ data: RegistryEntry[] }>(scope === "all" ? "/protocols?network=all" : "/protocols"),
   applyKit: (accountId: string, kitId: string, profile: string, parameters: Record<string, unknown>) => call<Action>(`/accounts/${enc(accountId)}/kits/${enc(kitId)}`, { method: "PUT", body: json({ profile, parameters }), idempotent: true }),

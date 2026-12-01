@@ -11,8 +11,9 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { useAccounts } from "../account-context.js";
 import { consoleApi, proposed, type Account, type Action, type Kit, type Role, type RoleBlocksInput } from "../api.js";
-import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, duration, short } from "../ui.js";
+import { Button, Card, Empty, ErrorLine, Field, Loading, PageHead, duration, networkName, short } from "../ui.js";
 import { TryCall } from "./MembersPage.js";
+import { KitCard } from "./kit-form.js";
 import { PROTOCOL_TITLES, ProtocolBlockFields, newProtocolBlock, protocolBlockInput, type ProtocolDraft } from "./protocol-blocks.js";
 import { EVM_CALL_TITLE, EvmCallFields, REGISTRY_TITLE, RegistryBlockFields, RegistryPicker, evmCallBlockInput, newEvmCall, registryBlockInputs, type EvmCallDraft, type RegistryDraft } from "./registry-blocks.js";
 import { CHAINS, type RegistryEntry } from "@euthyna/sdk/protocols";
@@ -23,7 +24,7 @@ const tokenName = (address: string) => TOKENS.find((token) => token.address.toLo
 /** A RoleView permission as the SDK's `describePermission` reads chain permissions. */
 export function permissionLines(evm: Role["evm"][number]): { title: string; rules: string[] } {
   const chainId = Number(evm.network.replace(/^eip155:/, ""));
-  if (chainId !== BASE_SEPOLIA.chainId) return { title: `${evm.function ?? "any function"} on ${evm.target} (${evm.network})`, rules: [`${evm.conditions.length} condition(s)`] };
+  if (chainId !== BASE_SEPOLIA.chainId) return { title: `${evm.function ?? "any function"} on ${evm.target} (${networkName(evm.network)})`, rules: [`${evm.conditions.length} condition(s)`] };
   const bytes = (hex: string) => Array.from({ length: (hex.length - 2) / 2 }, (_, index) => parseInt(hex.slice(2 + index * 2, 4 + index * 2), 16));
   const permission: Permission = { chain_id: chainId, target: bytes(evm.target), selector: evm.function ? bytes(evm.function) : null, conditions: evm.conditions as Permission["conditions"], allow_value: evm.allow_value };
   try {
@@ -52,39 +53,6 @@ function RoleCard({ account, role }: { account: Account; role: Role }) {
       <div className="kl-kv"><span>Safeguards</span><b className="kl-small">{[role.delay ? `above ${role.delay.above}: waits ${duration(role.delay.seconds)}` : null, role.co_sign ? `above ${role.co_sign.above}: ${role.co_sign.role} co-signs` : null, role.velocity ? `${role.velocity.limit} per ${duration(role.velocity.window_seconds)}` : null].filter(Boolean).join(" · ") || "None"}</b></div>
       <div className="kl-kv"><span>Held by</span><b>{holders.length ? holders.map((member) => `${short(member.account, 14)}${member.kind === "agent" ? " (agent)" : ""}`).join(", ") : "Nobody"}</b></div>
       <div className="kl-kv"><span>Account</span><b>{account.name}</b></div>
-    </Card>
-  );
-}
-
-function KitCard({ account, kit }: { account: Account; kit: Kit }) {
-  const queryClient = useQueryClient();
-  const [profile, setProfile] = useState(kit.id);
-  const [parameters, setParameters] = useState("{}");
-  const apply = useMutation({
-    mutationFn: () => consoleApi.applyKit(account.id, kit.id, profile, JSON.parse(parameters) as Record<string, unknown>),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["c-actions", account.id] }),
-  });
-  return (
-    <Card title={kit.name} meta={kit.networks.join(" · ")}>
-      <div className="kl-card-body">
-        <span className="kl-small">{kit.description}</span>
-        {kit.roles.map((role) => <span key={role.name} className="kl-small kl-muted">{`${role.name}: ${role.summary}`}</span>)}
-        <div className="kl-fields">
-          <Field label="Profile name" hint={`Creates ${kit.roles.map((role) => `${profile}-${role.name}`).join(", ")}`}>
-            <input value={profile} onChange={(event) => setProfile(event.target.value)} pattern="^[a-z0-9_-]{1,32}$" />
-          </Field>
-        </div>
-        <Field label="Parameters (JSON)" hint={`Fields: ${Object.keys((kit.parameters.properties as Record<string, unknown> | undefined) ?? {}).join(", ") || "none"}`}>
-          <textarea rows={4} value={parameters} onChange={(event) => setParameters(event.target.value)} spellCheck={false} />
-        </Field>
-        <span className="kl-row">
-          <Button size="small" disabled={apply.isPending} onClick={() => apply.mutate()}>
-            Propose this kit
-          </Button>
-        </span>
-        <ErrorLine error={apply.error} />
-        {apply.data ? <p className="kl-notice">{proposed(apply.data)}</p> : null}
-      </div>
     </Card>
   );
 }

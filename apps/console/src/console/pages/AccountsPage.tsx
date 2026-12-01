@@ -3,11 +3,63 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 
 import { useAccounts } from "../account-context.js";
-import { consoleApi, type Account } from "../api.js";
-import { Address, Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, networkName, short, when } from "../ui.js";
+import { consoleApi, type Account, type VaultVersion } from "../api.js";
+import { PersonName } from "../people.js";
+import { Address, Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, networkName, when } from "../ui.js";
 
 function status(account: Account) {
   return account.status === "active" ? <Verdict kind="pass">Active</Verdict> : account.status === "paused" ? <Verdict kind="deny">Paused</Verdict> : <Verdict kind="outline">{account.status}</Verdict>;
+}
+
+/** The account's wallets as people read them: every EVM chain shares one address, so they are one line. */
+export function walletLines(wallets: Account["wallets"]): Array<{ key: string; name: string; networks: string[]; address: string | null; status: string }> {
+  const evm = wallets.filter((wallet) => wallet.network.startsWith("eip155:"));
+  const others = wallets.filter((wallet) => !wallet.network.startsWith("eip155:"));
+  const lines: Array<{ key: string; name: string; networks: string[]; address: string | null; status: string }> = [];
+  if (evm.length) {
+    const address = evm.find((wallet) => wallet.address)?.address ?? null;
+    lines.push({ key: "evm", name: "EVM", networks: evm.map((wallet) => networkName(wallet.network)), address, status: address ? "active" : "requested" });
+  }
+  for (const wallet of others) lines.push({ key: wallet.network, name: wallet.label ?? networkName(wallet.network), networks: [], address: wallet.address, status: wallet.status });
+  return lines;
+}
+
+/** The account's code against the published versions: which one it runs, if any. */
+export function versionOf(codeHash: string | null, versions: VaultVersion[] | undefined): { known: VaultVersion | null; latest: boolean } {
+  if (!codeHash || !versions?.length) return { known: null, latest: false };
+  const known = versions.find((version) => version.code_hash === codeHash) ?? null;
+  return { known, latest: Boolean(known && known.number === Math.max(...versions.map((version) => version.number))) };
+}
+
+const SOURCE = "https://github.com/Euthyna-wallets/euthyna/tree/main/contracts/vault";
+
+function VersionLine({ codeHash }: { codeHash: string | null }) {
+  const versions = useQuery({ queryKey: ["c-vault-versions"], queryFn: consoleApi.vaultVersions, staleTime: 600_000, retry: false });
+  const { known, latest } = versionOf(codeHash, versions.data?.data);
+  return (
+    <div className="kl-kv">
+      <span>Version</span>
+      <b className="kl-stack" style={{ gap: 6 }}>
+        {!codeHash ? <span className="kl-muted">Not read yet</span> : known ? (
+          <span className="kl-row">
+            <span>{`Version ${known.number} · ${when(known.published_at)}`}</span>
+            <Verdict kind="pass">Verified</Verdict>
+            {latest ? null : <Verdict kind="outline">A newer version exists</Verdict>}
+          </span>
+        ) : (
+          <span className="kl-row"><span>Unknown version</span><Verdict kind="deny">Not a published build</Verdict></span>
+        )}
+        {known?.notes ? <span className="kl-small kl-muted">{known.notes}</span> : null}
+        <span className="kl-small"><a href={SOURCE} target="_blank" rel="noreferrer">Source code</a>{" · built reproducibly: the same source gives the same code"}</span>
+        {codeHash ? (
+          <details className="kl-details">
+            <summary>Code hash</summary>
+            <span className="kl-code" style={{ overflowWrap: "anywhere" }}>{codeHash}</span>
+          </details>
+        ) : null}
+      </b>
+    </div>
+  );
 }
 
 export function AccountsPage() {
@@ -84,16 +136,26 @@ export function AccountPage() {
         <Card title="Account">
           <div className="kl-kv"><span>Status</span><b>{data.status}</b></div>
           <div className="kl-kv"><span>Vault</span><b className="kl-code">{data.vault}</b></div>
-          <div className="kl-kv"><span>Owners</span><b>{multisig ? "The vault's own multisig" : <>A DAO: <span className="kl-code">{data.multisig}</span>, not managed in this console</>}</b></div>
+          <div className="kl-kv">
+            <span>{owners.data ? `Owners · ${owners.data.threshold} of ${owners.data.owners.length} sign` : "Owners"}</span>
+            <b className="kl-stack" style={{ gap: 6 }}>
+              {!multisig ? <>A DAO, not managed in this console</> : owners.data?.owners.length ? owners.data.owners.map((owner) => (
+                <span key={owner.id}><PersonName address={owner.address} label={owner.label} /></span>
+              )) : owners.isLoading ? "…" : "Not read"}
+            </b>
+          </div>
           {owners.data?.owner_change_delay_seconds !== undefined ? <div className="kl-kv"><span>Owner change delay</span><b>{duration(owners.data.owner_change_delay_seconds)}</b></div> : null}
-          <div className="kl-kv"><span>Code</span><b className="kl-code">{data.code_hash ?? "not read"}</b></div>
+          <VersionLine codeHash={data.code_hash} />
           <div className="kl-kv"><span>Created</span><b>{when(data.created_at)}</b></div>
         </Card>
         <Card title="Wallets">
-          {data.wallets.length === 0 ? <Empty>No wallet requested yet.</Empty> : data.wallets.map((wallet) => (
-            <div key={wallet.network} className="kl-kv">
-              <span title={wallet.network}>{wallet.label ?? networkName(wallet.network)}</span>
-              <b>{wallet.address ? <Address value={wallet.address} /> : wallet.status}</b>
+          {data.wallets.length === 0 ? <Empty>No wallet requested yet.</Empty> : walletLines(data.wallets).map((line) => (
+            <div key={line.key} className="kl-kv">
+              <span className="kl-stack" style={{ gap: 4 }}>
+                <span>{line.name}</span>
+                {line.networks.length ? <span className="kl-small kl-muted">{`Same address on ${line.networks.join(", ")} and every EVM chain`}</span> : null}
+              </span>
+              <b>{line.address ? <Address value={line.address} full /> : line.status === "requested" ? "Being made" : line.status}</b>
             </div>
           ))}
         </Card>

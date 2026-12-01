@@ -12,7 +12,12 @@ import { decodeBase58, SOLANA_PROVIDER_ID, solanaUserEmail } from "./solana-auth
  * Owners of accounts are not chosen here: that is each account's own multisig.
  */
 export type Wallet = { kind: "near" | "evm" | "solana"; id: string };
-export type Person = { id: string; name: string; role: string; wallets: Wallet[]; device_keys: number; signed_in: boolean; you: boolean };
+export type Person = { id: string; name: string; role: string; wallets: Wallet[]; device_keys: number; signed_in: boolean; you: boolean; email: string | null };
+
+/** An email a person proved (a code they received), never a wallet's placeholder address. */
+export function provedEmail(user: { email: string; emailVerified: boolean }): string | null {
+  return user.emailVerified && !user.email.endsWith(".invalid") ? user.email : null;
+}
 
 export class PeopleError extends Error {
   constructor(readonly status: 400 | 403 | 404 | 409 | 422, readonly code: string, message: string) {
@@ -72,6 +77,7 @@ export class People {
           device_keys: member.user.passkeys.length,
           signed_in: member.user.sessions.length > 0,
           you: member.userId === userId,
+          email: provedEmail(member.user),
         };
       });
   }

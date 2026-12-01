@@ -1,6 +1,7 @@
 import { solanaEndpoints } from "./endpoints.js";
 import { baseSepolia } from "./relayer.js";
 import { nearCodeHashReader, PrismaAccounts } from "./public-api/accounts.js";
+import { vaultVersionsView, type VaultVersion } from "./public-api/router.js";
 import { ChainRoles } from "./public-api/roles.js";
 import { OwnerActions } from "./public-api/owner-actions.js";
 import { PublicAgents } from "./public-api/agents.js";
@@ -297,6 +298,7 @@ const app = createApp({
     }, env.NEAR_ACCOUNT_PARENT),
     roles: new ChainRoles(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args)),
     webhooks: new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork),
+    vaultVersions: cachedVaultVersions(() => near.viewFunction<Array<{ code_hash: string; size: number; notes: string; published_at_ns: string }>>(env.NOMOS_ID, "versions")),
     limiter: new MemoryRateLimiter(600, 60_000),
   },
   near,
@@ -347,3 +349,14 @@ const app = createApp({
 serve({ fetch: app.fetch, port: env.PORT }, (info) => {
   console.log(`Euthyna API listening on http://127.0.0.1:${info.port}`);
 });
+
+/** Nomos's versions, read at most every ten minutes: they change only when a version is published. */
+function cachedVaultVersions(read: () => Promise<Array<{ code_hash: string; size: number; notes: string; published_at_ns: string }>>): () => Promise<VaultVersion[]> {
+  let cached: { at: number; versions: VaultVersion[] } | null = null;
+  return async () => {
+    if (cached && Date.now() - cached.at < 600_000) return cached.versions;
+    const versions = vaultVersionsView(await read());
+    cached = { at: Date.now(), versions };
+    return versions;
+  };
+}
