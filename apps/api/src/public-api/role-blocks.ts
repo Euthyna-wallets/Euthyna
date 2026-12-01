@@ -34,7 +34,33 @@ const nearCheck = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("absent") }),
 ]);
 
+const uintText = z.string().regex(/^\d{1,78}$/);
+const evmValue = z.string().regex(/^(0x[0-9a-fA-F]{2,64}|\d{1,78}|true|false)$/);
+type EvmArgInput = "pass" | "vault" | "budget" | { eq: string } | { oneOf: string[] } | { lte: string } | { gt: string } | { tuple: EvmArgInput[] };
+const evmArg: z.ZodType<EvmArgInput> = z.lazy(() => z.union([
+  z.enum(["pass", "vault", "budget"]),
+  z.strictObject({ eq: evmValue }),
+  z.strictObject({ oneOf: z.array(evmValue).min(1).max(32) }),
+  z.strictObject({ lte: uintText }),
+  z.strictObject({ gt: uintText }),
+  z.strictObject({ tuple: z.array(evmArg).min(1).max(16) }),
+]));
+
+/** EVM chains of each network, for `evm-call` blocks: a role never names another network's chain. */
+const MAINNET_CHAINS = new Set([1, 10, 137, 8453, 42161, 999]);
+
 const block = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("evm-call"),
+    chainId: z.number().int().positive(),
+    target: evmAddress,
+    signature: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*\(.*\)$/).max(512),
+    args: z.array(evmArg).max(16),
+    value: z.enum(["none", "budget"]).optional(),
+    budget: budget.optional(),
+    budgetDecimals: z.number().int().min(0).max(36).optional(),
+    approve: evmAddress.optional(),
+  }),
   z.strictObject({ kind: z.literal("payments"), token: evmAddress, recipients: z.array(z.strictObject({ address: evmAddress, label })).min(1).max(32), budget }),
   z.strictObject({
     kind: z.literal("swap"),
@@ -131,12 +157,21 @@ export const roleBlocksSchema = z.strictObject({
 });
 
 const PROTOCOL_KINDS = new Set(["near-call", "solana-program", "hyperliquid"]);
+/** Blocks that name their own chain and contracts: usable on any network. */
+const SELF_CONTAINED = new Set(["evm-call", "near-call", "solana-program", "hyperliquid"]);
 
 export type RoleBlocks = z.output<typeof roleBlocksSchema>;
 
 export function roleBlocksChanges(name: string, input: RoleBlocks, network: ServerNetwork): RuleChange[] {
-  // The blocks name Base Sepolia's tokens and protocols: the only chain profile the SDK has today.
-  if (network !== "testnet") throw new ApiError(400, "invalid_request", "Roles written as blocks are not available on this network yet");
+  // The other blocks name Base Sepolia's tokens and protocols: the only chain profile the SDK has.
+  if (network !== "testnet" && !input.blocks.every((b) => SELF_CONTAINED.has(b.kind))) {
+    throw new ApiError(400, "invalid_request", "On this network, write roles with contract calls (evm-call, near-call, solana-program) or from the protocol registry");
+  }
+  for (const b of input.blocks) {
+    if (b.kind === "evm-call" && MAINNET_CHAINS.has(b.chainId) !== (network === "mainnet")) {
+      throw new ApiError(400, "invalid_request", `chain ${b.chainId} is not on this server's network (${network})`);
+    }
+  }
   if (input.co_sign && input.co_sign.role === name) throw new ApiError(400, "invalid_request", "co_sign.role: another role than this one");
   let changes: RuleChange[];
   try {

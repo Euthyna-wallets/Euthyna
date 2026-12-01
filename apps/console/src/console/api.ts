@@ -1,3 +1,4 @@
+import type { RegistryEntry } from "@euthyna/sdk/protocols";
 /**
  * The public API (api/openapi.yaml) as the console reaches it: under `/v1/console/api`, with the
  * signed-in member's session. Every write takes an Idempotency-Key, so a retried click proposes
@@ -163,6 +164,8 @@ export const consoleApi = {
   putRoleRaw: (accountId: string, name: string, raw: unknown) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "PUT", body: json(raw), idempotent: true }),
   deleteRole: (accountId: string, name: string) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "DELETE", idempotent: true }),
   kits: () => call<{ data: Kit[] }>("/kits"),
+  /** The protocol registry: this server's network (`own`), or every network's. */
+  protocols: (scope: "own" | "all" = "own") => call<{ data: RegistryEntry[] }>(scope === "all" ? "/protocols?network=all" : "/protocols"),
   applyKit: (accountId: string, kitId: string, profile: string, parameters: Record<string, unknown>) => call<Action>(`/accounts/${enc(accountId)}/kits/${enc(kitId)}`, { method: "PUT", body: json({ profile, parameters }), idempotent: true }),
   payees: (accountId: string) => call<{ data: Payee[] }>(`/accounts/${enc(accountId)}/payees`),
   addPayee: (accountId: string, payee: Payee) => call<Action>(`/accounts/${enc(accountId)}/payees`, { method: "POST", body: json(payee), idempotent: true }),

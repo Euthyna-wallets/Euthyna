@@ -345,6 +345,17 @@ describe("public API v1", () => {
     expect(actions.created.at(-1)?.changes).toEqual([{ RevokeMembership: { role: "ops-base", member: "agent-1.testnet" } }, { RevokeMembership: { role: "ops-solana", member: "agent-1.testnet" } }]);
   });
 
+  it("serves the protocol registry of its network, or all of it", async () => {
+    const { call, reader } = await setup();
+    const own = (await (await call("/protocols", { key: reader })).json()) as { data: unknown[] };
+    expect(own.data).toEqual([]);
+    const all = (await (await call("/protocols?network=all", { key: reader })).json()) as { data: Array<{ id: string; chains: string[] }> };
+    expect(all.data.map((entry) => entry.id)).toEqual(expect.arrayContaining(["aave-v3", "lido", "jito", "meta-pool"]));
+    expect(all.data.find((entry) => entry.id === "jito")!.chains).toEqual(["solana:mainnet"]);
+    expect((await call("/protocols?network=mainnet", { key: reader })).status).toBe(400);
+    expect((await call("/protocols")).status).toBe(401);
+  });
+
   it("lists the kits and applies one as a profile through the owners", async () => {
     const { call, admin, reader, actions } = await setup();
     const kits = (await (await call("/kits", { key: reader })).json()) as { data: { id: string; roles: { name: string }[]; parameters: { type: string } }[] };
