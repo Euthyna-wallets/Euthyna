@@ -197,25 +197,47 @@ new seed generated in the keystore's TEE, a new Noah key. The earlier project
 | API env | `BANK_SIGNER_URL`, `BANK_SIGNER_HASH`, `BANK_SIGNER_BOX_KEY`, `BANK_SIGNER_PROJECT=euthyna-bank.testnet/bank-signer`, `BANK_SIGNER_SECRETS_OWNER=euthyna-bank.testnet`, `BANK_SIGNER_SECRETS_PROFILE=noah`, `BANK_SIGNER_OUTLAYER_ID=outlayer.testnet` |
 | Vault version | the accounts' vaults run the published vault (`docs/registry.md`), whose bank module is the first version's |
 
-**Setup state (2026-12-01).** Done:
+**Setup state (2026-12-01).**
 
 | Step | Reference |
 | --- | --- |
 | Noah sandbox API key created in the Business Dashboard with the enclave's P-256 key attached, so only the enclave can use it (every request is signed) | key kept in the operator's `~/.ops.env` only |
 | `ops.mjs partner-key`: the key stored in profile `noah` of `euthyna-bank.testnet/bank-signer` | NEAR receipt `GUHbrAjkiFbV1bCw4uDt8JdFo1a4zd7XDQAPHw7ENyzr` |
 | `ops.mjs lock`: the row opens for the vaults and build `917d2ce9…` only; the setup reader no longer reads it | NEAR `2tnkHhFmfz4JXGykPaVVoEeT3RUoaMnuCdmPVMRJs6YT` (receipts `Af8vq7Hn…FfM`, `HRYvmTS9…QTm`) |
-| A V2 account made through the API (SIWE owner, `proof: "setup"`), its Base and Solana wallets active | vault `bank-e2e-mx50stqz.euthyna-accounts.testnet`, Base Sepolia `0xC243D89B52699392629da5120eECef08a71780e1` |
-| Its holder onboarding started (`POST …/bank/onboarding`): Noah's hosted page, then Sumsub's | customer `eut-` + sha256(vault) |
+| Noah's sandbox business: verification model `RegulatedReliance` (Noah's sandbox default; found so, left so) | |
+| The API (`euthyna-api`): `NOAH_VERIFICATION=reliance` (Fly secret), see "Sandbox verification" below | PR #326 |
 
-Not done: the holder's verification. Noah documents no automatic approval in sandbox for hosted
-onboarding (`POST /sandbox/verification-model` only switches between `Standard` and
-`RegulatedReliance`), and Sumsub's sandbox, though it runs "no real checks", still reads the
-identity document: a made-up image is refused ("difficult to read"). Two ways forward, both outside
-the code: a person finishes the hosted page with a real or Sumsub-provided test document, or the
-operator switches the sandbox business to `RegulatedReliance` and creates the customer with
-`PUT /customers/{id}` (business data, `upsertBusiness`) using the API's own Noah key, then back to
-`Standard`. Until then IBAN, simulated deposit, payouts, sealed payee, `bank-payout` role and the
-refusals are not exercised on a V2 account (the first version's run above covers them).
+**Sandbox verification.** Noah documents no automatic approval of its hosted KYC/KYB in the
+sandbox, and Sumsub's sandbox still reads the identity document. So a sandbox server may set
+`NOAH_VERIFICATION=reliance`: the console's **Simulate verification** (individual or business)
+asks for nothing, and the API creates the holder under the reliance model
+(`PUT /customers/{id}`) from fictitious test data it generates (`sandboxHolder`: "Sandbox Tester",
+"Sandbox Test Company", `SANDBOX-…` numbers, a test address); Noah's sandbox approves it at once.
+The bank view says `verification_mode: "simulated"`. The server refuses to start with it on Noah's
+production API; `hosted` (Noah's page) is the default everywhere else.
+
+**End to end on a V2 account (testnet, 2026-12-01).** A V2 account made through the API (SIWE
+owner, `proof: "setup"`): vault `bank-e2e-mx50stqz.euthyna-accounts.testnet`, Base Sepolia wallet
+`0xC243D89B52699392629da5120eECef08a71780e1`, one owner (EVM).
+
+| Step | Result | Reference |
+| --- | --- | --- |
+| Holder (reliance, fictitious business) | `Approved` | customer `eut-c0014647…3f3d` |
+| IBAN, Base rail | `MT22 CFTE …` (sandbox), settles as EURC_TEST in the account's wallet | |
+| Simulated SEPA transfer of 50 EUR | 51.67 EURC_TEST in the wallet | Base Sepolia `0x9811567d6431044426b06d280a720ad198cefa4b6a3884df5e0a52f1e11583be` |
+| Owners turn payouts on (`SetBankConfig`, box key, signer source) | executed after the rule delay | NEAR `GS1Mu2JB3yQGK2VLd337wwbxeT7WEBB1byzisJ6PR3o8` |
+| Owners vote a sealed SEPA payee (#1, "Atelier Test") | executed after the rule delay | NEAR `5zSiRmyT2HkJvd2o7sxbnBC4jNGc4eWx9o4Ug9Dg6VUP` |
+| Role `bank-payout`: 10 EUR a day, 8 EUR a payout; an agent granted it | executed | NEAR `9aE45wX3pjfgnQEfv5tgzNAWt7hTCTed2uzKNj8Wp58`, `uXrEXRrjbUVHhTEFeCVp2y7DSMkUVj4P6nbM1vs6rpT` |
+| Refused: the agent pays payee #2, never voted | `ERR_PERMISSION_DENIED:BeneficiaryNotAllowed` | NEAR receipt `HJkDboKNMj11UTyXXt3yzQCbZKYoZq48fu5imqNuihpJ` |
+| Refused: 9 EUR, above the 8 EUR a payout | `ERR_MAX_PER_PAYOUT` (`check_bank_payout`) | |
+| The agent pays payee #1 6 EUR | **failed in the enclave**: Noah answered 404 on `/v1/transactions/sell/prepare`; the vault recorded `Failed` and gave the budget back | NEAR `4AccWqh94dc2i7rzBRpJnpKBAMBwiUGJ314ELtEeFiVh` (second try) |
+
+Open: the enclave's Noah key does not see the customer the API created (the API's own key, with
+the same request, gets past the customer and the channel). The two keys look like two different
+Noah sandbox businesses: the enclave's key must belong to the business of the API's key (or the
+reverse), then `ops.mjs partner-key` again. Until then a payout and the over-budget refusal
+(which needs a first payout to have spent the budget) are not shown on a V2 account; the first
+version's run above shows both.
 
 ## Limits
 
