@@ -131,7 +131,8 @@ describe.skipIf(!databaseUrl)("PaymentService concurrency", () => {
     currentOperation = operation(`0x${"11".repeat(32)}`, "INV-CONCURRENT");
     const near = {
       getOperation: async () => currentOperation,
-      viewFunction: async () => ({ address: null }),
+      // The vault answers each view by method: the payee list is a list.
+      viewFunction: async (_account: string, method: string) => (method === "get_address_list" ? [] : { address: null }),
     } as unknown as NearClient;
     service = new PaymentService(prisma, near, registry, {
       quote: async () => ({

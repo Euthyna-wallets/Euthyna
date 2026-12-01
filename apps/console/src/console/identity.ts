@@ -114,15 +114,25 @@ async function solanaSign(text: string): Promise<Uint8Array> {
   return output.signature;
 }
 
+/** Shown when Euthyna does not answer (network, deploy, 5xx): nothing about the person's wallet. */
+export const UNREACHABLE = "Could not reach Euthyna. Try again in a moment.";
+
+/** The error to show for a failed sign-in step: the server's own words for a refusal, else that it could not be reached. */
+export function signInError(status: number | undefined, message: string | undefined, refused = "Sign-in refused"): Error {
+  if (status === undefined || status === 0 || status >= 500) return new Error(UNREACHABLE);
+  return new Error(message || refused);
+}
+
 async function authPost<T>(path: string, body: unknown): Promise<T> {
   const response = await fetch(`${API_BASE}/api/auth${path}`, {
     method: "POST",
     credentials: "include",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-  });
+  }).catch(() => null);
+  if (!response) throw new Error(UNREACHABLE);
   const payload = (await response.json().catch(() => ({}))) as { message?: string } & T;
-  if (!response.ok) throw new Error(payload.message ?? `Sign-in refused (${response.status})`);
+  if (!response.ok) throw signInError(response.status, payload.message);
   return payload;
 }
 
@@ -141,8 +151,8 @@ export async function signInNear(): Promise<void> {
 export async function signInEvm(): Promise<void> {
   const address = await evmAddress();
   const chainId = Number.parseInt(String(await (await ethereum()).request({ method: "eth_chainId" })), 16) || 1;
-  const nonce = await authClient.siwe.nonce({});
-  if (nonce.error || !nonce.data) throw new Error(nonce.error?.message ?? "No sign-in nonce");
+  const nonce = await authClient.siwe.nonce({}).catch(() => null);
+  if (!nonce || nonce.error || !nonce.data) throw signInError(nonce?.error?.status, nonce?.error?.message);
   const message = createSiweMessage({
     domain: window.location.host,
     address,
@@ -154,8 +164,9 @@ export async function signInEvm(): Promise<void> {
     issuedAt: new Date(),
   });
   const signature = (await (await ethereum()).request({ method: "personal_sign", params: [message, address] })) as string;
-  const verified = await authClient.siwe.verify({ message, signature });
-  if (verified.error) throw new Error(verified.error.message ?? "Sign-in refused");
+  const verified = await authClient.siwe.verify({ message, signature }).catch(() => null);
+  if (!verified) throw new Error(UNREACHABLE);
+  if (verified.error) throw signInError(verified.error.status, verified.error.message);
   remember("evm");
 }
 
