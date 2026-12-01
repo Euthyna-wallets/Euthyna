@@ -6,6 +6,7 @@ mod foreign;
 pub mod near_tokens;
 pub mod owners;
 pub mod recovery;
+pub mod signers;
 pub mod solana;
 mod sponsored;
 mod types;
@@ -1768,6 +1769,10 @@ impl Vault {
                 owners::store_owners(&owners);
                 env::log_str("OMNIROLES_OWNERS_SET");
             }
+            RuleChange::SetOwnersWithAgents { owners, agents } => {
+                owners::store_owners_with_agents(&owners, &agents);
+                env::log_str("OMNIROLES_OWNERS_SET");
+            }
             RuleChange::SetOwnerDelay { seconds } => owners::store_delay(seconds.0),
             RuleChange::SetRecovery { recovery } => recovery::store_settings(recovery),
             RuleChange::SetRuleDelay { seconds } => {
@@ -1968,6 +1973,7 @@ impl Vault {
             }
             // Only `owner_act` queues these, behind the owners' delay: never `queue_rule_change`.
             RuleChange::SetOwners { .. }
+            | RuleChange::SetOwnersWithAgents { .. }
             | RuleChange::SetOwnerDelay { .. }
             | RuleChange::SetRecovery { .. } => env::panic_str("ERR_OWNER_CHANGE_BY_OWNER_ACT"),
             RuleChange::SetRuleDelay { seconds } => {
@@ -2325,3 +2331,5 @@ fn signature_matches(
 mod bank_tests;
 #[cfg(test)]
 mod onchain_tests;
+#[cfg(test)]
+mod signer_tests;

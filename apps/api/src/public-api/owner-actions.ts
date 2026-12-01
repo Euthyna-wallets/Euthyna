@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { canonicalSigner, evmSignature, passkeySignature, signerKind, signerProofChallenge, signRequest, verifyApproval, fromBase64 as bytesOfBase64, type Approval, type SignRequest } from "@euthyna/sdk/owner-actions";
 
 import type { PrismaClient } from "@euthyna/db";
 import { PROPOSAL_MARKER, proposalArgs, type RuleChange, type VaultCall } from "@euthyna/sdk/roles";
@@ -243,15 +244,45 @@ export type MultisigAction =
   | { SetOwners: { owners: { owners: string[]; threshold: number } } }
   | { SetOwnerDelay: { seconds: string } }
   | { SetRecovery: { recovery: RecoverySettings | null } }
-  | "CancelRecovery";
+  | "CancelRecovery"
+  | { SetOwnersWithAgents: { owners: VaultOwners; agents: { agents: string[]; agents_alone: boolean } } };
 export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
 export type RecoverySettings = { guardians: Guardian[]; threshold: number; delay_seconds: string };
 type MultisigProposal = {
-  multisig: { action_id: string; expires_at_ns: string; action: MultisigAction; approvals: { public_key: string; signature: string }[] };
+  multisig: { action_id: string; expires_at_ns: string; action: MultisigAction; approvals: StoredApproval[] };
 };
 type VaultOwners = { owners: string[]; threshold: number };
+/** An owner's approval as kept until relayed; the message is the multisig message unless kept (a passkey: none). */
+type StoredApproval = { public_key: string; signature: string; message?: string; authenticator_data?: string; client_data_json?: string };
+/** A signature as a wallet returns it: base64 (NEAR, Solana, a passkey's raw or DER signature) or 0x hex (EVM). */
+export type SignedApproval = { signature: string; authenticator_data?: string | undefined; client_data_json?: string | undefined };
+
+/** The approval the vault reads, from what `signer`'s wallet returned. */
+export function approvalOf(signer: string, message: string, signed: SignedApproval): Approval {
+  const kind = signerKind(signer);
+  if (kind === "evm") {
+    return { public_key: signer, message, signature: evmSignature(signed.signature.startsWith("0x") ? signed.signature : `0x${Buffer.from(signed.signature, "base64").toString("hex")}`) };
+  }
+  if (kind === "passkey") {
+    if (!signed.authenticator_data || !signed.client_data_json) throw new ApiError(400, "invalid_signature", "A passkey's approval carries its authenticator_data and client_data_json");
+    return { public_key: signer, message: "", signature: passkeySignature(bytesOfBase64(signed.signature)), authenticator_data: signed.authenticator_data, client_data_json: signed.client_data_json };
+  }
+  return { public_key: signer, message, signature: signed.signature };
+}
+
+/** A signer string in its canonical form, or a 400. */
+export function signerOrFail(text: string, what = "signer"): string {
+  try {
+    return canonicalSigner(text);
+  } catch {
+    throw new ApiError(400, "invalid_request", `${what}: ed25519:<base58>, evm:0x<40 hex>, solana:<base58> or passkey:<rp id>:<base64url key>`);
+  }
+}
 
 /** An account whose vault is its own multisig: no DAO, its owners are keys held by the vault. */
+/** When agents alone reach the threshold, owner changes wait at least this long (the vault's rule). */
+export const AGENTS_ALONE_MIN_DELAY_SECONDS = 72 * 3_600;
+
 export const isMultisig = (treasury: { daoAccountId: string; vaultAccountId: string; ownedByVault?: boolean }) =>
   treasury.daoAccountId === treasury.vaultAccountId || treasury.ownedByVault === true;
 
@@ -277,6 +308,15 @@ const MAX_SUSPEND_ROLES = 10;
 const MAX_OWNERS = 20;
 export const OWNER_PROOF_RECIPIENT = "api.euthyna.io";
 /** What a new owner signs (NEP-413) to show it holds its account, for this account only. */
+/** A queued change's id, from hex, as the vault reads it. */
+const queueBytes = (hex: string) => {
+  if (!/^[0-9a-f]{64}$/i.test(hex)) throw new ApiError(400, "invalid_request", "queue_id: 32 bytes, hex");
+  return Array.from(Buffer.from(hex, "hex"));
+};
+
+/** What a guardian's wallet shows with the recovery's challenge. */
+export const recoveryMessage = (accountId: string, challenge: string) => `Euthyna: recover the account ${accountId} (${challenge.slice(0, 16)})`;
+
 export const ownerProofMessage = (owner: string, accountId: string) => `Add ${owner} as an owner of the Euthyna account ${accountId}`;
 /** What each owner signs (NEP-413) so that its key becomes an owner when the vault becomes its own multisig. */
 export const multisigProofMessage = (owner: string, accountId: string) => `Make ${owner}'s key an owner of the Euthyna account ${accountId}`;
@@ -349,11 +389,12 @@ export interface ActionView {
   proposal_id: number | null;
   /**
    * What each owner who has not signed yet signs: a delegate to the multisig, or, when the vault
-   * is its own multisig, a NEP-413 message (recipient the vault, nonce the action's challenge).
+   * is its own multisig, the action's challenge in its wallet's form: a NEP-413 message (NEAR),
+   * EIP-712 typed data (EVM), a text (Solana) or a WebAuthn request (passkey).
    */
   payloads: Array<
     | { owner_id: string; kind: "delegate"; receiver_id: string; actions: ActionCall[] }
-    | { owner_id: string; kind: "message"; message: string; recipient: string; nonce: string }
+    | ({ owner_id: string } & SignRequest)
   >;
   signatures: { owner_id: string; at: string | null }[];
   rule_change: { state: "queued" | "executed" | "vetoed" | "expired"; execute_after: string } | null;
@@ -619,8 +660,7 @@ export class OwnerActions {
       if (status === "awaiting_signatures") {
         const challenge = await this.chain.view<string>(vault, "owner_challenge", { action_id: multisig.action_id, expires_at_ns: multisig.expires_at_ns, action: multisig.action }, "optimistic");
         const message = multisigMessage(row.summary, vault, multisig.action_id);
-        const nonce = Buffer.from(challenge, "hex").toString("base64");
-        payloads = owners.owners.filter((key) => !signed.includes(key)).map((owner_id) => ({ owner_id, kind: "message" as const, message, recipient: vault, nonce }));
+        payloads = owners.owners.filter((key) => !signed.includes(key)).map((owner_id) => ({ owner_id, ...signRequest(owner_id, vault, challenge, message) }));
       }
       return {
         id: row.id,
@@ -670,25 +710,37 @@ export class OwnerActions {
    * One owner's NEP-413 signature: checked, kept; once a threshold of owners signed, Euthyna sends
    * them to the vault (`owner_act`), which checks every signature again and runs the action once.
    */
-  private async multisigSign(row: ActionRow, treasury: Treasury, ownerId: string, signature: string): Promise<ActionView> {
+  private async multisigSign(row: ActionRow, treasury: Treasury, ownerId: string, signed: SignedApproval): Promise<ActionView> {
     const vault = treasury.vaultAccountId;
+    let owner: string;
+    try {
+      owner = canonicalSigner(ownerId);
+    } catch {
+      throw new ApiError(403, "not_an_owner", `${ownerId} is not an owner who may still sign this action`);
+    }
+    ownerId = owner;
     const current = await this.multisigView(row, treasury);
     if (current.status !== "awaiting_signatures") throw new ApiError(409, "action_closed", `This action is ${current.status}`);
     const payload = current.payloads.find((item) => item.owner_id === ownerId);
-    if (!payload || payload.kind !== "message") throw new ApiError(403, "not_an_owner", `${ownerId} is not an owner who may still sign this action`);
-    let valid = false;
+    if (!payload || payload.kind === "delegate") throw new ApiError(403, "not_an_owner", `${ownerId} is not an owner who may still sign this action`);
+    const { multisig: inClear } = row.proposal as MultisigProposal;
+    const challenge = await this.read(() => this.chain.view<string>(vault, "owner_challenge", { action_id: inClear.action_id, expires_at_ns: inClear.expires_at_ns, action: inClear.action }, "optimistic"));
+    const message = multisigMessage(row.summary, vault, inClear.action_id);
+    let approval: Approval;
     try {
-      valid = verifySignature({ publicKey: ownerId, signature, message: payload.message, nonce: Buffer.from(payload.nonce, "base64"), recipient: payload.recipient });
-    } catch {
-      valid = false;
+      approval = approvalOf(ownerId, message, signed);
+    } catch (error) {
+      if (error instanceof ApiError) throw error;
+      throw new ApiError(400, "invalid_signature", "The signature is not in its wallet's form");
     }
-    if (!valid) throw new ApiError(400, "invalid_signature", "The signature is not this owner's over the action's message");
+    if (!verifyApproval(approval, challenge, vault)) throw new ApiError(400, "invalid_signature", "The signature is not this owner's over the action's challenge");
+    const stored: StoredApproval = { public_key: ownerId, signature: approval.signature, ...(approval.message !== message ? { message: approval.message } : {}), ...(approval.authenticator_data ? { authenticator_data: approval.authenticator_data, client_data_json: approval.client_data_json } : {}) };
     // Kept against the row as read: two owners signing at once both land, one after the other.
     let approvals: MultisigProposal["multisig"]["approvals"] = [];
     let saved = row;
     for (let attempt = 0; attempt < 5; attempt++) {
       const proposal = saved.proposal as MultisigProposal;
-      approvals = [...proposal.multisig.approvals.filter((approval) => approval.public_key !== ownerId), { public_key: ownerId, signature }];
+      approvals = [...proposal.multisig.approvals.filter((approval) => approval.public_key !== ownerId), stored];
       const next = { multisig: { ...proposal.multisig, approvals } };
       const written = await this.db.ownerAction.updateMany({ where: { id: row.id, proposal: { equals: proposal as object } }, data: { proposal: next as object } });
       if (written.count === 1) {
@@ -709,7 +761,7 @@ export class OwnerActions {
           action_id: multisig.action_id,
           expires_at_ns: multisig.expires_at_ns,
           action: multisig.action,
-          approvals: valid_approvals.map((approval) => ({ public_key: approval.public_key, message: payload.message, signature: approval.signature })),
+          approvals: valid_approvals.map((approval) => ({ ...approval, message: approval.message ?? message })),
         });
       } catch (error) {
         throw new ApiError(502, "relay_failed", `The chain refused the transaction: ${String(error).match(/[A-Za-z]*Error[^,}]{0,120}|ERR_[A-Z_]+/)?.[0] ?? "see the vault"}`);
@@ -782,13 +834,13 @@ export class OwnerActions {
   }
 
   /** One owner's signed delegate: checked, then relayed. */
-  async sign(organizationId: string, id: string, ownerId: string, signed: string | { signature: string }): Promise<ActionView | null> {
+  async sign(organizationId: string, id: string, ownerId: string, signed: string | SignedApproval): Promise<ActionView | null> {
     const row = (await this.db.ownerAction.findFirst({ where: { id, organizationId } })) as ActionRow | null;
     if (!row) return null;
     const treasury = await this.db.treasury.findFirst({ where: { id: row.treasuryId }, select: { id: true, daoAccountId: true, vaultAccountId: true, ownedByVault: true } });
     if (!treasury) return null;
     if (isMultisigRow(row)) {
-      if (typeof signed !== "string") return this.multisigSign(row, treasury, ownerId, signed.signature);
+      if (typeof signed !== "string") return this.multisigSign(row, treasury, ownerId, signed);
       throw new ApiError(400, "invalid_signature", "This account's owners sign the action's message (signature), not a delegate");
     }
     if (typeof signed !== "string") throw new ApiError(400, "invalid_signature", "This action takes a signed delegate (signed_delegate)");
@@ -900,9 +952,44 @@ export class OwnerActions {
     return { treasury, ...(await this.read(() => this.vaultOwners(treasury.vaultAccountId))) };
   }
 
-  private setOwners(input: { organizationId: string; accountId: string; keyId: string }, kind: string, summary: string, owners: VaultOwners) {
-    return this.create({ ...input, kind, summary, multisig: { SetOwners: { owners } } });
+  /** The keys of the organization's agents (declared agents when they are owners). */
+  private async agentKeys(organizationId: string): Promise<Set<string>> {
+    const rows = (await this.db.agent.findMany({ where: { organizationId }, select: { nearPublicKey: true, nearSealedPublicKey: true } })) as { nearPublicKey: string; nearSealedPublicKey: string | null }[];
+    return new Set(rows.flatMap((row) => [row.nearPublicKey, row.nearSealedPublicKey]).filter((key): key is string => Boolean(key)));
   }
+
+  /** Which owners the vault holds as agents; none on a version before agents. */
+  private async ownerAgents(vault: string): Promise<{ agents: string[]; agents_alone: boolean }> {
+    return this.read(() => this.chain.view<{ agents: string[]; agents_alone: boolean }>(vault, "get_owner_agents", {}, "optimistic").catch((error: unknown) => {
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return { agents: [], agents_alone: false };
+      throw error;
+    }));
+  }
+
+  /**
+   * A change of owners. An owner is an agent when the vault already holds it as one or it is the
+   * key of one of the organization's agents: that is a declaration, which the owners approve.
+   * When the agents alone would reach the threshold, it is refused here, before anyone signs,
+   * unless `agents_alone` and the vault's rules for it hold (as the vault checks them again).
+   */
+  private async setOwners(input: { organizationId: string; accountId: string; keyId: string; agentsAlone?: boolean | undefined }, kind: string, summary: string, owners: VaultOwners) {
+    const { agentsAlone: asked, ...base } = input;
+    const treasury = (await this.treasury(input.organizationId, input.accountId))!;
+    const [held, known] = await Promise.all([this.ownerAgents(treasury.vaultAccountId), this.agentKeys(input.organizationId)]);
+    const agents = owners.owners.filter((owner) => held.agents.includes(owner) || known.has(owner));
+    const agentsAlone = asked ?? held.agents_alone;
+    if (agents.length > 0 && agents.length >= owners.threshold) {
+      if (!agentsAlone) throw new ApiError(409, "agents_alone_required", `The agents among the owners (${agents.length}) would reach the threshold (${owners.threshold}) alone: say agents_alone to allow it`);
+      if (owners.owners.length === agents.length) throw new ApiError(409, "human_owner_required", "Agents may decide alone only with at least one person among the owners");
+      const delay = Number(await this.read(() => this.chain.view<string>(treasury.vaultAccountId, "get_owner_delay", {}, "optimistic")));
+      if (delay < AGENTS_ALONE_MIN_DELAY_SECONDS) throw new ApiError(409, "owner_delay_too_short", `Agents may decide alone only once owner changes wait at least 72 h (now ${delay} s): set the owner delay first`);
+    }
+    if (agents.length === 0 && held.agents.length === 0 && !asked) {
+      return this.create({ ...base, kind, summary, multisig: { SetOwners: { owners } } });
+    }
+    return this.create({ ...base, kind, summary, multisig: { SetOwnersWithAgents: { owners, agents: { agents, agents_alone: agentsAlone } } } });
+  }
+
 
   /** `Owners`: the DAO's owners and its threshold, as the DAO holds them, or the vault's when it is its own multisig. */
   async ownersOf(organizationId: string, accountId: string) {
@@ -913,11 +1000,13 @@ export class OwnerActions {
         if (/MethodNotFound|MethodResolveError/.test(String(error))) return "0";
         throw error;
       }));
+      const agents = await this.ownerAgents(vault.treasury.vaultAccountId);
       return {
         multisig: vault.treasury.vaultAccountId,
         threshold: vault.threshold,
-        owners: vault.owners.map((key) => ({ id: key, kind: "wallet" as const, label: key, address: key })),
+        owners: vault.owners.map((key) => ({ id: key, kind: "wallet" as const, label: key, address: key, signer_kind: signerKind(key), member_kind: agents.agents.includes(key) ? ("agent" as const) : ("human" as const) })),
         owner_change_delay_seconds: Number(delay),
+        agents_alone: agents.agents_alone,
       };
     }
     const found = await this.policyOf(organizationId, accountId);
@@ -970,9 +1059,42 @@ export class OwnerActions {
     });
   }
 
+  /**
+   * What a wallet that is not a NEAR account (an EVM or Solana wallet, a passkey, a bare NEAR key)
+   * signs to prove it holds itself before the owners are asked to add it: its proof challenge, in
+   * its wallet's form.
+   */
+  async signerProofRequest(organizationId: string, accountId: string, signer: string) {
+    const vault = await this.multisigOf(organizationId, accountId);
+    if (!vault) return this.notMultisig({ organizationId, accountId });
+    const canonical = signerOrFail(signer);
+    const challenge = signerProofChallenge(vault.treasury.vaultAccountId, canonical);
+    return { signer: canonical, challenge, request: signRequest(canonical, vault.treasury.vaultAccountId, challenge, ownerProofMessage(canonical, accountId)) };
+  }
+
+  /** Adds a wallet as an owner of a multisig vault, once it proved it holds itself (`signerProofRequest`). */
+  async addSigner(input: { organizationId: string; accountId: string; keyId: string; signer: string; proof: SignedApproval; agentsAlone?: boolean | undefined }) {
+    const vault = await this.multisigOf(input.organizationId, input.accountId);
+    if (!vault) return this.notMultisig(input);
+    const signer = signerOrFail(input.signer);
+    if (vault.owners.includes(signer)) throw new ApiError(409, "already_an_owner", `${signer} is already an owner`);
+    if (vault.owners.length >= MAX_OWNERS) throw new ApiError(409, "too_many_owners", `At most ${MAX_OWNERS} owners`);
+    const id = vault.treasury.vaultAccountId;
+    const approval = approvalOf(signer, ownerProofMessage(signer, input.accountId), input.proof);
+    if (!verifyApproval(approval, signerProofChallenge(id, signer), id)) throw new ApiError(400, "invalid_proof", "The signature is not this wallet's over its proof for this account");
+    return this.setOwners(input, "owner.add", `Add ${signer} as an owner`, { owners: [...vault.owners, signer], threshold: vault.threshold });
+  }
+
   async removeOwner(input: { organizationId: string; accountId: string; keyId: string; owner: string }) {
     const vault = await this.multisigOf(input.organizationId, input.accountId);
     if (vault) {
+      let owner = input.owner;
+      try {
+        owner = canonicalSigner(owner);
+      } catch {
+        // Not a signer: not found below.
+      }
+      input = { ...input, owner };
       if (!vault.owners.includes(input.owner)) throw new ApiError(404, "not_found", `${input.owner} is not an owner`);
       if (vault.owners.length - 1 < vault.threshold) throw new ApiError(409, "threshold_too_high", `Lower the threshold (${vault.threshold}) before removing an owner`);
       return this.setOwners(input, "owner.remove", `Remove ${input.owner} as an owner`, { owners: vault.owners.filter((key) => key !== input.owner), threshold: vault.threshold });
@@ -1055,6 +1177,36 @@ export class OwnerActions {
     };
   }
 
+  // ---- A person's veto while agents decide alone (owners.rs, human_veto) ----
+
+  /** What a person owner signs to veto, alone, a queued change of the owners. */
+  async vetoRequest(organizationId: string, accountId: string, queueId: string, signer: string) {
+    const vault = await this.multisigOf(organizationId, accountId);
+    if (!vault) return this.notMultisig({ organizationId, accountId });
+    const id = vault.treasury.vaultAccountId;
+    const owner = signerOrFail(signer);
+    if (!vault.owners.includes(owner)) throw new ApiError(403, "not_an_owner", `${owner} is not an owner`);
+    if ((await this.ownerAgents(id)).agents.includes(owner)) throw new ApiError(403, "agent_cannot_veto", "An agent cannot veto the owners' changes");
+    const expires = String((BigInt(this.now().getTime()) + 15n * 60_000n) * 1_000_000n);
+    const challenge = await this.read(() => this.chain.view<string>(id, "owner_veto_challenge", { queue_id: queueBytes(queueId), expires_at_ns: expires }, "optimistic"));
+    return { queue_id: queueId, expires_at_ns: expires, challenge, request: signRequest(owner, id, challenge, `Euthyna: veto the owner change ${queueId.slice(0, 16)} on ${accountId}`) };
+  }
+
+  /** Relays a person owner's veto (Euthyna pays the gas); the vault checks the signature itself. */
+  async humanVeto(input: { organizationId: string; accountId: string; queueId: string; expiresAtNs: string; ownerId: string; signed: SignedApproval }) {
+    const vault = await this.multisigOf(input.organizationId, input.accountId);
+    if (!vault) return this.notMultisig(input);
+    if (!this.allowRelay(input.organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
+    const id = vault.treasury.vaultAccountId;
+    const owner = signerOrFail(input.ownerId, "owner_id");
+    const challenge = await this.read(() => this.chain.view<string>(id, "owner_veto_challenge", { queue_id: queueBytes(input.queueId), expires_at_ns: input.expiresAtNs }, "optimistic"));
+    const approval = approvalOf(owner, `Euthyna: veto the owner change ${input.queueId.slice(0, 16)} on ${input.accountId}`, input.signed);
+    if (!verifyApproval(approval, challenge, id)) throw new ApiError(400, "invalid_signature", "The signature is not this owner's over the veto's challenge");
+    const outcome = await this.chain.call(id, "human_veto", { queue_id: queueBytes(input.queueId), expires_at_ns: input.expiresAtNs, approval });
+    if (outcome.failure) throw new ApiError(422, "relay_refused", `Refused on chain (${outcome.failure}); nothing was vetoed.`);
+    return { transaction: outcome.hash, queue_id: input.queueId, state: "vetoed" as const };
+  }
+
   // ---- Recovery by guardians (contracts/vault/src/recovery.rs) ----
 
   /** The guardians, the recovery waiting if any, and the nonce approvals are counted at. */
@@ -1073,7 +1225,7 @@ export class OwnerActions {
       if (entry) pending = { state: entry.state.toLowerCase(), execute_after: new Date(Number(BigInt(entry.execute_after_ns) / 1_000_000n)).toISOString() };
     }
     return {
-      guardians: (settings?.guardians ?? []).map((guardian) => ("Key" in guardian ? { kind: "key" as const, public_key: guardian.Key.public_key } : { kind: "email" as const, identity: guardian.Email.identity, contract: guardian.Email.contract })),
+      guardians: (settings?.guardians ?? []).map((guardian) => ("Key" in guardian ? { kind: "key" as const, public_key: guardian.Key.public_key, signer_kind: signerKind(guardian.Key.public_key) } : { kind: "email" as const, identity: guardian.Email.identity, contract: guardian.Email.contract })),
       threshold: settings?.threshold ?? 0,
       delay_seconds: settings ? Number(settings.delay_seconds) : 0,
       nonce: Number(state.nonce),
@@ -1090,8 +1242,15 @@ export class OwnerActions {
       const contract = this.chain.emailRecovery;
       if (input.recovery.guardians.some((guardian) => guardian.kind === "email") && !contract) throw new ApiError(409, "unsupported", "Mailbox guardians are not offered on this server");
       if (input.recovery.threshold > input.recovery.guardians.length) throw new ApiError(400, "invalid_request", `threshold: at most ${input.recovery.guardians.length}`);
+      // A guardian is a person: never an agent's key, nor an owner the vault holds as an agent.
+      const [held, known] = await Promise.all([this.ownerAgents(vault.treasury.vaultAccountId), this.agentKeys(input.organizationId)]);
+      for (const guardian of input.recovery.guardians) {
+        if (guardian.kind !== "key") continue;
+        const key = signerOrFail(guardian.public_key, "public_key");
+        if (held.agents.includes(key) || known.has(key)) throw new ApiError(400, "guardian_is_an_agent", `${key} is an agent's key: a guardian is a person`);
+      }
       recovery = {
-        guardians: input.recovery.guardians.map((guardian): Guardian => (guardian.kind === "key" ? { Key: { public_key: guardian.public_key } } : { Email: { contract: contract!, identity: guardian.identity.toLowerCase() } })),
+        guardians: input.recovery.guardians.map((guardian): Guardian => (guardian.kind === "key" ? { Key: { public_key: signerOrFail(guardian.public_key, "public_key") } } : { Email: { contract: contract!, identity: guardian.identity.toLowerCase() } })),
         threshold: input.recovery.threshold,
         delay_seconds: String(input.recovery.delay_seconds),
       };
@@ -1112,10 +1271,16 @@ export class OwnerActions {
     const vault = await this.multisigOf(organizationId, accountId);
     if (!vault) return null;
     const id = vault.treasury.vaultAccountId;
-    const challenge = await this.read(() => this.chain.view<string>(id, "recovery_challenge", { owners }, "optimistic"));
+    const [challenge, settings] = await this.read(() => Promise.all([
+      this.chain.view<string>(id, "recovery_challenge", { owners }, "optimistic"),
+      this.chain.view<RecoverySettings | null>(id, "get_recovery", {}, "optimistic"),
+    ]));
+    const message = recoveryMessage(accountId, challenge);
     return {
       challenge,
-      key: { message: `Euthyna: recover the account ${accountId} (${challenge.slice(0, 16)})`, recipient: id, nonce: Buffer.from(challenge, "hex").toString("base64") },
+      key: { message, recipient: id, nonce: Buffer.from(challenge, "hex").toString("base64") },
+      /** What each key or wallet guardian signs, in its wallet's form. */
+      guardians: (settings?.guardians ?? []).flatMap((guardian) => ("Key" in guardian ? [{ public_key: guardian.Key.public_key, ...signRequest(guardian.Key.public_key, id, challenge, message) }] : [])),
       email: this.chain.emailRecovery ? { subject: `Euthyna recovery vault:${id} ${challenge.slice(0, 16)}`, contract: this.chain.emailRecovery } : null,
     };
   }
@@ -1125,7 +1290,7 @@ export class OwnerActions {
    * or a mailbox's ZK Email proof to the email-recovery contract, which approves for it. The vault
    * counts them and queues the new owners once a threshold approved.
    */
-  async approveRecovery(input: { organizationId: string; accountId: string; owners: VaultOwners; approvals?: Array<{ public_key: string; message: string; signature: string }>; email?: { proof: string; public_inputs: string } }) {
+  async approveRecovery(input: { organizationId: string; accountId: string; owners: VaultOwners; approvals?: Array<{ public_key: string; message?: string | undefined } & SignedApproval>; email?: { proof: string; public_inputs: string } }) {
     const vault = await this.multisigOf(input.organizationId, input.accountId);
     if (!vault) return null;
     if (!this.allowRelay(input.organizationId)) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
@@ -1137,7 +1302,22 @@ export class OwnerActions {
       const challenge = (await this.read(() => this.chain.view<string>(id, "recovery_challenge", { owners: input.owners }, "optimistic"))).slice(0, 16);
       outcome = await this.chain.call(contract, "approve_vault_recovery", { vault: id, owners: input.owners, challenge, proof: input.email.proof, public_inputs: input.email.public_inputs });
     } else {
-      outcome = await this.chain.call(id, "approve_recovery", { owners: input.owners, approvals: input.approvals ?? [] });
+      const owners = { owners: input.owners.owners.map((owner) => signerOrFail(owner, "owners")), threshold: input.owners.threshold };
+      const challenge = await this.read(() => this.chain.view<string>(id, "recovery_challenge", { owners }, "optimistic"));
+      const approvals = (input.approvals ?? []).map((given) => {
+        const signer = signerOrFail(given.public_key, "public_key");
+        let approval: Approval;
+        try {
+          approval = approvalOf(signer, given.message ?? recoveryMessage(input.accountId, challenge), given);
+        } catch (error) {
+          if (error instanceof ApiError) throw error;
+          throw new ApiError(400, "invalid_signature", `${signer}: the signature is not in its wallet's form`);
+        }
+        // Checked as the vault will: a bad signature costs no gas.
+        if (!verifyApproval(approval, challenge, id)) throw new ApiError(400, "invalid_signature", `${signer}: the signature is not over this recovery's challenge`);
+        return approval;
+      });
+      outcome = await this.chain.call(id, "approve_recovery", { owners, approvals });
     }
     if (outcome.failure) throw new ApiError(422, "relay_refused", `Refused on chain (${outcome.failure}); nothing was approved.`);
     return { transaction: outcome.hash, recovery: await this.recoveryOf(input.organizationId, input.accountId) };
@@ -1171,7 +1351,7 @@ export class OwnerActions {
     return this.create({ ...input, kind: "owners.delay", summary: input.seconds === 0 ? "Owner changes apply at once" : `Owner changes wait ${input.seconds} s`, multisig: { SetOwnerDelay: { seconds: String(input.seconds) } } });
   }
 
-  async setThreshold(input: { organizationId: string; accountId: string; keyId: string; threshold: number }) {
+  async setThreshold(input: { organizationId: string; accountId: string; keyId: string; threshold: number; agentsAlone?: boolean | undefined }) {
     const vault = await this.multisigOf(input.organizationId, input.accountId);
     if (vault) {
       if (input.threshold > vault.owners.length) throw new ApiError(409, "threshold_too_high", `There are ${vault.owners.length} owners`);
