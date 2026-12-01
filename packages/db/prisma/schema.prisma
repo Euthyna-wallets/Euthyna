@@ -398,8 +398,12 @@ model Treasury {
   baseChainId     Int
   /// The account's name, when made through the API (the console's is the organization's).
   name            String?
+  /// The owners' multisig: a DAO, or the vault itself for accounts made through the API.
   daoAccountId    String
   vaultAccountId  String
+  /// Set once a DAO handed the vault over to its owners' keys: the vault is the multisig from then
+  /// on, and `daoAccountId` stays the DAO, which decided the account's earlier actions.
+  ownedByVault    Boolean      @default(false)
   vaultWasmSha256 String
   status          String       @default("active")
   createdAt       DateTime     @default(now())

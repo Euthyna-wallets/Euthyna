@@ -303,6 +303,61 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/accounts/{account_id}/multisig:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Owners]
+      operationId: moveToMultisig
+      summary: Hand a DAO-owned account over to its owners' keys
+      description: |
+        For an account whose owners are a DAO (the console's). Its owners
+        decide it, as any action. First, when the vault's version cannot hold
+        owners, the answer's `stage` is `upgrade`: an action that moves the
+        vault to the latest version, behind the rule delay. Then call again
+        with every owner's proof (NEP-413 over `Make <address>'s key an owner
+        of the Euthyna account <account id>`, recipient `api.euthyna.io`):
+        `stage` `adopt`, one action that makes those keys the vault's owners
+        at once and moves it to the version's global code behind the rule
+        delay. From then on the account's actions are signed as messages.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                owners:
+                  type: array
+                  maxItems: 20
+                  items:
+                    $ref: '#/components/schemas/OwnerProof'
+                threshold:
+                  type: integer
+                  minimum: 1
+                  description: Default the DAO's.
+      responses:
+        '202':
+          description: The owner action, and the stage it is for (`upgrade` or `adopt`)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Action'
+                  - type: object
+                    required: [stage]
+                    properties:
+                      stage:
+                        type: string
+                        enum: [upgrade, adopt]
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
   /v1/accounts/{account_id}/owner-delay:
     parameters:
       - $ref: '#/components/parameters/AccountId'

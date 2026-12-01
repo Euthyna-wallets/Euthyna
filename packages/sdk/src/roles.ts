@@ -828,7 +828,9 @@ export type VaultCall =
   | { method: "request_wallet"; chainId: number }
   | { method: "request_solana_wallet" }
   | { method: "pause" | "unpause" }
-  | { method: "submit_transactions"; transactions: DaoTransactionDraft[] };
+  | { method: "submit_transactions"; transactions: DaoTransactionDraft[] }
+  /** The DAO hands the vault over to owners' keys: the vault becomes its own multisig. */
+  | { method: "adopt_owners"; owners: { owners: string[]; threshold: number } };
 
 const DAO_TRANSACTIONS_GAS = "100000000000000"; // 100 Tgas
 
@@ -842,6 +844,8 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
       ? { change: call.change }
       : call.method === "request_wallet"
         ? { chain_id: call.chainId }
+        : call.method === "adopt_owners"
+          ? { owners: call.owners }
         : call.method === "submit_transactions"
           ? {
             transactions: call.transactions.map((transaction) => ({
@@ -1283,6 +1287,7 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "request_wallet") return { method: "request_wallet", chainId: Number(args.chain_id) };
     if (action.method_name === "request_solana_wallet") return { method: "request_solana_wallet" };
     if (action.method_name === "pause" || action.method_name === "unpause") return { method: action.method_name };
+    if (action.method_name === "adopt_owners") return { method: "adopt_owners", owners: args.owners as { owners: string[]; threshold: number } };
     if (action.method_name === "submit_transactions") {
       const transactions = (args.transactions as Array<Record<string, unknown>>).map((transaction) => ({
         chainId: Number(transaction.chain_id),
@@ -1697,6 +1702,7 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "unpause") return { title: "Resume operations", details: [] };
   if (call.method === "queue_rule_change") return describeChange(call.change, context);
   if (call.method === "submit_transactions") return describeDaoTransactions(call.transactions, context);
+  if (call.method === "adopt_owners") return { title: "Hand the vault over to its owners' keys (the vault becomes its own multisig)", details: [`${call.owners.threshold} of ${call.owners.owners.length} decide: ${call.owners.owners.join(", ")}`] };
   return { title: "Unknown vault call", details: [] };
 }
 
