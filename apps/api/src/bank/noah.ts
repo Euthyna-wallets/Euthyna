@@ -93,8 +93,26 @@ export class NoahClient {
     });
   }
 
-  customer(customerId: string): Promise<{ Verifications?: { Status?: string } }> {
+  customer(customerId: string): Promise<{ Verifications?: { Status?: string }; ActionsRequired?: unknown; OnboardingStatus?: string }> {
     return this.call("GET", `/customers/${encodeURIComponent(customerId)}`);
+  }
+
+  /**
+   * Standard model (Noah runs the KYC or KYB): what the person already gave is prefilled
+   * (`POST onboarding/:CustomerID/prefill`, docs.noah.com recipes "Individual/Business Customer
+   * Prefill"); Noah collects only what is missing in its hosted session.
+   */
+  prefill(customerId: string, prefill: { Type: "IndividualCustomerPrefill"; Email: string } | { Type: "BusinessCustomerPrefill"; CompanyName: string; RegistrationCountry: string }): Promise<unknown> {
+    return this.call("POST", `/onboarding/${encodeURIComponent(customerId)}/prefill`, prefill);
+  }
+
+  /** Noah's hosted onboarding session (`POST onboarding/:CustomerID`): a URL the person opens. */
+  onboarding(customerId: string, input: { returnUrl: string; fiat: string[] }): Promise<{ HostedURL?: string; OnboardingStatus?: string; MissingSteps?: string[] }> {
+    return this.call("POST", `/onboarding/${encodeURIComponent(customerId)}`, {
+      Metadata: {},
+      ReturnURL: input.returnUrl,
+      FiatOptions: input.fiat.map((code) => ({ FiatCurrencyCode: code })),
+    });
   }
 
   /** A euro IBAN whose deposits are converted and withdrawn to `address` on `network`. */

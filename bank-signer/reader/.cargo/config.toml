@@ -1,0 +1,3 @@
+[target.wasm32-unknown-unknown]
+# NEAR runs the MVP feature set.
+rustflags = ["-C", "target-cpu=mvp"]

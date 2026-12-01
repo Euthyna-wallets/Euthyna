@@ -43,7 +43,27 @@ use wasi_http_client::Client;
 static OUTLAYER_MANIFEST: [u8; include_bytes!("../manifest.json").len()] = *include_bytes!("../manifest.json");
 
 /// Vaults are sub-accounts of a Nomos factory. Only a call from one of them makes a payout.
-const VAULT_SUFFIXES: &[&str] = &[".euthyna-nomos.testnet", ".nomos.euthyna.testnet", ".euthyna-nomos.near", ".nomos.euthyna.near"];
+/// The accounts Euthyna's factories create vaults under: the first version's (`*.euthyna-nomos.*`,
+/// `*.nomos.euthyna.*`) and the accounts' (`*.euthyna-accounts.*`). A factory has no key, so only it
+/// makes accounts directly under its name; a vault is one label under it, never deeper (an account
+/// a vault could make under itself is not a vault).
+const VAULT_SUFFIXES: &[&str] = &[
+    ".euthyna-accounts.testnet",
+    ".euthyna-accounts.near",
+    ".euthyna-nomos.testnet",
+    ".nomos.euthyna.testnet",
+    ".euthyna-nomos.near",
+    ".nomos.euthyna.near",
+];
+
+/// Whether `account` is a vault: one label, directly under a factory.
+fn is_vault(account: &str) -> bool {
+    VAULT_SUFFIXES.iter().any(|suffix| {
+        account
+            .strip_suffix(suffix)
+            .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+    })
+}
 /// Noah verifies this audience whatever the environment.
 const NOAH_AUD: &str = "https://api.noah.com";
 /// A signed request is valid this long; Noah allows up to 15 minutes.
@@ -392,7 +412,7 @@ fn caller_is_vault(input: &Input) -> Result<(), String> {
         return Err("payouts are made only from a NEAR contract call".into());
     }
     let predecessor = std::env::var("NEAR_PREDECESSOR_ID").unwrap_or_default();
-    if predecessor.is_empty() || !VAULT_SUFFIXES.iter().any(|suffix| predecessor.ends_with(suffix)) {
+    if !is_vault(&predecessor) {
         return Err("the caller is not an Euthyna vault".into());
     }
     if input.vault != predecessor {
@@ -773,6 +793,13 @@ mod tests {
         assert!(caller_is_vault(&input).is_err());
         std::env::set_var("NEAR_PREDECESSOR_ID", "acme.euthyna-nomos.testnet");
         assert!(caller_is_vault(&input).is_ok());
+        // The accounts' vaults, one label under their factory and no deeper.
+        assert!(is_vault("wmx4d5n2u.euthyna-accounts.testnet"));
+        assert!(is_vault("acme.euthyna-accounts.near"));
+        assert!(!is_vault("x.wmx4d5n2u.euthyna-accounts.testnet"));
+        assert!(!is_vault("euthyna-accounts.testnet"));
+        assert!(!is_vault(".euthyna-accounts.testnet"));
+        assert!(!is_vault("acme.euthyna-accounts.testnet.attacker.testnet"));
         // The right vault, voting another company's customer: refused before any request.
         let borrowed = Input { customer_id: customer_id_of("victim.euthyna-nomos.testnet"), ..input };
         assert_eq!(payout(&borrowed).unwrap_err(), "the customer is not this vault's");
