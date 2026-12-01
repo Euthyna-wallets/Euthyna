@@ -118,11 +118,11 @@ export function short(value: string, keep = 6): string {
 }
 
 /** An address as people read it: a short form (0x1D69…Fceb), the whole in its title, and a button that copies it. */
-export function Address({ value, keep = 6 }: { value: string; keep?: number }) {
+export function Address({ value, keep = 6, full = false }: { value: string; keep?: number; full?: boolean }) {
   const [copied, setCopied] = useState(false);
   return (
-    <span className="kl-address">
-      <span className="kl-code" title={value}>{short(value, keep)}</span>
+    <span className={full ? "kl-address kl-address-full" : "kl-address"}>
+      <span className="kl-code" title={value}>{full ? value : short(value, keep)}</span>
       <button
         type="button"
         className="kl-copy"

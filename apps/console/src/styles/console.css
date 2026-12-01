@@ -207,3 +207,18 @@
 .kl-wallet .kl-mono { display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-strong); font: 500 13px/1 var(--font-mono); color: var(--muted); }
 .kl-wallet strong { flex: 1; font-weight: 500; color: var(--text); }
 .kl a.kl-wallet { color: inherit; }
+
+/* A person by name: a click shows what they are linked to. */
+.kl-person { position: relative; display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; vertical-align: middle; }
+.kl-person-name { all: unset; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--text); border-bottom: 1px dotted var(--border-strong); }
+.kl-person-name:hover, .kl-person-name:focus-visible { color: var(--accent); border-bottom-color: var(--accent); }
+.kl-person-name.kl-code { font-weight: 400; }
+.kl-popover { position: absolute; top: calc(100% + 6px); left: 0; z-index: 20; width: min(340px, calc(100vw - 32px)); background: var(--panel); border: 1px solid var(--border); box-shadow: var(--shadow-offset); }
+.kl-person-card { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; min-width: 0; }
+.kl-kv-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; font-size: 14px; }
+.kl-kv-line > :first-child { flex: none; }
+.kl-kv-line > :last-child { min-width: 0; }
+.kl-address-full .kl-code { white-space: normal; overflow-wrap: anywhere; }
+.kl-details summary { cursor: pointer; font: 500 11px/1 var(--font-mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+.kl-details[open] summary { margin-bottom: 8px; }
+.kl-preview { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; background: var(--panel-2); border: 1px solid var(--border); }

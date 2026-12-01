@@ -8,7 +8,7 @@ import { hashSecret, newSecret, type IntegratorKeyStore, type IntegratorKeyView,
 import { resolveNetwork } from "./networks.js";
 import { operationStatus, operationView, type OperationDirectory, type OperationView } from "./operations.js";
 import type { RoleDirectory, RoleView } from "./roles.js";
-import { publicApi } from "./router.js";
+import { publicApi, vaultVersionsView } from "./router.js";
 
 class MemoryKeys implements IntegratorKeyStore {
   rows: (IntegratorKeyView & { secretHash: string; revokedAt: Date | null })[] = [];
@@ -354,6 +354,31 @@ describe("public API v1", () => {
     expect(all.data.find((entry) => entry.id === "jito")!.chains).toEqual(["solana:mainnet"]);
     expect((await call("/protocols?network=mainnet", { key: reader })).status).toBe(400);
     expect((await call("/protocols")).status).toBe(401);
+  });
+
+  it("lists the published vault versions, newest first and numbered", async () => {
+    const keys = new MemoryKeys();
+    const app = publicApi({
+      keys,
+      idempotency: new MemoryIdempotency(),
+      accounts: new MemoryAccounts({ acme: [account("a1")] }),
+      operations: new MemoryOperations(),
+      vaultVersions: async () => vaultVersionsView([
+        { code_hash: "54n3Tt1x", size: 851_000, notes: "", published_at_ns: "1764500000000000000" },
+        { code_hash: "6HBBi1kx", size: 1_148_180, notes: "reproducible, from 0239018", published_at_ns: "1764586800000000000" },
+      ]),
+      limiter: new MemoryRateLimiter(1000, 60_000),
+    });
+    const reader = (await keys.create({ organizationId: "acme", name: "dash", rights: ["read"], expiresInDays: 30 })).secret;
+    expect((await app.request("/vault-versions")).status).toBe(401);
+    const answer = await app.request("/vault-versions", { headers: { authorization: `Bearer ${reader}` } });
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({
+      data: [
+        { number: 2, code_hash: "6HBBi1kx", size: 1_148_180, notes: "reproducible, from 0239018", published_at: "2025-12-01T11:00:00.000Z" },
+        { number: 1, code_hash: "54n3Tt1x", size: 851_000, notes: "", published_at: "2025-11-30T10:53:20.000Z" },
+      ],
+    });
   });
 
   it("lists the kits and applies one as a profile through the owners", async () => {

@@ -146,8 +146,14 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
     }
   }
 
+  const [personName, setPersonName] = useState("");
   const createOrganization = () =>
     act(async () => {
+      // The person's own name first: shown to their organization instead of their address.
+      if (personName.trim()) {
+        const named = await authClient.updateUser({ name: personName.trim() });
+        if (named.error) throw new Error(named.error.message ?? "Your name could not be saved");
+      }
       const name = organizationName.trim();
       const created = await authClient.organization.create({ name, slug: `${slugOf(name)}-${Math.random().toString(36).slice(2, 7)}` });
       if (created.error || !created.data) throw new Error(created.error?.message ?? "The organization could not be created");
@@ -199,10 +205,13 @@ export function Onboarding({ prove = ownerProof }: { prove?: typeof ownerProof }
           {step === "Organization" ? (
             <form className="kl-stack" onSubmit={(event) => { event.preventDefault(); void createOrganization(); }}>
               <span className="kl-eyebrow">Step 1 of 4</span>
-              <h1 className="kl-h2" style={{ fontSize: 32, lineHeight: 1.1 }}>Name your organization</h1>
+              <h1 className="kl-h2" style={{ fontSize: 32, lineHeight: 1.1 }}>You and your organization</h1>
               <p className="kl-muted" style={{ margin: 0 }}>The company or team your people and agents work for. You can add others later.</p>
+              <Field label="Your name" hint="Shown to your organization instead of your address.">
+                <input maxLength={80} value={personName} onChange={(event) => setPersonName(event.target.value)} placeholder="Ana Ruiz" autoFocus />
+              </Field>
               <Field label="Organization">
-                <input required maxLength={64} value={organizationName} onChange={(event) => setOrganizationName(event.target.value)} placeholder="Acme" autoFocus />
+                <input required maxLength={64} value={organizationName} onChange={(event) => setOrganizationName(event.target.value)} placeholder="Acme" />
               </Field>
               <div className="kl-row">
                 <Button variant="primary" type="submit" disabled={busy || !organizationName.trim()}>

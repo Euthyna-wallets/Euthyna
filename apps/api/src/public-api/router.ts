@@ -34,11 +34,26 @@ export interface PublicApiDependencies {
    * `POST /v1/operations/check`; null when the agent is not on that account.
    */
   check?: (organizationId: string, accountId: string, agentId: string, request: unknown) => Promise<Record<string, unknown> | null>;
+  /** The vault versions published on Nomos, oldest first: what an account's code hash is checked against. */
+  vaultVersions?: () => Promise<VaultVersion[]>;
   limiter: RateLimiter;
   now?: () => Date;
 }
 
 type Variables = { integrator: IntegratorKeyView };
+
+/** A vault version published on Nomos (`versions`): public data, no secret. */
+export type VaultVersion = { code_hash: string; size: number; notes: string; published_at: string };
+
+/** Nomos's `versions` view as the API returns it: numbered from 1, newest first. */
+export function vaultVersionsView(raw: Array<{ code_hash: string; size: number; notes: string; published_at_ns: string }>): VaultVersion[] {
+  return raw.map((version) => ({
+    code_hash: version.code_hash,
+    size: Number(version.size),
+    notes: version.notes,
+    published_at: new Date(Number(BigInt(version.published_at_ns) / 1_000_000n)).toISOString(),
+  }));
+}
 
 export interface PublicApiOptions {
   /**
@@ -189,6 +204,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   app.use("/actions/*", authenticate);
   app.use("/kits", authenticate);
   app.use("/protocols", authenticate);
+  app.use("/vault-versions", authenticate);
   app.use("/webhooks", authenticate);
   app.use("/webhooks/*", authenticate);
 
@@ -383,6 +399,11 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     return found(context, await actions().emailGuardian({ ...accountOf(context), ...input }));
   });
   app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
+  // Published vault versions, newest first, numbered from 1: an account's code hash among them is a known build.
+  app.get("/vault-versions", right("read"), async (context) => {
+    const versions = deps.vaultVersions ? await deps.vaultVersions() : [];
+    return context.json({ data: versions.map((version, index) => ({ number: index + 1, ...version })).reverse() });
+  });
   // The protocol registry (packages/sdk/src/protocols.ts): this server's network, or "all".
   app.get("/protocols", right("read"), (context) => {
     const asked = context.req.query("network");

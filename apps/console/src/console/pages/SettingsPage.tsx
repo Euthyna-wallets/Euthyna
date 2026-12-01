@@ -9,6 +9,7 @@ import { useState } from "react";
 import { api } from "../../api.js";
 import { authClient } from "../../auth.js";
 import { linkEmailCode, linkedEmail, sendEmailCode } from "../identity.js";
+import { PersonName, nameOf } from "../people.js";
 import { Address, Button, Card, Empty, ErrorLine, Field, Loading, PageHead, Tag, Verdict } from "../ui.js";
 
 export type Person = {
@@ -19,6 +20,8 @@ export type Person = {
   device_keys: number;
   signed_in: boolean;
   you: boolean;
+  /** An email the person proved; absent from servers before it. */
+  email?: string | null;
 };
 
 export const peopleApi = {
@@ -51,6 +54,43 @@ export function personTitle(person: Pick<Person, "name" | "wallets">): { text: s
 export function otherWallets(person: Pick<Person, "name" | "wallets">): Person["wallets"] {
   const title = personTitle(person);
   return person.wallets.filter((item) => !(item.id === title.text));
+}
+
+/** The person signed in names themselves: their name is shown instead of their address everywhere. */
+export function ProfileCard() {
+  const session = authClient.useSession();
+  const queryClient = useQueryClient();
+  const people = useQuery({ queryKey: ["people"], queryFn: peopleApi.list });
+  const me = people.data?.data.find((person) => person.you) ?? null;
+  const [name, setName] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: async () => {
+      const result = await authClient.updateUser({ name: (name ?? "").trim() });
+      if (result.error) throw new Error(result.error.message ?? "Refused");
+    },
+    onSuccess: () => {
+      setName(null);
+      void session.refetch?.();
+      void queryClient.invalidateQueries({ queryKey: ["people"] });
+    },
+  });
+  const current = nameOf(me) ?? "";
+  return (
+    <Card title="Your name">
+      <form className="kl-card-body" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
+        <Field label="Name" hint="Shown to your organization instead of your address.">
+          <input value={name ?? current} maxLength={80} onChange={(event) => setName(event.target.value)} placeholder="Ana Ruiz" />
+        </Field>
+        <span className="kl-row">
+          <Button type="submit" size="small" variant="primary" disabled={save.isPending || name === null || !name.trim() || name.trim() === current}>
+            Save
+          </Button>
+          {save.isSuccess && name === null ? <span className="kl-small kl-muted">Saved.</span> : null}
+        </span>
+        <ErrorLine error={save.error} />
+      </form>
+    </Card>
+  );
 }
 
 function OrganizationCard() {
@@ -113,21 +153,9 @@ function PeopleCard() {
         {(people.data?.data ?? []).map((person) => (
           <li key={person.id}>
             <span className="kl-text">
-              {/* A name when one is known, else the wallet's address in short; each address once. */}
-              <span className="kl-row">
-                {personTitle(person).address ? <Address value={personTitle(person).text} /> : <strong className="kl-ellipsis">{personTitle(person).text}</strong>}
-                {person.you ? <Tag>You</Tag> : null}
-              </span>
-              {otherWallets(person).length ? (
-                <span className="kl-row kl-small kl-muted">
-                  {otherWallets(person).map((item) => (
-                    <span key={`${item.kind}:${item.id}`} className="kl-row">
-                      <span>{WALLET_LABEL[item.kind]}</span>
-                      <Address value={item.id} />
-                    </span>
-                  ))}
-                </span>
-              ) : person.wallets.length ? null : <span className="kl-sub">No wallet</span>}
+              {/* The name, else the address in short; a click shows every wallet, passkey and email. */}
+              <PersonName person={person} />
+              {person.wallets.length ? null : <span className="kl-sub">No wallet</span>}
               {person.device_keys ? <span className="kl-sub">{`${person.device_keys} passkey${person.device_keys > 1 ? "s" : ""}`}</span> : null}
             </span>
             {person.signed_in ? null : <Verdict kind="outline">Not signed in yet</Verdict>}
@@ -350,9 +378,10 @@ function AccountEmail() {
 export function SettingsPage() {
   return (
     <>
-      <PageHead eyebrow="Settings" title="Settings" lead="Your organization, the people who may sign in to its console, your email and your passkeys." />
+      <PageHead eyebrow="Settings" title="Settings" lead="Your name, your organization, the people who may sign in to its console, your email and your passkeys." />
       <div className="kl-grid-2">
         <div className="kl-stack">
+          <ProfileCard />
           <OrganizationCard />
           <AccountEmail />
           <SecurityCard />

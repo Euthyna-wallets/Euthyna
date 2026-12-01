@@ -1237,6 +1237,49 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/vault-versions:
+    get:
+      tags: [Accounts]
+      operationId: listVaultVersions
+      summary: The vault versions published on Nomos
+      description: |
+        Every vault version Euthyna published, newest first and numbered from 1. An
+        account's `code_hash` among them runs a known build of the vault, reproducible
+        from its source; one that is not among them does not.
+      x-rights: [read]
+      responses:
+        '200':
+          description: The published versions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [number, code_hash, size, notes, published_at]
+                      properties:
+                        number:
+                          type: integer
+                          minimum: 1
+                        code_hash:
+                          type: string
+                          description: Base58 sha256 of the wasm, as NEAR reports an account's code hash.
+                        size:
+                          type: integer
+                        notes:
+                          type: string
+                        published_at:
+                          type: string
+                          format: date-time
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
   /v1/protocols:
     get:
       tags: [Kits]
