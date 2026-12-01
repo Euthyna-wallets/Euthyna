@@ -5,7 +5,7 @@ import { APIError, createAuthEndpoint, createAuthMiddleware, getSessionFromCtx }
 import { setSessionCookie } from "better-auth/cookies";
 import * as z from "zod";
 
-import { codeMail, existingAccountMail, MailNotConfiguredError, type SendMail } from "./email.js";
+import { codeMail, existingAccountMail, MailNotConfiguredError, MailRecipientRefusedError, type SendMail } from "./email.js";
 
 /**
  * Sign-up with an email and a passkey, and adding a verified email to a signed-in account.
@@ -119,8 +119,10 @@ export function emailSignUp(options: EmailSignUpOptions) {
           // Signed in and the address is another person's: no email, and the code check fails as any wrong code does.
         } catch (cause) {
           if (cause instanceof MailNotConfiguredError) throw APIError.fromStatus("SERVICE_UNAVAILABLE", { message: "Email is not available on this server." });
+          if (cause instanceof MailRecipientRefusedError) throw APIError.fromStatus("BAD_REQUEST", { message: "This address does not receive our email: check it, or use another one." });
           ctx.context.logger.error("email not sent", cause instanceof Error ? cause.message : cause);
-          throw APIError.fromStatus("BAD_GATEWAY", { message: "The email could not be sent. Try again." });
+          // Not 502: Cloudflare would answer in its own words instead of ours.
+          throw APIError.fromStatus("SERVICE_UNAVAILABLE", { message: "The email could not be sent. Try again." });
         }
         return ctx.json({ sent: true });
       }),

@@ -27,6 +27,13 @@ export class MailNotConfiguredError extends Error {
   }
 }
 
+/** The address refuses our email (it bounced before or reported spam), as Cloudflare keeps it. */
+export class MailRecipientRefusedError extends Error {
+  constructor() {
+    super("this address does not accept email from Euthyna");
+  }
+}
+
 /** A sender that refuses: the server has no email settings. */
 export const noMail: SendMail = async () => {
   throw new MailNotConfiguredError();
@@ -47,7 +54,9 @@ export function cloudflareMail(options: CloudflareMailOptions): SendMail {
         html: mail.html,
       }),
     });
-    const payload = (await response.json().catch(() => null)) as { success?: boolean; result?: { permanent_bounces?: string[] } } | null;
+    const payload = (await response.json().catch(() => null)) as { success?: boolean; errors?: Array<{ code?: number }>; result?: { permanent_bounces?: string[]; suppressed_recipients?: string[] } } | null;
+    // 10205: the recipient is on the sending domain's suppression list (a hard bounce, a complaint).
+    if (payload?.errors?.some((error) => error.code === 10205) || payload?.result?.suppressed_recipients?.length) throw new MailRecipientRefusedError();
     if (!response.ok || !payload?.success) throw new Error(`email not sent (HTTP ${response.status})`);
     if (payload.result?.permanent_bounces?.length) throw new Error("email bounced");
   };
