@@ -495,6 +495,59 @@ Object.assign(steps, {
       return `queued until ${waiting.pending!.execute_after}, then cancelled (${JSON.stringify(after.pending)}); owners unchanged`;
     });
   },
+  async agentHeld() {
+    const ROLE = "evm-sign";
+    const WETH = "0x4200000000000000000000000000000000000006";
+    const COW = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
+    const block = { kind: "evm-signatures", chainIds: [84532], tokens: [{ token: USDC, decimals: 6, budget: { amount: "5", periodDays: 1 } }], cowBuyTokens: [WETH], maxDurationDays: 1 };
+    const setDelay = async (delay: { above: string; seconds: number } | null) => {
+      const written = await api<{ id: string }>(`/accounts/${state.accountId}/roles/${ROLE}/blocks`, { method: "PUT", json: { blocks: [block], delay } });
+      const done = await signAction(written.id);
+      check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
+      await until("role", () => api<{ delay: unknown }>(`/accounts/${state.accountId}/roles/${ROLE}`), (role) => Boolean(role.delay) === Boolean(delay), 300);
+    };
+    await step("above the role's delay threshold, an agent's CoW order is held, then signed once the delay ends (version 13)", async () => {
+      check(state.typedAgentId && state.typedAgentApiKey, "run agentTyped first");
+      await setDelay({ above: "500000", seconds: 60 });
+      const { relayedCall } = await import("@euthyna/sdk");
+      const validTo = Math.floor(Date.now() / 1000) + 1_800;
+      const typed = {
+        domain: { name: "Gnosis Protocol", version: "v2", chainId: 84532, verifyingContract: COW },
+        types: { Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }] },
+        primaryType: "Order",
+        message: { sellToken: USDC, buyToken: WETH, receiver: "0x0000000000000000000000000000000000000000", sellAmount: "1000000", buyAmount: "1", validTo, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" },
+      } as const;
+      const outcome = await relayedCall({
+        rpcUrl: NEAR_RPC,
+        senderId: String(state.typedAgentAccount),
+        keyPair: KeyPair.fromString(String(state.typedAgentKey) as never),
+        receiverId: String(state.vault),
+        methodName: "sign_typed_data",
+        args: { role: ROLE, request: { intent: vaultTypedIntent(typed), reference: `e2e-held-${Date.now()}` } },
+        gas: 150n * 10n ** 12n,
+        relay: async (signedDelegate) => (await request<{ outcome: import("@euthyna/sdk").RelayOutcome }>(`${API}/v1/agent/relay`, { method: "POST", headers: { "x-api-key": String(state.typedAgentApiKey), "content-type": "application/json" }, body: JSON.stringify({ signedDelegate }) })).outcome,
+      });
+      check(outcome, "the relay did not send it");
+      const logs = outcome.receipts_outcome.flatMap((receipt) => receipt.outcome.logs);
+      const held = logs.map((log) => /^OMNIROLES_OPERATION_HELD:([0-9a-f]{64}):/.exec(log)?.[1]).find(Boolean);
+      check(held, `not held: ${logs.join(" | ").slice(0, 300)}`);
+      const listed = await api<{ data: Array<{ id: string; waiting_for: string[] }> }>(`/accounts/${state.accountId}/held-operations`);
+      const mine = listed.data.find((item) => item.id === `0x${held}`);
+      check(mine && mine.waiting_for.includes("delay"), `held-operations: ${JSON.stringify(listed.data).slice(0, 200)}`);
+      const started = Date.now();
+      const opId = Array.from(Buffer.from(held, "hex"));
+      const view = async <T>(method: string, args: unknown): Promise<T> => {
+        const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") } }) });
+        return JSON.parse(Buffer.from(((await response.json()) as { result: { result: number[] } }).result.result).toString()) as T;
+      };
+      const signed = await until("signature after the delay", () => view<{ signature: { r: number[]; s: number[]; v: number } | null }>("get_typed_data_operation", { op_id: opId }), (op) => Boolean(op.signature), 420);
+      const sig = signed.signature!;
+      const signer = await recoverTypedDataAddress({ ...typed, signature: `0x${Buffer.from([...sig.r, ...sig.s, sig.v]).toString("hex")}` } as never);
+      const seconds = Math.round((Date.now() - started) / 1000);
+      await setDelay(null);
+      return `held (delay 60 s above 0.5 USDC), listed, released by Euthyna and signed by ${signer} ${seconds} s later; the delay removed again`;
+    });
+  },
   async revoke() {
     await step("one owner suspends the signing agent: its CoW orders get a cancellation the vault signs (version 13)", async () => {
       check(state.typedAgentId && state.typedAgentAccount, "run agentTyped first");

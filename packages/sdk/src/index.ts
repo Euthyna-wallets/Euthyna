@@ -813,7 +813,7 @@ export class NearVaultGateway implements VaultGateway {
 }
 
 
-export { OnchainAgentClient, publicRpc } from "./onchain.js";
+export { OnchainAgentClient, publicRpc, heldStatus, type HeldStatus } from "./onchain.js";
 export { relayedCall, callOutcome, type DelegateRelay, type RelayOutcome } from "./meta-tx.js";
 export * from "./solana.js";
 export * from "./market.js";

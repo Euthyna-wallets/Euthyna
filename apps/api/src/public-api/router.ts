@@ -15,6 +15,7 @@ import { registryView } from "@euthyna/sdk/protocols";
 import { describeNearTransactions, describeSolanaTransactions, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
 import { readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
+import { heldOperationView, liveSignatureView, type HeldOnChain, type TypedOperationOnChain } from "./holds.js";
 import { type AccountBank, beneficiarySchema, onboardingSchema } from "./bank.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
@@ -49,6 +50,8 @@ export interface PublicApiDependencies {
   transactionDrafts?: (vault: string, transactions: EvmTransactionInput[]) => Promise<{ drafts: DaoTransactionDraft[]; title: string; details: string[] }>;
   /** The owners' Solana or NEAR transactions as the vault keeps them, newest first. */
   ownerTransactions?: (vault: string, chain: "solana" | "near" | "typed-data", before: number | null, limit: number) => Promise<Array<Record<string, unknown>>>;
+  /** A view of a vault; null when its version has no such method. Absent: this server reads no vault. */
+  vaultView?: <T>(vault: string, method: string, args: Record<string, unknown>) => Promise<T | null>;
   /** Whether the vault's version takes owners' Solana and NEAR transactions; absent: not checked. */
   ownerTransactionsSupported?: (vault: string, method?: string) => Promise<boolean>;
   limiter: RateLimiter;
@@ -372,6 +375,29 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     if (!account) throw new ApiError(404, "not_found", "No such agent on this account");
     return account;
   };
+
+  const vaultView = () => {
+    if (!deps.vaultView) throw new ApiError(503, "unavailable", "This server reads no vault");
+    return deps.vaultView;
+  };
+  /** Agents' operations their role holds for a co-signer or a delay (vault version 13; none before). */
+  app.get("/accounts/:account_id/held-operations", right("read"), async (context) => {
+    const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such account");
+    const holds = (await vaultView()<HeldOnChain[]>(account.vault, "list_held_operations", { limit: 50 })) ?? [];
+    const now = (deps.now ?? (() => new Date()))().getTime();
+    return context.json({ data: holds.map((hold) => heldOperationView(hold, now)) });
+  });
+  /** The EIP-712 signatures an agent obtained that may still be used (vault version 13; none before). */
+  app.get("/accounts/:account_id/agents/:agent_id/live-signatures", right("read"), async (context) => {
+    const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such account");
+    const member = await agentAccount(context);
+    const view = vaultView();
+    const live = (await view<Array<{ op_id: number[]; valid_until: number }>>(account.vault, "get_live_typed_data", { member })) ?? [];
+    const ops = await Promise.all(live.map((item) => view<TypedOperationOnChain>(account.vault, "get_typed_data_operation", { op_id: item.op_id })));
+    return context.json({ data: live.map((item, index) => liveSignatureView(item, ops[index] ?? null)) });
+  });
 
   app.put("/accounts/:account_id/roles/:role", right("admin"), (context) => {
     const name = newRoleName(context);

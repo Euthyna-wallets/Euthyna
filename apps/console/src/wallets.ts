@@ -207,7 +207,7 @@ export async function signNearMessage(input: { message: string; recipient: strin
 export async function signVaultCall(
   signerId: string,
   vaultAccountId: string,
-  methodName: "veto_rule_change" | "pause" | "veto_operation" | "co_sign",
+  methodName: "veto_rule_change" | "pause" | "veto_operation" | "co_sign" | "co_sign_held",
   args: Record<string, unknown>,
 ): Promise<string> {
   const wallet = await transactionWallet();

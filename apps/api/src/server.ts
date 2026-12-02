@@ -371,6 +371,12 @@ const app = createApp({
       });
       return list.map((item) => ownerTransactionView(chain, item));
     },
+    async vaultView<T>(vault: string, method: string, args: Record<string, unknown>) {
+      return await near.viewFunction<T>(vault, method, args).catch((error: unknown) => {
+        if (/MethodNotFound|MethodResolveError/.test(String(error))) return null;
+        throw error;
+      });
+    },
     async ownerTransactionsSupported(vault, method = "list_owner_near_transactions") {
       return await near.viewFunction(vault, method, { limit: 1 }).then(() => true, (error: unknown) => {
         if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;

@@ -1907,12 +1907,84 @@ paths:
         DAO, one member of its security council signs and it takes effect as
         soon as it is relayed (`suspend_member`). Giving a role back is a
         membership grant, decided by the owners.
+
+        From vault version 13 the same action revokes the EIP-712 signatures
+        the agent obtained and that may still be used (`revoke_typed_data`,
+        one owner too): the vault signs CoW's cancellation of its orders,
+        which Euthyna sends to CoW's orderbook, and names its Permit2
+        approvals for a `lockdown` (see `listLiveSignatures`). CoW's
+        cancellation is soft: the orderbook drops the orders.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/agents/{agent_id}/live-signatures:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - $ref: '#/components/parameters/AgentId'
+    get:
+      tags: [Agents]
+      operationId: listLiveSignatures
+      summary: The EIP-712 signatures an agent obtained that may still be used
+      description: |
+        Permit2 approvals and CoW orders the vault signed for the agent, until
+        they expire (at most 64 at once). Suspending the agent revokes them.
+        Empty on a vault before version 13.
+      x-rights: [read]
+      responses:
+        '200':
+          description: The signatures
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LiveSignature'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/held-operations:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Agents]
+      operationId: listHeldOperations
+      summary: Agents' operations their role holds for a co-signer or a delay
+      description: |
+        Above a role's co-signature or delay threshold, an agent's EIP-712
+        signature, NEAR transfer or call, Solana transfer or program call, or
+        Hyperliquid action is held: nothing is signed until a member of the
+        co-signing role co-signs it on the vault (`co_sign_held`) and/or the
+        delay ends; Euthyna then starts it while the agent is still active. A
+        held operation not started within a day is dropped. Oldest first, at
+        most 50. Empty on a vault before version 13.
+      x-rights: [read]
+      responses:
+        '200':
+          description: The held operations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/HeldOperation'
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -2657,6 +2729,38 @@ components:
             deposit:
               type: string
               description: yoctoNEAR, decimal.
+    HeldOperation:
+      type: object
+      required: [id, kind, role, member, waiting_for, needs_cosign, cosigned_by, release_after, expires_at]
+      properties:
+        id: { type: string, description: "The vault's operation id (hex)" }
+        kind: { type: string, enum: [typed_data, hyperliquid, near_transfer, near_call, solana, solana_program, unknown] }
+        role: { type: string }
+        member: { type: string, description: The agent's NEAR account }
+        waiting_for:
+          type: array
+          items: { type: string, enum: [co-signature, delay] }
+        needs_cosign: { type: boolean }
+        cosigned_by: { type: [string, 'null'] }
+        release_after: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+    LiveSignature:
+      type: object
+      required: [id, kind, valid_until]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [cow_order, permit2, unknown] }
+        valid_until: { type: string, format: date-time }
+        chain_id: { type: integer }
+        signed: { type: boolean }
+        sell_token: { type: string }
+        buy_token: { type: string }
+        sell_amount: { type: string }
+        buy_amount: { type: string }
+        side: { type: string, enum: [sell, buy] }
+        token: { type: string }
+        spender: { type: string }
+        amount: { type: string }
     OwnerTypedData:
       type: object
       properties:
