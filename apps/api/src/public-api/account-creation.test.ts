@@ -12,7 +12,7 @@ import type { AccountDirectory } from "./accounts.js";
 import { ApiError } from "./errors.js";
 import { OWNER_PROOF_RECIPIENT } from "./owner-actions.js";
 
-function fixture(options: { hasAccount?: boolean | string; keyPermission?: unknown; makerError?: Error; limits?: { perOrganizationPerDay: number; perDay: number }; used?: Array<{ organizationId: string; usedAt: Date }> } = {}) {
+function fixture(options: { hasAccount?: boolean | string; keyPermission?: unknown; makerError?: Error; limits?: { perOrganizationPerDay: number; perDay: number; organizations?: Record<string, number> }; used?: Array<{ organizationId: string; usedAt: Date }> } = {}) {
   const challenges = new Map<string, { id: string; organizationId: string; expiresAt: Date; usedAt: Date | null }>();
   (options.used ?? []).forEach((row, index) => challenges.set(`used-${index}`, { id: `used-${index}`, expiresAt: row.usedAt, ...row }));
   const treasuries: { id: string; organizationId: string; status: string }[] = options.hasAccount ? [{ id: "acc-0", organizationId: "acme", status: typeof options.hasAccount === "string" ? options.hasAccount : "active" }] : [];
@@ -332,5 +332,16 @@ describe("sponsored account creation is bounded (threat model, DoS)", () => {
     await expect(mine.service.challenge("other")).resolves.toHaveProperty("challenge");
     const everyone = fixture({ limits: { perOrganizationPerDay: 2, perDay: 2 }, used: [{ organizationId: "a", usedAt: recent }, { organizationId: "b", usedAt: recent }] });
     await expect(everyone.service.challenge("acme")).rejects.toMatchObject({ status: 429 });
+  });
+
+  it("gives an organization its agreed number of accounts a day, outside the total", async () => {
+    const recent = new Date(Date.now() - 3_600_000);
+    const used = [{ organizationId: "join", usedAt: recent }, { organizationId: "join", usedAt: recent }, { organizationId: "join", usedAt: recent }];
+    // Past the default (2) and past everyone's total (3): its own number (4) is what counts.
+    const agreed = fixture({ limits: { perOrganizationPerDay: 2, perDay: 3, organizations: { join: 4 } }, used });
+    await expect(agreed.service.challenge("join")).resolves.toHaveProperty("challenge");
+    await expect(agreed.service.challenge("acme")).rejects.toMatchObject({ status: 429 });
+    const full = fixture({ limits: { perOrganizationPerDay: 2, perDay: 3, organizations: { join: 3 } }, used });
+    await expect(full.service.challenge("join")).rejects.toMatchObject({ status: 429 });
   });
 });

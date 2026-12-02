@@ -112,6 +112,21 @@ const schema = z.object({
   NOMOS_ID: z.string().min(1).default("euthyna-accounts.testnet"),
   /** Accounts Euthyna pays to open over 24 hours: per organization, and in all. */
   ACCOUNTS_PER_ORGANIZATION_PER_DAY: z.coerce.number().int().min(1).max(1_000).default(3),
+  /** Organizations with an agreed number of accounts a day, outside the total: JSON, `{"<organization id>": 500}`. */
+  ACCOUNT_QUOTAS: z.string().default("{}").transform((text, ctx) => {
+    const parsed = z.record(z.string().min(1).max(64), z.number().int().min(1).max(100_000)).safeParse((() => {
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        return null;
+      }
+    })());
+    if (!parsed.success) {
+      ctx.addIssue({ code: "custom", message: "ACCOUNT_QUOTAS: a JSON object of organization id to accounts a day" });
+      return z.NEVER;
+    }
+    return parsed.data;
+  }),
   ACCOUNTS_PER_DAY: z.coerce.number().int().min(1).max(100_000).default(100),
   /** Solana RPC for the company's Solana wallet (devnet on testnet). */
   /** Comma separated, best first; on testnet the public devnet endpoints follow. */

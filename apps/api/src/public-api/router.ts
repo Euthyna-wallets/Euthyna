@@ -12,7 +12,7 @@ import { createAccountSchema, creationRequestSchema, NEAR_APPS_LABEL, walletCall
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
-import { describeNearTransactions, describeSolanaTransactions, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
+import { describeNearTransactions, describeSolanaTransactions, EUTHYNA_EXECUTOR, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
 import { knownTypedData, readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
 import { heldOperationView, liveSignatureView, type HeldOnChain, type TypedOperationOnChain } from "./holds.js";
@@ -727,6 +727,31 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       const index = versions.findIndex((version) => version.code_hash === code_hash);
       if (index < 0) throw new ApiError(400, "unknown_version", "code_hash: not a published vault version");
       return { kind: "account.upgrade", summary: `Move the account to vault version ${index + 1} (${code_hash.slice(0, 8)})`, changes: [{ Upgrade: { code_hash } }] };
+    }));
+  // Delegated mode (EIP-7702) on the account's EVM wallet: the owners turn it on (the wallet's
+  // code points to EuthynaExecutor and Euthyna's relayer pays its gas) or off (from vault version 15
+  // the vault signs an authorization to the zero address, which clears the wallet's code).
+  const DELEGATED_CHAIN = 84532;
+  app.get("/accounts/:account_id/delegation", right("read"), async (context) => {
+    const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such account");
+    const executor = await vaultView()<string | null>(account.vault, "get_evm_executor", { chain_id: DELEGATED_CHAIN });
+    const clearing = executor ? false : Boolean(await vaultView()<boolean>(account.vault, "is_clearing_delegation", { chain_id: DELEGATED_CHAIN }));
+    return context.json({ network: `eip155:${DELEGATED_CHAIN}`, enabled: Boolean(executor), executor: executor ?? null, clearing });
+  });
+  app.put("/accounts/:account_id/delegation", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const { enabled } = parse(raw, z.strictObject({ enabled: z.boolean() }));
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      if (creation().network !== "testnet") throw new ApiError(409, "unavailable", "Delegated mode is on Base Sepolia only for now");
+      if (!account.wallets.some((wallet) => wallet.chain_id === DELEGATED_CHAIN && wallet.address)) throw new ApiError(409, "wallet_missing", "The account has no wallet on Base Sepolia");
+      const executor = enabled ? Array.from(Buffer.from(EUTHYNA_EXECUTOR.slice(2), "hex")) : null;
+      return {
+        kind: "account.delegation",
+        summary: enabled ? "Turn delegated mode on: Euthyna's relayer pays the wallet's gas on Base Sepolia (EIP-7702)" : "Turn delegated mode off on Base Sepolia: the wallet pays its own gas and its code is cleared",
+        changes: [{ SetEvmExecutor: { chain_id: DELEGATED_CHAIN, executor } }],
+      };
     }));
   app.get("/kits", right("read"), (context) => context.json({ data: listKits(creation().network) }));
   // Published vault versions, newest first, numbered from 1: an account's code hash among them is a known build.

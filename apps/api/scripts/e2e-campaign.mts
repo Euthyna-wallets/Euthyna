@@ -739,6 +739,174 @@ Object.assign(steps, {
       return `rule ${rule.id.slice(0, 12)}… (${rule.kind}) vetoed by the owners`;
     });
   },
+  /** Vault version 15: personal_sign, no delay on the owners' own signatures, co-signed Solana, Android passkeys, price floors, delegated mode off. */
+  async v15() {
+    const rpcView = async <T>(method: string, args: unknown): Promise<T> => {
+      const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") } }) });
+      const body = (await response.json()) as { result?: { result: number[] }; error?: unknown };
+      if (!body.result) throw new Error(`${method}: ${JSON.stringify(body.error).slice(0, 200)}`);
+      return JSON.parse(Buffer.from(body.result.result).toString()) as T;
+    };
+    const evmAddress = async () => (await api<{ wallets: Wallet[] }>(`/accounts/${state.accountId}`)).wallets.find((wallet) => wallet.network === BASE && wallet.address)!.address!;
+    type Kept = { sequence: number; state: string; signature: string | null; digest: string };
+    const { hashMessage, recoverMessageAddress } = await import("viem");
+
+    await step("personal_sign: the owners read the message itself, the vault signs it at once (no rule delay on the owners' own signatures)", async () => {
+      const evm = await evmAddress();
+      const message = `example.com wants you to sign in with your Ethereum account:\n${evm}\n\nNonce: ${Date.now()}`;
+      const delay = Number(await rpcView<string>("get_rule_delay", {}));
+      const before = (await api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`)).data[0]?.sequence ?? 0;
+      const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/personal-messages`, { method: "POST", json: { title: "E2E dApp", message } });
+      const action = await api<{ owner_action?: { text?: string } }>(`/actions/${proposed.id}`);
+      const text = action.owner_action?.text ?? "";
+      check(text.includes("Sign this message with the account's address (chain 84532):") && text.includes("| example.com wants you to sign in") && text.includes(`| ${evm}`), `the owners read: ${text.slice(0, 300)}`);
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      // As the vault keeps it, read at once: it may start now, with a rule delay that is not zero.
+      const kept = await until("kept", () => rpcView<Array<{ sequence: number; execute_after_ns: string }>>("list_owner_typed_data", { limit: 5 }), (list) => list.some((item) => item.sequence > before), 60);
+      const mine = kept.find((item) => item.sequence > before)!;
+      const waitsMs = Number(BigInt(mine.execute_after_ns) / 1_000_000n) - Date.now();
+      check(delay > 0, "the account's rule delay is zero: nothing is shown");
+      check(waitsMs <= 0, `it still waits ${Math.round(waitsMs / 1000)} s`);
+      const list = await until("signed", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 300);
+      const signed = list.data.find((item) => item.sequence > before)!;
+      check(signed.digest.toLowerCase() === hashMessage(message).toLowerCase(), `digest ${signed.digest}, not viem's ${hashMessage(message)}`);
+      const signer = await recoverMessageAddress({ message, signature: signed.signature as `0x${string}` });
+      check(signer.toLowerCase() === evm.toLowerCase(), `recovered ${signer}, not ${evm}`);
+      const hash = await api(`/accounts/${state.accountId}/personal-messages`, { method: "POST", json: { message: "x".repeat(4097) } }).then(() => "accepted", (error: HttpError) => `${error.status}`);
+      check(hash === "400", `a message too long: ${hash}`);
+      return `read as text by the owners; signed with no wait (rule delay ${delay} s); viem recovers ${signer}`;
+    });
+
+    await step("a Solana transaction the account co-signs: signed as it is, its signature in its own slot", async () => {
+      const { createPublicKey, generateKeyPairSync, sign: edSign, verify } = await import("node:crypto");
+      const account = await api<{ wallets: Wallet[] }>(`/accounts/${state.accountId}`);
+      const solana = account.wallets.find((wallet) => wallet.network.startsWith("solana:") && wallet.address);
+      check(solana, "no Solana address");
+      const mine = base58Decode(solana.address!);
+      const other = generateKeyPairSync("ed25519");
+      const otherKey = other.publicKey.export({ type: "spki", format: "der" }).subarray(12);
+      const memo = base58Decode("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
+      const blockhash = new Uint8Array(32).fill(7);
+      const data = Buffer.from(`e2e ${Date.now()}`);
+      // The other signer pays; the account is the second signer; a Memo both sign.
+      const message = Uint8Array.from([2, 0, 1, 3, ...otherKey, ...mine, ...memo, ...blockhash, 1, 2, 2, 0, 1, data.length, ...data]);
+      const theirs = edSign(null, message, other.privateKey);
+      const wire = Buffer.from([2, ...theirs, ...new Uint8Array(64), ...message]).toString("base64");
+      const before = (await api<{ data: Array<{ sequence: number }> }>(`/accounts/${state.accountId}/solana-transactions`)).data[0]?.sequence ?? 0;
+      const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/solana-transactions`, { method: "POST", json: { title: "E2E co-signed", transactions: [{ transaction: wire }] } });
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      type SolanaKept = { sequence: number; state: string; signature: string | null; message: string; signed_transaction: string | null };
+      const list = await until("signed", () => api<{ data: SolanaKept[] }>(`/accounts/${state.accountId}/solana-transactions`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 300);
+      const tx = list.data.find((item) => item.sequence > before)!;
+      check(Buffer.from(tx.message, "base64").equals(Buffer.from(message)), "the message changed (its blockhash is the dApp's when others sign)");
+      const signedWire = Buffer.from(tx.signed_transaction!, "base64");
+      check(signedWire[0] === 2 && signedWire.subarray(1, 65).every((byte) => byte === 0), "the other signer's slot is not left empty");
+      const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(mine)]), format: "der", type: "spki" });
+      check(verify(null, message, key, signedWire.subarray(65, 129)), "the account's signature in its slot does not verify");
+      check(signedWire.subarray(129).equals(Buffer.from(message)), "the signed transaction carries another message");
+      return `${proposed.summary}; the account's ed25519 signature verifies in slot 2 of 2, message unchanged`;
+    });
+
+    await step("a passkey of a native Android app becomes an owner (proof under the app's origin) and approves an action alone, checked by the vault", async () => {
+      const { createHash, generateKeyPairSync, sign: ecSign } = await import("node:crypto");
+      const { androidPasskeySigner } = await import("@euthyna/sdk/owner-actions");
+      const rpId = "euthyna.io";
+      const passkey = generateKeyPairSync("ec", { namedCurve: "P-256" });
+      const certificate = createHash("sha256").update(`e2e certificate ${Date.now()}`).digest();
+      const signer = androidPasskeySigner(rpId, new Uint8Array(passkey.publicKey.export({ type: "spki", format: "der" })), new Uint8Array(certificate));
+      const origin = `android:apk-key-hash:${certificate.toString("base64url")}`;
+      const assertion = (challenge: string, from = origin) => {
+        const authenticatorData = Buffer.concat([createHash("sha256").update(rpId).digest(), Buffer.from([0x05, 0, 0, 0, 1])]);
+        const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: from, androidPackageName: "io.euthyna.e2e" }));
+        const signature = ecSign("sha256", Buffer.concat([authenticatorData, createHash("sha256").update(clientDataJSON).digest()]), passkey.privateKey);
+        return { signature: signature.toString("base64"), authenticator_data: authenticatorData.toString("base64"), client_data_json: clientDataJSON.toString("base64") };
+      };
+      const proof = await api<{ signer: string; request: { kind: string; challenge: string } }>(`/accounts/${state.accountId}/owners/proof-request`, { method: "POST", json: { signer } });
+      check(proof.request.kind === "webauthn" && proof.signer === signer, JSON.stringify(proof).slice(0, 200));
+      // Another app's certificate is refused before the owners are asked.
+      const stranger = await api(`/accounts/${state.accountId}/owners`, { method: "POST", json: { kind: "signer", signer, proof: assertion(proof.request.challenge, `android:apk-key-hash:${Buffer.alloc(32, 9).toString("base64url")}`) } }).then(() => "accepted", (error: HttpError) => `${error.status}`);
+      check(stranger === "400", `another app's origin: ${stranger}`);
+      const added = await api<{ id: string }>(`/accounts/${state.accountId}/owners`, { method: "POST", json: { kind: "signer", signer, proof: assertion(proof.request.challenge) } });
+      const done = await signAction(added.id);
+      check(done.status === "executed", `owner ${done.status} ${done.failure ?? ""}`);
+      await until("owner", () => api<{ owners: Array<{ id: string }> }>(`/accounts/${state.accountId}/owners`), (now) => now.owners.some((item) => item.id === signer), 180);
+      try {
+        // The passkey alone (threshold 1) approves a message, from the app: the vault checks the assertion itself.
+        const evm = await evmAddress();
+        const message = `Signed from Android ${Date.now()}`;
+        const before = (await api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`)).data[0]?.sequence ?? 0;
+        const proposed = await api<{ id: string }>(`/accounts/${state.accountId}/personal-messages`, { method: "POST", json: { message } });
+        const action = await api<Action>(`/actions/${proposed.id}`);
+        const payload = action.payloads.find((item) => item.owner_id === signer) as unknown as { kind: string; challenge: string } | undefined;
+        check(payload?.kind === "webauthn", `no passkey payload: ${JSON.stringify(action.payloads.map((item) => item.owner_id))}`);
+        await api(`/actions/${proposed.id}/signatures`, { method: "POST", json: { owner_id: signer, ...assertion(payload.challenge) } }).catch((error: unknown) => {
+          if (!(error instanceof HttpError && error.status >= 502)) throw error;
+        });
+        const ran = await until(`action ${proposed.id}`, () => api<Action>(`/actions/${proposed.id}`), (now) => now.status === "executed" || now.status === "failed" || now.status === "expired", 240);
+        check(ran.status === "executed", `action ${ran.status} ${ran.failure ?? ""}`);
+        const list = await until("signed", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 300);
+        const recovered = await recoverMessageAddress({ message, signature: list.data.find((item) => item.sequence > before)!.signature as `0x${string}` });
+        check(recovered.toLowerCase() === evm.toLowerCase(), `recovered ${recovered}`);
+      } finally {
+        const removed = await api<{ id: string }>(`/accounts/${state.accountId}/owners/${encodeURIComponent(signer)}`, { method: "DELETE" });
+        const gone = await signAction(removed.id);
+        check(gone.status === "executed", `removal ${gone.status} ${gone.failure ?? ""}`);
+        await until("owner removed", () => api<{ owners: Array<{ id: string }> }>(`/accounts/${state.accountId}/owners`), (now) => !now.owners.some((item) => item.id === signer), 180);
+      }
+      return `${signer.slice(0, 44)}… added with a proof from ${origin.slice(0, 32)}…, approved an action alone (the vault verified it), removed; another app's certificate refused`;
+    });
+
+    await step("a role's price floor: a CoW order below it is refused by the vault, one at the floor is allowed", async () => {
+      const ROLE = "evm-sign";
+      const WETH = "0x4200000000000000000000000000000000000006";
+      check(state.typedAgentAccount, "run agentTyped first");
+      const block = { kind: "evm-signatures", chainIds: [84532], tokens: [{ token: USDC, decimals: 6, budget: { amount: "5", periodDays: 1 } }], cowBuyTokens: [WETH], maxDurationDays: 1 };
+      const put = async (prices: unknown[]) => {
+        const written = await api<{ id: string }>(`/accounts/${state.accountId}/roles/${ROLE}/blocks`, { method: "PUT", json: { blocks: [{ ...block, cowMinPrices: prices }] } });
+        const done = await signAction(written.id);
+        check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
+        await until("price floors", () => rpcView<unknown[]>("get_typed_data_min_prices", { role: ROLE }), (now) => now.length === prices.length, 300);
+      };
+      // At least 1 unit of WETH bought for every 100 units of USDC sold.
+      await put([{ sellToken: USDC, buyToken: WETH, minBuy: "1", perSell: "100" }]);
+      const order = (buyAmount: string) => vaultTypedIntent({
+        domain: { name: "Gnosis Protocol", version: "v2", chainId: 84532, verifyingContract: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        types: { Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }] },
+        primaryType: "Order",
+        message: { sellToken: USDC, buyToken: WETH, receiver: "0x0000000000000000000000000000000000000000", sellAmount: "1000", buyAmount, validTo: Math.floor(Date.now() / 1000) + 600, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" },
+      });
+      const ask = (buyAmount: string) => rpcView<{ allowed: boolean; reason: string | null }>("check_typed_data", { role: ROLE, member: state.typedAgentAccount, request: { intent: order(buyAmount), reference: `floor-${buyAmount}` } });
+      const below = await ask("9");
+      const at = await ask("10");
+      await put([]);
+      check(!below.allowed && below.reason === "ERR_TYPED_PRICE", `below the floor: ${JSON.stringify(below)}`);
+      check(at.allowed, `at the floor: ${JSON.stringify(at)}`);
+      return `selling 1000 for 9: ${below.reason}; for 10: allowed; floor removed again`;
+    });
+
+    await step("delegated mode on, then off: the wallet's code points to the executor, then is cleared on Base Sepolia", async () => {
+      const evm = await evmAddress();
+      const code = async () => {
+        const response = await fetch(process.env.E2E_BASE_RPC ?? "https://sepolia.base.org", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getCode", params: [evm, "latest"] }) });
+        return ((await response.json()) as { result: string }).result;
+      };
+      const set = async (enabled: boolean) => {
+        const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/delegation`, { method: "PUT", json: { enabled } });
+        const done = await signAction(proposed.id);
+        check(done.status === "executed", `delegation ${done.status} ${done.failure ?? ""}`);
+        await until("delegation", () => api<{ enabled: boolean }>(`/accounts/${state.accountId}/delegation`), (now) => now.enabled === enabled, 300);
+      };
+      const start = await api<{ enabled: boolean }>(`/accounts/${state.accountId}/delegation`);
+      if (!start.enabled) await set(true);
+      const delegated = await until("code points to the executor", code, (now) => now.toLowerCase().startsWith("0xef0100"), 600);
+      await set(false);
+      const cleared = await until("code cleared", code, (now) => now === "0x", 600);
+      const after = await api<{ enabled: boolean; clearing: boolean }>(`/accounts/${state.accountId}/delegation`);
+      return `on: code ${delegated.slice(0, 20)}…; off: code ${cleared} (enabled ${after.enabled})`;
+    });
+  },
   async revoke() {
     await step("one owner suspends the signing agent: its CoW orders get a cancellation the vault signs (version 13)", async () => {
       check(state.typedAgentId && state.typedAgentAccount, "run agentTyped first");
