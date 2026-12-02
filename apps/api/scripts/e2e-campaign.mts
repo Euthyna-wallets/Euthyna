@@ -501,6 +501,8 @@ Object.assign(steps, {
     const COW = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
     const block = { kind: "evm-signatures", chainIds: [84532], tokens: [{ token: USDC, decimals: 6, budget: { amount: "5", periodDays: 1 } }], cowBuyTokens: [WETH], maxDurationDays: 1 };
     const setDelay = async (delay: { above: string; seconds: number } | null) => {
+      const now = await api<{ delay: { above: string; seconds: number } | null }>(`/accounts/${state.accountId}/roles/${ROLE}`);
+      if (JSON.stringify(now.delay ?? null) === JSON.stringify(delay)) return;
       const written = await api<{ id: string }>(`/accounts/${state.accountId}/roles/${ROLE}/blocks`, { method: "PUT", json: { blocks: [block], delay } });
       const done = await signAction(written.id);
       check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
@@ -531,7 +533,8 @@ Object.assign(steps, {
       const logs = outcome.receipts_outcome.flatMap((receipt) => receipt.outcome.logs);
       const held = logs.map((log) => /^OMNIROLES_OPERATION_HELD:([0-9a-f]{64}):/.exec(log)?.[1]).find(Boolean);
       check(held, `not held: ${logs.join(" | ").slice(0, 300)}`);
-      const listed = await api<{ data: Array<{ id: string; waiting_for: string[] }> }>(`/accounts/${state.accountId}/held-operations`);
+      // The API reads final blocks: the hold shows a few seconds after the transaction.
+      const listed = await until("held-operations", () => api<{ data: Array<{ id: string; waiting_for: string[] }> }>(`/accounts/${state.accountId}/held-operations`), (page) => page.data.some((item) => item.id === `0x${held}`), 30);
       const mine = listed.data.find((item) => item.id === `0x${held}`);
       check(mine && mine.waiting_for.includes("delay"), `held-operations: ${JSON.stringify(listed.data).slice(0, 200)}`);
       const started = Date.now();
