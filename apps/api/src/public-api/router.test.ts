@@ -461,6 +461,34 @@ describe("public API v1", () => {
     }
   });
 
+  it("proposes a dApp's EIP-712 message, refuses what must be refused", async () => {
+    const { call, admin, actions } = await setup();
+    const send = (idem: string, body: unknown) => call("/accounts/a1/typed-data", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const order = (receiver: string) => ({
+      domain: { name: "Gnosis Protocol", version: "v2", chainId: 84532, verifyingContract: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+      types: { Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }] },
+      primaryType: "Order",
+      message: { sellToken: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", buyToken: "0x4200000000000000000000000000000000000006", receiver, sellAmount: "1000000", buyAmount: "1", validTo: Math.floor(Date.now() / 1000) + 600, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" },
+    });
+    const made = await send("712-000001", { typed_data: JSON.stringify(order("0x0000000000000000000000000000000000000000")), title: "CoW Swap" });
+    expect(made.status).toBe(202);
+    const created = actions.created.at(-1) as { kind: string; summary: string; calls: Array<{ method: string; messages: Array<{ chainId: number; domainSeparator: string; structHash: string }> }> };
+    expect(created.kind).toBe("account.typed_data");
+    expect(created.summary).toContain("CoW Swap: CoW Swap: sell 1000000");
+    expect(created.calls[0]!.method).toBe("submit_typed_data");
+    expect(created.calls[0]!.messages[0]!.chainId).toBe(84532);
+    expect(Buffer.from(created.calls[0]!.messages[0]!.domainSeparator, "base64")).toHaveLength(32);
+    const elsewhere = await send("712-000002", { typed_data: order("0x000000000000000000000000000000000000dEaD") });
+    expect(elsewhere.status).toBe(400);
+    expect(((await elsewhere.json()) as { error: { message: string } }).error.message).toContain("another address");
+    outdatedVaults.add("a1-vault.testnet");
+    try {
+      expect((await send("712-000003", { typed_data: order("0x0000000000000000000000000000000000000000") })).status).toBe(409);
+    } finally {
+      outdatedVaults.clear();
+    }
+  });
+
   it("asks for the account's NEAR address for apps", async () => {
     const { call, admin, actions } = await setup();
     const made = await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "near" }), headers: { "idempotency-key": "wal-000001" } });

@@ -14,6 +14,12 @@
 //! chosen once, from the block height (always above the key's nonces, which start at the height of
 //! its creation times 10^6), so signing it again with another block hash can never land it twice.
 //!
+//! EVM typed data (EIP-712, `eth_signTypedData_v4`): the owners approve a domain separator and a
+//! struct hash (the API decodes and recomputes them from the dApp's message for the owners to read);
+//! the vault computes the digest itself, `keccak256(0x1901 ‖ domainSeparator ‖ structHash)`, so what
+//! it signs is always an EIP-712 message, never a transaction's hash. Signed by the account's EVM
+//! key (the same address on every EVM chain).
+//!
 //! Stored under raw keys, so the vault's state layout is unchanged.
 use crate::solana::{self, SolanaAddress};
 use crate::*;
@@ -27,6 +33,10 @@ const KEY_SOLANA_COUNT: &[u8] = b"own:sc";
 const KEY_NEAR_COUNT: &[u8] = b"own:nc";
 const KEY_SOLANA_TX: &[u8] = b"own:s:";
 const KEY_NEAR_TX: &[u8] = b"own:n:";
+const KEY_TYPED_COUNT: &[u8] = b"own:tc";
+const KEY_TYPED: &[u8] = b"own:t:";
+/// A typed data whose signature did not come back is asked again at the soonest after this.
+const TYPED_RESIGN_AFTER_NS: u64 = 60 * 1_000_000_000;
 pub(crate) const MAX_TRANSACTIONS: usize = 10;
 /// 1232 bytes a transaction, less one signature (64) and its count (1).
 const MAX_SOLANA_MESSAGE: usize = 1232 - 65;
@@ -100,6 +110,49 @@ pub struct OwnerNearTransaction {
     pub hash: Option<Base64VecU8>,
     pub signed_transaction: Option<Base64VecU8>,
     pub signed_at_ns: Option<U64>,
+}
+
+#[derive(Clone, Debug)]
+#[near(serializers = [borsh, json])]
+pub struct TypedDataRequest {
+    /// The account's EVM wallet that signs (its address is the same on every EVM chain).
+    pub chain_id: u64,
+    pub domain_separator: Base64VecU8,
+    pub struct_hash: Base64VecU8,
+}
+
+#[derive(Clone, Debug)]
+#[near(serializers = [borsh, json])]
+pub struct OwnerTypedData {
+    pub sequence: u64,
+    pub chain_id: u64,
+    pub domain_separator: Base64VecU8,
+    pub struct_hash: Base64VecU8,
+    /// `keccak256(0x1901 ‖ domain_separator ‖ struct_hash)`.
+    pub digest: Base64VecU8,
+    pub state: OwnerTxState,
+    pub execute_after_ns: U64,
+    pub expires_at_ns: U64,
+    /// 65 bytes, `r ‖ s ‖ v` with `v` 27 or 28, as `eth_signTypedData_v4` returns it.
+    pub signature: Option<Base64VecU8>,
+    pub signed_at_ns: Option<U64>,
+}
+
+/// The EIP-712 digest of a domain separator and a struct hash.
+pub(crate) fn typed_data_digest(domain_separator: &[u8; 32], struct_hash: &[u8; 32]) -> [u8; 32] {
+    let mut bytes = Vec::with_capacity(66);
+    bytes.extend_from_slice(&[0x19, 0x01]);
+    bytes.extend_from_slice(domain_separator);
+    bytes.extend_from_slice(struct_hash);
+    env::keccak256_array(&bytes)
+}
+
+fn hash32(bytes: &Base64VecU8) -> [u8; 32] {
+    bytes
+        .0
+        .as_slice()
+        .try_into()
+        .unwrap_or_else(|_| env::panic_str("ERR_HASH_LENGTH"))
 }
 
 #[derive(Clone, Debug)]
@@ -256,6 +309,9 @@ pub(crate) fn near_transaction(
 fn solana_tx(sequence: u64) -> OwnerSolanaTransaction {
     read(&tx_key(KEY_SOLANA_TX, sequence)).unwrap_or_else(|| env::panic_str("ERR_NOT_FOUND"))
 }
+fn typed(sequence: u64) -> OwnerTypedData {
+    read(&tx_key(KEY_TYPED, sequence)).unwrap_or_else(|| env::panic_str("ERR_NOT_FOUND"))
+}
 fn near_tx(sequence: u64) -> OwnerNearTransaction {
     read(&tx_key(KEY_NEAR_TX, sequence)).unwrap_or_else(|| env::panic_str("ERR_NOT_FOUND"))
 }
@@ -282,6 +338,7 @@ trait ExtOwnerTxsSelf {
     fn on_near_public_key(&mut self);
     fn on_owner_solana_signature(&mut self, sequence: u64);
     fn on_owner_near_signature(&mut self, sequence: u64);
+    fn on_owner_typed_data_signature(&mut self, sequence: u64);
 }
 
 #[near]
@@ -420,6 +477,133 @@ impl Vault {
         }
         write(KEY_NEAR_COUNT, &count);
         sequences
+    }
+
+    /// Owners only: EIP-712 messages the account's EVM key signs once the rule delay has passed.
+    pub fn submit_typed_data(&mut self, messages: Vec<TypedDataRequest>) -> Vec<u64> {
+        self.assert_owner();
+        require!(
+            !messages.is_empty() && messages.len() <= MAX_TRANSACTIONS,
+            "ERR_TRANSACTION_COUNT"
+        );
+        let now = env::block_timestamp();
+        let execute_after = now.saturating_add(self.rule_delay_ns);
+        let mut count: u64 = read(KEY_TYPED_COUNT).unwrap_or(0);
+        let mut sequences = Vec::with_capacity(messages.len());
+        for request in messages {
+            let wallet = self
+                .wallets
+                .get(&request.chain_id)
+                .unwrap_or_else(|| env::panic_str("ERR_WALLET_NOT_FOUND"));
+            require!(wallet.address.is_some(), "ERR_WALLET_NOT_DERIVED");
+            let digest = typed_data_digest(
+                &hash32(&request.domain_separator),
+                &hash32(&request.struct_hash),
+            );
+            count = count.saturating_add(1);
+            write(
+                &tx_key(KEY_TYPED, count),
+                &OwnerTypedData {
+                    sequence: count,
+                    chain_id: request.chain_id,
+                    domain_separator: request.domain_separator,
+                    struct_hash: request.struct_hash,
+                    digest: Base64VecU8(digest.to_vec()),
+                    state: OwnerTxState::Scheduled,
+                    execute_after_ns: U64(execute_after),
+                    expires_at_ns: U64(execute_after.saturating_add(self.rule_expiration_ns)),
+                    signature: None,
+                    signed_at_ns: None,
+                },
+            );
+            env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_SCHEDULED:{count}"));
+            sequences.push(count);
+        }
+        write(KEY_TYPED_COUNT, &count);
+        sequences
+    }
+
+    pub fn get_owner_typed_data(&self, sequence: u64) -> Option<OwnerTypedData> {
+        read(&tx_key(KEY_TYPED, sequence))
+    }
+
+    /// Newest first.
+    pub fn list_owner_typed_data(
+        &self,
+        before: Option<u64>,
+        limit: Option<u64>,
+    ) -> Vec<OwnerTypedData> {
+        list(KEY_TYPED, read(KEY_TYPED_COUNT).unwrap_or(0), before, limit)
+    }
+
+    /// Anyone, once the rule delay has passed: MPC signs the digest with the account's EVM key. The
+    /// same digest may be asked again if no signature came back (it means the same thing).
+    pub fn start_owner_typed_data(&mut self, sequence: u64) -> Promise {
+        self.assert_not_paused();
+        let mut message = typed(sequence);
+        let now = env::block_timestamp();
+        require!(now >= message.execute_after_ns.0, "ERR_VETO_WINDOW_OPEN");
+        require!(now <= message.expires_at_ns.0, "ERR_OPERATION_EXPIRED");
+        require!(message.state != OwnerTxState::Signed, "ERR_ALREADY_SIGNED");
+        if message.state == OwnerTxState::Signing {
+            let last = message.signed_at_ns.map(|t| t.0).unwrap_or(0);
+            require!(
+                now >= last.saturating_add(TYPED_RESIGN_AFTER_NS),
+                "ERR_SIGNED_RECENTLY"
+            );
+        }
+        let wallet = self
+            .wallets
+            .get(&message.chain_id)
+            .unwrap_or_else(|| env::panic_str("ERR_WALLET_NOT_FOUND"));
+        let path = wallet.mpc_path.clone();
+        message.state = OwnerTxState::Signing;
+        message.signed_at_ns = Some(U64(now));
+        let digest = message.digest.0.clone();
+        write(&tx_key(KEY_TYPED, sequence), &message);
+        env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_STARTED:{sequence}"));
+        ext_mpc::ext(self.mpc_contract_id.clone())
+            .with_attached_deposit(MPC_SIGN_DEPOSIT)
+            .with_static_gas(MPC_SIGN_GAS)
+            .sign(MpcSignRequest {
+                path,
+                payload_v2: MpcPayload::Ecdsa(hex::encode(&digest)),
+                domain_id: MPC_DOMAIN_ID,
+            })
+            .then(
+                ext_owner_txs_self::ext(env::current_account_id())
+                    .with_static_gas(MPC_CALLBACK_GAS)
+                    .on_owner_typed_data_signature(sequence),
+            )
+    }
+
+    #[private]
+    pub fn on_owner_typed_data_signature(
+        &mut self,
+        sequence: u64,
+        #[callback_result] result: Result<MpcSignatureResponse, PromiseError>,
+    ) {
+        let mut message = typed(sequence);
+        let Ok(response) = result else {
+            return;
+        };
+        let Some(signature) = Self::parse_mpc_signature(response) else {
+            return;
+        };
+        let Some(address) = self.wallets.get(&message.chain_id).and_then(|w| w.address) else {
+            return;
+        };
+        if !crate::signature_matches(hash32(&message.digest), &signature, address) {
+            return;
+        }
+        let mut bytes = Vec::with_capacity(65);
+        bytes.extend_from_slice(&signature.big_r[1..]);
+        bytes.extend_from_slice(&signature.s);
+        bytes.push(27 + signature.recovery_id);
+        message.signature = Some(Base64VecU8(bytes));
+        message.state = OwnerTxState::Signed;
+        write(&tx_key(KEY_TYPED, sequence), &message);
+        env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_SIGNED:{sequence}"));
     }
 
     pub fn get_owner_solana_transaction(&self, sequence: u64) -> Option<OwnerSolanaTransaction> {
@@ -733,6 +917,104 @@ mod tests {
         }));
         assert!(again.is_err(), "a second blockhash could land it twice");
         assert_eq!(v.list_owner_solana_transactions(None, None).len(), 1);
+    }
+
+    fn hex32(text: &str) -> Base64VecU8 {
+        Base64VecU8(hex::decode(text).unwrap())
+    }
+
+    /// EIP-712's own example (the "Ether Mail" message): its domain separator, struct hash and
+    /// digest as the specification gives them, recomputed with viem 2.
+    #[test]
+    fn the_typed_data_digest_is_eip_712() {
+        let digest = typed_data_digest(
+            &hash32(&hex32(
+                "f2cee375fa42b42143804025fc449deafd50cc031ca257e0b194a650a912090f",
+            )),
+            &hash32(&hex32(
+                "c52c0ee5d84264471806290a3f2c4cecfc5490626bf912d01f240d7a274b371e",
+            )),
+        );
+        assert_eq!(
+            hex::encode(digest),
+            "be609aee343fb3c4b28e1df9e632fca64fcfaede20f02e86244efddf30957bd2"
+        );
+    }
+
+    #[test]
+    fn owners_typed_data_is_signed_after_the_delay_on_the_vaults_own_digest() {
+        let mut v = vault();
+        v.wallets.insert(
+            84532,
+            ChainWallet {
+                chain_id: 84532,
+                mpc_path: "omniroles/evm".into(),
+                derived_public_key: None,
+                address: Some([0x11; 20]),
+                next_nonce: 0,
+                active_operation: None,
+                in_flight: vec![],
+            },
+        );
+        let request = TypedDataRequest {
+            chain_id: 84532,
+            domain_separator: hex32(
+                "f2cee375fa42b42143804025fc449deafd50cc031ca257e0b194a650a912090f",
+            ),
+            struct_hash: hex32("c52c0ee5d84264471806290a3f2c4cecfc5490626bf912d01f240d7a274b371e"),
+        };
+        panics(
+            || {
+                let mut v = vault();
+                context("someone.testnet", 2, 1);
+                v.submit_typed_data(vec![TypedDataRequest {
+                    chain_id: 84532,
+                    domain_separator: Base64VecU8(vec![0; 32]),
+                    struct_hash: Base64VecU8(vec![0; 32]),
+                }]);
+            },
+            "ERR_OWNER_ONLY",
+        );
+        context("owner.testnet", 2, 1);
+        let unknown = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut v2 = vault();
+            v2.submit_typed_data(vec![TypedDataRequest {
+                chain_id: 1,
+                ..request.clone()
+            }]);
+        }));
+        assert!(unknown.is_err(), "no wallet on that chain");
+        let short = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut v2 = vault();
+            v2.submit_typed_data(vec![TypedDataRequest {
+                struct_hash: Base64VecU8(vec![1; 31]),
+                ..request.clone()
+            }]);
+        }));
+        assert!(short.is_err(), "a hash is 32 bytes");
+        context("owner.testnet", 2, 1);
+        assert_eq!(v.submit_typed_data(vec![request]), vec![1]);
+        let kept = v.get_owner_typed_data(1).unwrap();
+        assert_eq!(
+            hex::encode(&kept.digest.0),
+            "be609aee343fb3c4b28e1df9e632fca64fcfaede20f02e86244efddf30957bd2"
+        );
+        context("anyone.testnet", 5, 2);
+        let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = v.start_owner_typed_data(1);
+        }));
+        assert!(early.is_err());
+        context("anyone.testnet", 2 + DELAY, 3);
+        let _ = v.start_owner_typed_data(1);
+        assert_eq!(
+            v.get_owner_typed_data(1).unwrap().state,
+            OwnerTxState::Signing
+        );
+        let soon = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = v.start_owner_typed_data(1);
+        }));
+        assert!(soon.is_err(), "asked again a minute later at the soonest");
+        assert_eq!(v.list_owner_typed_data(None, None).len(), 1);
     }
 
     #[test]

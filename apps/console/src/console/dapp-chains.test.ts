@@ -109,3 +109,21 @@ describe("Solana and NEAR dApps", () => {
     expect(() => bytesOf({ data: [300] })).toThrow("cannot be read");
   });
 });
+
+describe("EIP-712 from an EVM dApp", () => {
+  const address = "0xC243D89B52699392629da5120eECef08a71780e1";
+  const order = (receiver: string) => JSON.stringify({
+    domain: { name: "Gnosis Protocol", version: "v2", chainId: 8453, verifyingContract: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+    types: { Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }] },
+    primaryType: "Order",
+    message: { sellToken: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", buyToken: "0x4200000000000000000000000000000000000006", receiver, sellAmount: "1000000", buyAmount: "1", validTo: Math.floor(Date.now() / 1000) + 600, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" },
+  });
+  it("reads eth_signTypedData_v4 for this account, refuses another address or a bad order", () => {
+    const plan = planOf({ method: "eth_signTypedData_v4", chainId: "eip155:8453", params: [address.toLowerCase(), order("0x0000000000000000000000000000000000000000")], from: address });
+    expect(plan).toMatchObject({ chain: "typed" });
+    expect((plan as { read: { title: string } }).read.title).toContain("CoW Swap: sell 1000000");
+    expect(() => planOf({ method: "eth_signTypedData_v4", chainId: "eip155:8453", params: ["0x000000000000000000000000000000000000dEaD", order("0x0000000000000000000000000000000000000000")], from: address })).toThrow("another address");
+    expect(() => planOf({ method: "eth_signTypedData_v4", chainId: "eip155:8453", params: [address, order("0x000000000000000000000000000000000000dEaD")], from: address })).toThrow("another address");
+    expect(planOf({ method: "personal_sign", chainId: "eip155:8453", params: ["0x00", address], from: address })).toBeNull();
+  });
+});

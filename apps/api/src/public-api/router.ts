@@ -14,6 +14,7 @@ import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
 import { describeNearTransactions, describeSolanaTransactions, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
+import { readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
 import { type AccountBank, beneficiarySchema, onboardingSchema } from "./bank.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
@@ -47,9 +48,9 @@ export interface PublicApiDependencies {
    */
   transactionDrafts?: (vault: string, transactions: EvmTransactionInput[]) => Promise<{ drafts: DaoTransactionDraft[]; title: string; details: string[] }>;
   /** The owners' Solana or NEAR transactions as the vault keeps them, newest first. */
-  ownerTransactions?: (vault: string, chain: "solana" | "near", before: number | null, limit: number) => Promise<Array<Record<string, unknown>>>;
+  ownerTransactions?: (vault: string, chain: "solana" | "near" | "typed-data", before: number | null, limit: number) => Promise<Array<Record<string, unknown>>>;
   /** Whether the vault's version takes owners' Solana and NEAR transactions; absent: not checked. */
-  ownerTransactionsSupported?: (vault: string) => Promise<boolean>;
+  ownerTransactionsSupported?: (vault: string, method?: string) => Promise<boolean>;
   limiter: RateLimiter;
   now?: () => Date;
 }
@@ -350,12 +351,12 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       return { status: 202, body: action };
     });
   /** Owners would sign for nothing on a vault from before these methods: they move it first. */
-  const requireOwnerTransactions = async (vault: string) => {
-    if (deps.ownerTransactionsSupported && !(await deps.ownerTransactionsSupported(vault))) {
+  const requireOwnerTransactions = async (vault: string, method = "list_owner_near_transactions") => {
+    if (deps.ownerTransactionsSupported && !(await deps.ownerTransactionsSupported(vault, method))) {
       throw new ApiError(409, "vault_outdated", "This account's vault version does not sign Solana or NEAR transactions for apps: move it to the latest version first (PUT /v1/accounts/{account_id}/version)");
     }
   };
-  const ownerTransactionList = async (context: PublicContext, chain: "solana" | "near") => {
+  const ownerTransactionList = async (context: PublicContext, chain: "solana" | "near" | "typed-data") => {
     if (!deps.ownerTransactions) throw new ApiError(503, "unavailable", "This server reads no vault");
     const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
     if (!account) throw new ApiError(404, "not_found", "No such account");
@@ -575,6 +576,39 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       return { kind: "account.near_transactions", summary: (body.title ? `${body.title}: ${title}` : title).slice(0, 200), calls: [{ method: "submit_near_transactions", transactions }] };
     }));
   app.get("/accounts/:account_id/near-transactions", right("read"), (context) => ownerTransactionList(context, "near"));
+
+  // What an EVM dApp asks the account to sign as EIP-712 (`eth_signTypedData_v4`): read and refused
+  // here when it must be (no chain, too long, a CoW order paying elsewhere), then the vault computes
+  // the digest itself from the two hashes and signs it with the account's EVM key after the delay.
+  app.post("/accounts/:account_id/typed-data", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const body = parse(raw, z.strictObject({
+        typed_data: z.union([z.string().max(20_000), z.record(z.string(), z.unknown())]),
+        title: z.string().trim().min(1).max(120).optional(),
+      }));
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      const evm = account.wallets.filter((wallet) => wallet.network.startsWith("eip155:") && wallet.address && wallet.chain_id);
+      if (!evm.length) throw new ApiError(409, "wallet_missing", "The account has no EVM address yet");
+      await requireOwnerTransactions(account.vault, "list_owner_typed_data");
+      let read;
+      try {
+        read = readTypedData(body.typed_data, evm[0]!.address!, new Date());
+      } catch (error) {
+        if (error instanceof TypedDataRefused) throw new ApiError(400, "invalid_request", `typed_data: ${error.message}`);
+        throw error;
+      }
+      // The same address signs on every EVM chain: the wallet of the message's chain, else the account's first.
+      const chainId = evm.find((wallet) => wallet.chain_id === read.chainId)?.chain_id ?? evm[0]!.chain_id!;
+      const base64 = (hex: string) => Buffer.from(hex.slice(2), "hex").toString("base64");
+      const summary = body.title ? `${body.title}: ${read.title}` : read.title;
+      return {
+        kind: "account.typed_data",
+        summary: summary.slice(0, 200),
+        calls: [{ method: "submit_typed_data", messages: [{ chainId, domainSeparator: base64(read.domainSeparator), structHash: base64(read.structHash) }] }],
+      };
+    }));
+  app.get("/accounts/:account_id/typed-data", right("read"), (context) => ownerTransactionList(context, "typed-data"));
 
   // Moves the account's vault to a published version: an owner action like any rule change, behind
   // the rule delay (and the owners' delay while agents decide alone). The vault checks the hash itself.

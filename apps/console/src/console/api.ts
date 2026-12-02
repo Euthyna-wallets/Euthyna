@@ -39,6 +39,7 @@ export type Account = {
 };
 
 type OwnerTransaction = { sequence: number; state: "scheduled" | "signing" | "signed"; execute_after: string; expires_at: string; signed_at: string | null; signed_transaction: string | null };
+export type OwnerTypedData = { sequence: number; state: "scheduled" | "signing" | "signed"; chain_id: number; digest: string; signature: string | null };
 export type OwnerSolanaTransaction = OwnerTransaction & { message: string; signature: string | null };
 export type OwnerNearTransaction = OwnerTransaction & { receiver_id: string; actions: NearTransactionInput["actions"]; nonce: string | null; hash: string | null };
 
@@ -210,6 +211,10 @@ export const consoleApi = {
   proposeSolanaTransactions: (accountId: string, body: { title?: string; transactions: Array<{ transaction: string }> }) =>
     call<Action>(`/accounts/${enc(accountId)}/solana-transactions`, { method: "POST", body: json(body), idempotent: true }),
   solanaTransactions: (accountId: string) => call<{ data: OwnerSolanaTransaction[] }>(`/accounts/${enc(accountId)}/solana-transactions?limit=20`),
+  /** What an EVM dApp asks the account to sign as EIP-712, as an owner action. */
+  proposeTypedData: (accountId: string, body: { title?: string; typed_data: unknown }) =>
+    call<Action>(`/accounts/${enc(accountId)}/typed-data`, { method: "POST", body: json(body), idempotent: true }),
+  typedData: (accountId: string) => call<{ data: OwnerTypedData[] }>(`/accounts/${enc(accountId)}/typed-data?limit=20`),
   /** What a NEAR dApp asks the account's NEAR address for apps to sign, as an owner action. */
   proposeNearTransactions: (accountId: string, body: { title?: string; transactions: NearTransactionInput[] }) =>
     call<Action>(`/accounts/${enc(accountId)}/near-transactions`, { method: "POST", body: json(body), idempotent: true }),

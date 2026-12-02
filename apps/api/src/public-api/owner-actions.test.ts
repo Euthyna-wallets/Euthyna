@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiError } from "./errors.js";
-import { delegateMismatch, expectedCalls, grantChanges, owners, roleChanges, roleWriteSchema, type DaoPolicy } from "./owner-actions.js";
+import { delegateMismatch, expectedCalls, grantChanges, owners, requiredApprovals, roleChanges, roleWriteSchema, type DaoPolicy } from "./owner-actions.js";
 
 const FEES = { gas_limit: "200000", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" };
 const KEY = `0x${"ab".repeat(32)}`;
@@ -143,5 +143,15 @@ describe("rule changes, as the vault lists them", () => {
     expect((await actions.ruleChanges("acme", "a1", 2, "3"))!.next_cursor).toBeNull();
     expect(await actions.ruleChanges("acme", "zz", 2, null)).toBeNull();
     await expect(actions.ruleChanges("acme", "a1", 2, "abc")).rejects.toMatchObject({ code: "invalid_cursor" });
+  });
+});
+
+describe("how many owners an action needs, as the vault counts", () => {
+  const call = (method: string) => ({ method, args: "", gas_tgas: 20 });
+  it("one owner suspends at once; anything else takes the threshold", () => {
+    expect(requiredApprovals({ Calls: { calls: [call("suspend_member"), call("suspend_member")] } }, 3)).toBe(1);
+    expect(requiredApprovals({ Calls: { calls: [call("suspend_member"), call("pause")] } }, 3)).toBe(3);
+    expect(requiredApprovals({ SetOwnerDelay: { seconds: "0" } }, 2)).toBe(2);
+    expect(requiredApprovals("CancelRecovery", 2)).toBe(2);
   });
 });

@@ -10,7 +10,7 @@ function fixture(views: Record<string, unknown>, rpc: Record<string, unknown> = 
   const nearRpc: Array<{ method: string; params: unknown }> = [];
   const solana: Array<{ method: string; params: unknown[] }> = [];
   const near = {
-    viewFunction: async <T>(_vault: string, method: string) => views[method] as T,
+    viewFunction: async <T>(_vault: string, method: string) => (views[method] ?? (method.startsWith("list_") ? [] : undefined)) as T,
     callFunction: async (_vault: string, method: string, args: Record<string, unknown>) => {
       calls.push({ method, args });
       return "hash";
@@ -43,6 +43,32 @@ const tx = (fields: Record<string, unknown>) => ({
 });
 
 describe("owners' Solana and NEAR transactions", () => {
+  it("starts a due EIP-712 message, and asks again only when MPC gave nothing for two minutes", async () => {
+    const due = fixture({ list_owner_solana_transactions: [], list_owner_near_transactions: [], list_owner_typed_data: [tx({})] });
+    await due.owner.follow("v.testnet");
+    expect(due.calls).toEqual([{ method: "start_owner_typed_data", args: { sequence: 1 } }]);
+    const pending = fixture({ list_owner_solana_transactions: [], list_owner_near_transactions: [], list_owner_typed_data: [tx({ state: "Signing", signed_at_ns: ns(NOW - 30_000) })] });
+    await pending.owner.follow("v.testnet");
+    expect(pending.calls).toEqual([]);
+    const stuck = fixture({ list_owner_solana_transactions: [], list_owner_near_transactions: [], list_owner_typed_data: [tx({ state: "Signing", signed_at_ns: ns(NOW - 150_000) })] });
+    await stuck.owner.follow("v.testnet");
+    expect(stuck.calls).toEqual([{ method: "start_owner_typed_data", args: { sequence: 1 } }]);
+  });
+
+  it("follows Solana and NEAR on a version without typed data", async () => {
+    const views: Record<string, unknown> = { list_owner_solana_transactions: [tx({})], list_owner_near_transactions: [] };
+    const near = {
+      viewFunction: async <T>(_vault: string, method: string) => {
+        if (method === "list_owner_typed_data") throw new Error("MethodNotFound");
+        return views[method] as T;
+      },
+      callFunction: async (_vault: string, method: string) => method,
+      proxyRpc: async <T>() => ({}) as T,
+    };
+    const owner = new OwnerTransactions(near, (async () => ({ value: { blockhash: "B" } })) as never, () => undefined, () => NOW);
+    expect((await owner.follow("v.testnet")).hashes).toEqual(["start_owner_solana_transaction"]);
+  });
+
   it("waits for the rule delay, then starts with a fresh blockhash", async () => {
     const later = fixture({ list_owner_solana_transactions: [tx({ execute_after_ns: ns(NOW + 60_000) })], list_owner_near_transactions: [] });
     const waiting = await later.owner.follow("v.testnet");
@@ -103,10 +129,10 @@ describe("owners' Solana and NEAR transactions", () => {
     expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
     // Not read again for a while...
     expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
-    expect(reads).toBe(2);
+    expect(reads).toBe(3);
     // ...unless a rule ran on it: an upgrade brings the methods.
     owner.forget("old.testnet");
     await owner.follow("old.testnet");
-    expect(reads).toBe(4);
+    expect(reads).toBe(6);
   });
 });

@@ -37,6 +37,10 @@
       "types": "./dist/roles.d.ts",
       "default": "./dist/roles.js"
     },
+    "./typed-data": {
+      "types": "./dist/typed-data.d.ts",
+      "default": "./dist/typed-data.js"
+    },
     "./solana": {
       "types": "./dist/solana.d.ts",
       "default": "./dist/solana.js"

@@ -39,7 +39,9 @@ const MAX_CALLS_TGAS: u64 = 250;
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
-const OWNER_METHODS: [&str; 9] = [
+const OWNER_METHODS: [&str; 11] = [
+    "suspend_member",
+    "submit_typed_data",
     "queue_rule_change",
     "request_wallet",
     "request_solana_wallet",
@@ -417,7 +419,7 @@ impl Vault {
             approved.push(&approval.public_key);
         }
         require!(
-            approved.len() as u32 >= owners.threshold,
+            approved.len() as u32 >= required_approvals(&action, owners.threshold),
             "ERR_NOT_ENOUGH_APPROVALS"
         );
         env::storage_write(&used_key(&id), &[]);
@@ -663,9 +665,43 @@ fn veto_challenge(queue_id: &QueueId, expires_at_ns: u64) -> [u8; 32] {
     )
 }
 
+/// How many owners an action needs: one owner suspends a member at once (a suspension only takes
+/// powers away; giving them back needs the threshold and the rule delay), the threshold otherwise.
+pub(crate) fn required_approvals(action: &OwnerAction, threshold: u32) -> u32 {
+    match action {
+        OwnerAction::Calls { calls }
+            if !calls.is_empty() && calls.iter().all(|call| call.method == "suspend_member") =>
+        {
+            1
+        }
+        _ => threshold,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_owner_suspends_a_member_the_threshold_does_the_rest() {
+        let call = |method: &str| OwnerCall {
+            method: method.into(),
+            args: Base64VecU8(vec![]),
+            gas_tgas: 10,
+        };
+        let suspend = OwnerAction::Calls {
+            calls: vec![call("suspend_member"), call("suspend_member")],
+        };
+        let mixed = OwnerAction::Calls {
+            calls: vec![call("suspend_member"), call("unpause")],
+        };
+        assert_eq!(required_approvals(&suspend, 3), 1);
+        assert_eq!(required_approvals(&mixed, 3), 3);
+        assert_eq!(
+            required_approvals(&OwnerAction::Calls { calls: vec![] }, 2),
+            2
+        );
+    }
     use crate::signers::nep413_hash;
     use ed25519_dalek::{Signer, SigningKey};
     use near_sdk::{test_utils::VMContextBuilder, testing_env};

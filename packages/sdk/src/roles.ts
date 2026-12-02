@@ -1253,6 +1253,10 @@ export type VaultCall =
   | { method: "request_solana_wallet" }
   | { method: "pause" | "unpause" }
   | { method: "submit_transactions"; transactions: DaoTransactionDraft[] }
+  /** Stops a member in a role at once; one owner is enough (taking powers away). */
+  | { method: "suspend_member"; role: string; member: string }
+  /** EIP-712 messages signed by the account's EVM key after the rule delay (hashes in base64). */
+  | { method: "submit_typed_data"; messages: TypedDataDraft[] }
   /** The account's NEAR address for dApps: an implicit account whose key NEAR MPC derives. */
   | { method: "request_near_wallet" }
   /** Solana messages (base64) from the account's Solana address, signed after the rule delay. */
@@ -1269,6 +1273,8 @@ export type NearActionDraft =
   | { type: "FunctionCall"; methodName: string; /** base64 */ args: string; gas: string; deposit: string }
   | { type: "Transfer"; deposit: string };
 export type NearTransactionDraft = { receiverId: string; actions: NearActionDraft[] };
+/** An EIP-712 message as the vault takes it: the wallet's chain and the two hashes, base64. */
+export type TypedDataDraft = { chainId: number; domainSeparator: string; structHash: string };
 
 const nearActionArgs = (action: NearActionDraft) =>
   action.type === "FunctionCall"
@@ -1299,6 +1305,10 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
               max_priority_fee_per_gas: transaction.maxPriorityFeePerGas,
             })),
           }
+          : call.method === "suspend_member"
+            ? { role: call.role, member: call.member }
+            : call.method === "submit_typed_data"
+            ? { messages: call.messages.map((message) => ({ chain_id: message.chainId, domain_separator: message.domainSeparator, struct_hash: message.structHash })) }
           : call.method === "submit_solana_transactions"
             ? { messages: call.messages }
             : call.method === "submit_near_transactions"
@@ -1310,7 +1320,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
       deposit: "0",
       gas: call.method === "request_wallet" || call.method === "request_solana_wallet" || call.method === "request_near_wallet"
         ? WALLET_GAS
-        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" ? DAO_TRANSACTIONS_GAS : RULE_GAS,
+        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" ? DAO_TRANSACTIONS_GAS : RULE_GAS,
     };
   });
   return {
@@ -1734,6 +1744,11 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "request_wallet") return { method: "request_wallet", chainId: Number(args.chain_id) };
     if (action.method_name === "request_solana_wallet") return { method: "request_solana_wallet" };
     if (action.method_name === "request_near_wallet") return { method: "request_near_wallet" };
+    if (action.method_name === "suspend_member") return { method: "suspend_member", role: String(args.role), member: String(args.member) };
+    if (action.method_name === "submit_typed_data") {
+      const messages = (args.messages as Array<{ chain_id: number; domain_separator: string; struct_hash: string }>).map((message) => ({ chainId: Number(message.chain_id), domainSeparator: String(message.domain_separator), structHash: String(message.struct_hash) }));
+      return { method: "submit_typed_data", messages };
+    }
     if (action.method_name === "submit_solana_transactions") return { method: "submit_solana_transactions", messages: (args.messages as string[]).map(String) };
     if (action.method_name === "submit_near_transactions") {
       const transactions = (args.transactions as Array<{ receiver_id: string; actions: Array<Record<string, Record<string, string>>> }>).map((transaction) => ({
@@ -2193,12 +2208,16 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "unpause") return { title: "Resume operations", details: [] };
   if (call.method === "queue_rule_change") return describeChange(call.change, context);
   if (call.method === "submit_transactions") return describeDaoTransactions(call.transactions, context);
+  if (call.method === "suspend_member") return { title: `Suspend ${call.member} in ${call.role}`, details: ["At once: one owner is enough. Giving the role back needs the owners and the rule delay."] };
+  if (call.method === "submit_typed_data") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (EIP-712) with the account's EVM address`, details: [...call.messages.map((message) => `digest of domain ${base64Hex(message.domainSeparator).slice(0, 18)}… and struct ${base64Hex(message.structHash).slice(0, 18)}…`), "Signed after the veto window, outside any role."] };
   if (call.method === "request_near_wallet") return { title: "Create the account's NEAR address for apps", details: ["An implicit account whose key NEAR MPC derives; nobody holds it."] };
   if (call.method === "submit_solana_transactions") return describeSolanaTransactions(call.messages);
   if (call.method === "submit_near_transactions") return describeNearTransactions(call.transactions);
   if (call.method === "adopt_owners") return { title: "Hand the vault over to its owners' keys (the vault becomes its own multisig)", details: [`${call.owners.threshold} of ${call.owners.owners.length} decide: ${call.owners.owners.join(", ")}`] };
   return { title: "Unknown vault call", details: [] };
 }
+
+const base64Hex = (base64: string) => `0x${Array.from(atob(base64), (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("")}`;
 
 const YOCTO_PER_NEAR = 10n ** 24n;
 function nearAmount(yocto: string): string {

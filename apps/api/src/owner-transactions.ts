@@ -37,6 +37,8 @@ const NEAR_MAX_SIGNATURES = 5;
 const START_GAS = "100000000000000";
 const FOLLOW_NS = 10_000_000_000n;
 const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
+/** The vault lets a typed data be signed again a minute after; the worker waits two. */
+const TYPED_RESIGN_AFTER_MS = 2 * 60_000;
 
 const fromBase64 = (text: string) => Uint8Array.from(Buffer.from(text, "base64"));
 
@@ -56,20 +58,22 @@ export class OwnerTransactions {
 
   /** The vault's code may have changed (a rule ran, an upgrade among them): read it again. */
   forget(vault: string): void {
-    this.unsupported.delete(vault);
+    for (const key of [...this.unsupported.keys()]) if (key.startsWith(`${vault} `)) this.unsupported.delete(key);
   }
 
   async follow(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
-    if ((this.unsupported.get(vault) ?? 0) > this.now()) return { hashes: [], nextDueNs: [] };
-    const [solana, near] = await Promise.all([this.followSolana(vault), this.followNear(vault)]);
-    return { hashes: [...solana.hashes, ...near.hashes], nextDueNs: [...solana.nextDueNs, ...near.nextDueNs] };
+    const [solana, near, typed] = await Promise.all([this.followSolana(vault), this.followNear(vault), this.followTypedData(vault)]);
+    return { hashes: [...solana.hashes, ...near.hashes, ...typed.hashes], nextDueNs: [...solana.nextDueNs, ...near.nextDueNs, ...typed.nextDueNs] };
   }
 
+  /** A version without this method has none: it is not read again for a while (per method). */
   private async list<T>(vault: string, method: string): Promise<T[]> {
+    const key = `${vault} ${method}`;
+    if ((this.unsupported.get(key) ?? 0) > this.now()) return [];
     try {
-      return await this.near.viewFunction<T[]>(vault, method, { limit: 20 });
+      return (await this.near.viewFunction<T[] | null>(vault, method, { limit: 20 })) ?? [];
     } catch (error) {
-      if (/MethodNotFound|MethodResolveError/.test(String(error))) this.unsupported.set(vault, this.now() + UNSUPPORTED_RECHECK_MS);
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) this.unsupported.set(key, this.now() + UNSUPPORTED_RECHECK_MS);
       return [];
     }
   }
@@ -100,6 +104,28 @@ export class OwnerTransactions {
       const age = this.now() - Number(BigInt(tx.signed_at_ns) / 1_000_000n);
       if (age > SOLANA_SEND_WITHIN_MS) continue;
       await this.solana<string>("sendTransaction", [tx.signed_transaction, { encoding: "base64", skipPreflight: true, maxRetries: 0 }]).catch(() => undefined);
+      nextDueNs.push(now + FOLLOW_NS);
+    }
+    return { hashes, nextDueNs };
+  }
+
+  /** EIP-712 messages: started once due; asked again when MPC gave no signature (the same digest). */
+  private async followTypedData(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
+    const list = await this.list<OwnerTx>(vault, "list_owner_typed_data");
+    const hashes: string[] = [];
+    const nextDueNs: bigint[] = [];
+    const now = this.nowNs();
+    for (const message of list) {
+      if (message.state === "Signed" || now > BigInt(message.expires_at_ns)) continue;
+      if (message.state === "Scheduled" && BigInt(message.execute_after_ns) > now) {
+        nextDueNs.push(BigInt(message.execute_after_ns));
+        continue;
+      }
+      const age = message.signed_at_ns ? this.now() - Number(BigInt(message.signed_at_ns) / 1_000_000n) : Infinity;
+      if (message.state === "Scheduled" || age >= TYPED_RESIGN_AFTER_MS) {
+        hashes.push(await this.near.callFunction(vault, "start_owner_typed_data", { sequence: message.sequence }, START_GAS, "0"));
+        this.log("owner_tx.typed_data_started", { vault, sequence: message.sequence });
+      }
       nextDueNs.push(now + FOLLOW_NS);
     }
     return { hashes, nextDueNs };
@@ -163,7 +189,23 @@ const state = (value: string) => value.toLowerCase();
 type NearActionView = { FunctionCall?: { method_name: string; args: string; gas: string; deposit: string }; Transfer?: { deposit: string } };
 
 /** An owner transaction as the API shows it: dates in ISO 8601, a signature and a hash in base58. */
-export function ownerTransactionView(chain: "solana" | "near", raw: Record<string, unknown>): Record<string, unknown> {
+export function ownerTransactionView(chain: "solana" | "near" | "typed-data", raw: Record<string, unknown>): Record<string, unknown> {
+  if (chain === "typed-data") {
+    const message = raw as OwnerTx & { chain_id: number; domain_separator: string; struct_hash: string; digest: string; signature: string | null };
+    const hex = (base64: string | null) => (base64 === null ? null : `0x${Buffer.from(base64, "base64").toString("hex")}`);
+    return {
+      sequence: message.sequence,
+      state: state(message.state),
+      execute_after: iso(message.execute_after_ns),
+      expires_at: iso(message.expires_at_ns),
+      signed_at: iso(message.signed_at_ns),
+      chain_id: message.chain_id,
+      domain_separator: hex(message.domain_separator),
+      struct_hash: hex(message.struct_hash),
+      digest: hex(message.digest),
+      signature: hex(message.signature),
+    };
+  }
   const tx = raw as OwnerTx & Partial<SolanaTx & NearTx> & { message?: string; receiver_id?: string; actions?: NearActionView[]; nonce?: string | null };
   const common = {
     sequence: tx.sequence,
