@@ -141,6 +141,31 @@ export function TryCall({ account, agent }: { account: Account; agent: Agent }) 
   );
 }
 
+/** The EIP-712 signatures the agent obtained that may still be used: suspending it revokes them. */
+function LiveSignatures({ account, agent }: { account: Account; agent: Agent }) {
+  const live = useQuery({ queryKey: ["c-live", account.id, agent.id], queryFn: () => consoleApi.liveSignatures(account.id, agent.id).catch(() => ({ data: [] })), staleTime: 30_000 });
+  const items = live.data?.data ?? [];
+  if (!items.length) return null;
+  return (
+    <div className="kl-card-body" style={{ borderTop: "1px solid var(--border)" }}>
+      <span className="kl-label">{`Signatures still usable · ${items.length}`}</span>
+      {items.map((item) => (
+        <span key={item.id} className="kl-row kl-small">
+          {item.kind === "cow_order" ? (
+            <span>{`CoW order · ${item.side} ${item.sell_amount} of ${short(item.sell_token)} for ${short(item.buy_token)} · chain ${item.chain_id}`}</span>
+          ) : item.kind === "permit2" ? (
+            <span>{`Permit2 · ${item.amount} of ${short(item.token)} to ${short(item.spender)} · chain ${item.chain_id}`}</span>
+          ) : (
+            <span>Signature</span>
+          )}
+          <span className="kl-muted">{`until ${when(item.valid_until)}`}</span>
+        </span>
+      ))}
+      <span className="kl-small kl-muted">Suspending the agent revokes them: its CoW orders get a cancellation signed by the account; its Permit2 approvals are listed for a lockdown.</span>
+    </div>
+  );
+}
+
 function AgentPanel({ account, agent, roles }: { account: Account; agent: Agent; roles: Role[] }) {
   const queryClient = useQueryClient();
   const [grant, setGrant] = useState("");
@@ -181,6 +206,7 @@ function AgentPanel({ account, agent, roles }: { account: Account; agent: Agent;
         ) : null}
         <span className="kl-small kl-muted">Giving or taking a role is an owners' decision: it waits in Requests.</span>
       </div>
+      <LiveSignatures account={account} agent={agent} />
       <div className="kl-card-body" style={{ borderTop: "1px solid var(--border)" }}>
         <span className="kl-label">Try a call</span>
         <TryCall account={account} agent={agent} />
@@ -191,7 +217,7 @@ function AgentPanel({ account, agent, roles }: { account: Account; agent: Agent;
             Suspend on this account
           </Button>
         </span>
-        <span className="kl-small kl-muted">Suspending takes every role from it: the owners sign it, and it applies after the account's rule delay.</span>
+        <span className="kl-small kl-muted">One owner suspends it, at once, and its signatures still usable are revoked. Giving its roles back needs the owners and the rule delay.</span>
         {message ? <p className="kl-notice">{message}</p> : null}
         <ErrorLine error={run.error} />
       </div>

@@ -132,6 +132,23 @@ export type VaultVersion = { number: number; code_hash: string; size: number; no
 
 export type Kit = { id: string; name: string; description: string; networks: string[]; roles: { name: string; summary: string }[]; parameters: Record<string, unknown> };
 export type Payee = { address: string; label: string };
+/** An agent's operation its role holds for a co-signer and/or a delay (vault version 13). */
+export type HeldOperation = {
+  id: string;
+  kind: "typed_data" | "hyperliquid" | "near_transfer" | "near_call" | "solana" | "solana_program" | "unknown";
+  role: string;
+  member: string;
+  waiting_for: Array<"co-signature" | "delay">;
+  needs_cosign: boolean;
+  cosigned_by: string | null;
+  release_after: string;
+  expires_at: string;
+};
+/** An EIP-712 signature an agent obtained that may still be used. */
+export type LiveSignature =
+  | { id: string; kind: "cow_order"; chain_id: number; valid_until: string; sell_token: string; buy_token: string; sell_amount: string; buy_amount: string; side: "sell" | "buy"; signed: boolean }
+  | { id: string; kind: "permit2"; chain_id: number; valid_until: string; token: string; spender: string; amount: string; signed: boolean }
+  | { id: string; kind: "unknown"; valid_until: string };
 export type Check = { allowed: boolean; role?: string | null; reason: string | null; refused_by?: string | null; requires_delay: boolean; requires_cosign: boolean; wallet_busy: boolean };
 export type Webhook = { id: string; url: string; events: string[]; created_at: string };
 export type ApiKey = { id: string; name: string; prefix: string; rights: string[]; created_at: string; expires_at: string; last_used_at: string | null };
@@ -193,6 +210,8 @@ export const consoleApi = {
   createAgent: (accountId: string, input: { name: string; public_key: string; role: string }) =>
     call<Agent & { agent_key: string | null }>(`/accounts/${enc(accountId)}/agents`, { method: "POST", body: json(input), idempotent: true }),
   agents: (accountId: string) => call<{ data: Agent[] }>(`/accounts/${enc(accountId)}/agents`),
+  heldOperations: (accountId: string) => call<{ data: HeldOperation[] }>(`/accounts/${enc(accountId)}/held-operations`),
+  liveSignatures: (accountId: string, agentId: string) => call<{ data: LiveSignature[] }>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/live-signatures`),
   check: (accountId: string, agentId: string, request: unknown) => call<Check>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/check`, { method: "POST", body: json(request) }),
   suspend: (accountId: string, agentId: string) => call<Action>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/suspension`, { method: "PUT", body: "{}", idempotent: true }),
   grant: (accountId: string, agentId: string, role: string) => call<Action>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/memberships/${enc(role)}`, { method: "PUT", body: "{}", idempotent: true }),

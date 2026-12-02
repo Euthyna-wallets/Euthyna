@@ -24,6 +24,17 @@ const NEAR_TRANSFER_GAS = "100000000000000";
 /** OutLayer run (120 Tgas) + callback (40) + the vault's own checks. */
 const BANK_PAYOUT_GAS = "200000000000000";
 type SolanaOperationView = { op_id: number[]; state: string; signature: number[] | null; signed_transaction: number[] | null };
+/** An operation its role holds (vault version 13): waiting for a co-signer and/or a delay. */
+type HeldView = { needs_cosign: boolean; cosigned_by: string | null; release_after_ns: string; expires_at_ns: string };
+/** What an agent is told of a held operation: nothing is signed until the role lets it start. */
+export type HeldStatus = { state: "held"; waitingFor: Array<"co-signature" | "delay">; releaseAfter: string; expiresAt: string; cosignedBy: string | null };
+const isoOfNs = (ns: string) => new Date(Number(BigInt(ns) / 1_000_000n)).toISOString();
+export function heldStatus(hold: HeldView, nowMs = Date.now()): HeldStatus {
+  const waitingFor: HeldStatus["waitingFor"] = [];
+  if (hold.needs_cosign && !hold.cosigned_by) waitingFor.push("co-signature");
+  if (BigInt(hold.release_after_ns) > BigInt(nowMs) * 1_000_000n) waitingFor.push("delay");
+  return { state: "held", waitingFor, releaseAfter: isoOfNs(hold.release_after_ns), expiresAt: isoOfNs(hold.expires_at_ns), cosignedBy: hold.cosigned_by };
+}
 export function publicRpc(url: string): Rpc {
   return async <T>(method: string, params: unknown[]): Promise<T> => {
     const response = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), signal: AbortSignal.timeout(30_000) });
@@ -55,6 +66,15 @@ function payeesOf(config: unknown) {
 
 /** Direct NEAR authorization, public RPC broadcast and MPC settlement. No API credentials. */
 export class OnchainAgentClient {
+  /** The hold on an operation, if its role holds it (vault version 13); null otherwise or before. */
+  async held(opId: number[]): Promise<HeldStatus | null> {
+    const hold = await this.vault.view<HeldView | null>("get_held_operation", { op_id: opId }).catch((error: unknown) => {
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return null;
+      throw error;
+    });
+    return hold ? heldStatus(hold) : null;
+  }
+
   constructor(private readonly vault: DirectVault, private readonly rpc: Rpc, private readonly advisory?: { preflightInvoice: (request: import("./index.js").OmniRolesOperationRequest, invoice?: InvoiceContext) => Promise<void>; check?: (request: import("./index.js").OmniRolesOperationRequest) => Promise<OperationCheckResult>; shareRevenue?: (amountWei: string) => Promise<import("./index.js").ShareRevenueOperation>; announce?: (opId: number[]) => Promise<void>; wake?: () => Promise<void>; solanaFuel?: () => Promise<{ status: string; signature?: string }> }) {}
   /**
    * This agent just acted on its vault without the API. When it has an API key, it says so: the
@@ -360,6 +380,10 @@ export class OnchainAgentClient {
       op = await this.vault.view<SolanaOperationView | null>("get_solana_operation_by_reference", { role, reference: input.reference });
       if (!op?.signed_transaction) await new Promise((resolve) => setTimeout(resolve, 1500));
     }
+    if (op && !op.signed_transaction) {
+      const held = await this.held(op.op_id);
+      if (held) return { outcome: "held" as const, opId: bytesToHex(Uint8Array.from(op.op_id)), nearTransactionHash, ...held };
+    }
     if (!op?.signed_transaction || !op.signature) throw new Error("the MPC signature did not come back; the budget stays reserved until release_solana_unconfirmed");
     const signature = base58Encode(op.signature);
     await broadcast(rpc, op.signed_transaction).catch((error: unknown) => {
@@ -419,21 +443,25 @@ export class OnchainAgentClient {
       throw error;
     }
     this.wake();
-    return { outcome: "sent" as const, nearTransactionHash, ...(await this.nearStatus(input.reference)) };
+    const status = await this.nearStatus(input.reference);
+    return { outcome: status.state === "held" ? "held" as const : "sent" as const, nearTransactionHash, ...status };
   }
 
   /** State of a NEAR token transfer; frees a stuck one after the unconfirmed timeout. */
-  async nearStatus(reference: string): Promise<{ state: string; opId?: Hex; receiverId?: string; amount?: string }> {
+  async nearStatus(reference: string): Promise<{ state: string; opId?: Hex; receiverId?: string; amount?: string } & Partial<Omit<HeldStatus, "state">>> {
     const { role } = this.vault.identity();
     const read = () => this.vault.view<NearOperationView | null>("get_near_operation_by_reference", { role, reference });
     let op = await read();
     if (!op) return { state: "unknown" };
     if (op.state === "Pending") {
+      // Held by its role: not started, nothing to free.
+      const held = await this.held(op.op_id);
+      if (held) return { ...held, opId: bytesToHex(Uint8Array.from(op.op_id)), receiverId: op.request.receiver_id, amount: op.request.amount };
       const config = await this.vault.view<{ unconfirmed_after_ns: string }>("get_settlement_config");
       if (BigInt(Date.now()) * 1_000_000n - BigInt(op.created_at_ns) >= BigInt(config.unconfirmed_after_ns)) {
         // Our clock may run ahead of the chain's: too early is not an error, just not yet.
         await this.vault.action("release_near_unconfirmed", { op_id: op.op_id }).catch((error: unknown) => {
-          if (!/ERR_UNCONFIRMED_TOO_EARLY|ERR_NOT_PENDING/.test(String(error))) throw error;
+          if (!/ERR_UNCONFIRMED_TOO_EARLY|ERR_NOT_PENDING|ERR_OPERATION_HELD/.test(String(error))) throw error;
         });
         op = (await read()) ?? op;
       }

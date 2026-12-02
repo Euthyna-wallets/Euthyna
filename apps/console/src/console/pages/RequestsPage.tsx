@@ -11,7 +11,7 @@ import { Link } from "react-router-dom";
 import { useWallets } from "../../lib/wallet-context.js";
 import { signVaultCall } from "../../wallets.js";
 import { useAccounts } from "../account-context.js";
-import { consoleApi, type Action, type Operation } from "../api.js";
+import { consoleApi, type Action, type HeldOperation, type Operation } from "../api.js";
 import { useRequests } from "../pending.js";
 import type { SignerKind } from "../identity.js";
 import { SignDialog } from "../SignDialog.js";
@@ -114,6 +114,64 @@ function AskRow({ operation, accountName, vault, agentName }: { operation: Opera
   );
 }
 
+const HELD_KINDS: Record<HeldOperation["kind"], string> = {
+  typed_data: "EIP-712 signature",
+  hyperliquid: "Hyperliquid action",
+  near_transfer: "NEAR transfer",
+  near_call: "NEAR call",
+  solana: "Solana transfer",
+  solana_program: "Solana program call",
+  unknown: "Operation",
+};
+
+/** An agent's operation its role holds: a member of the co-signing role co-signs; Euthyna starts it once due. */
+function HeldRow({ hold, accountName, vault }: { hold: HeldOperation; accountName: string; vault: string }) {
+  const wallets = useWallets();
+  const queryClient = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  async function coSign() {
+    setBusy(true);
+    setError(null);
+    try {
+      if (!wallets.nearAccountId) throw new Error("Connect your wallet first: the vault checks who co-signs.");
+      await signVaultCall(wallets.nearAccountId, vault, "co_sign_held", { op_id: opIdBytes(hold.id) });
+      await queryClient.invalidateQueries({ queryKey: ["c-holds"] });
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const waiting = hold.waiting_for.includes("co-signature")
+    ? "Waits for a member of the co-signing role."
+    : hold.waiting_for.includes("delay")
+      ? `Starts after ${when(hold.release_after)}, unless the agent is suspended.`
+      : "Due: Euthyna starts it within a minute.";
+  return (
+    <li>
+      <span className="kl-text">
+        <span className="kl-row">
+          <Verdict kind="hold">{hold.waiting_for.includes("co-signature") ? "Co-sign" : "Delay"}</Verdict>
+          <strong>{HELD_KINDS[hold.kind]}</strong>
+        </span>
+        <span className="kl-row kl-small kl-muted">
+          <PersonName address={hold.member} />
+          <Tag>{hold.role}</Tag>
+          <span>{`· ${accountName} · expires ${when(hold.expires_at)}`}</span>
+        </span>
+        <span className="kl-small kl-muted">{hold.cosigned_by ? `Co-signed by ${hold.cosigned_by}. ${waiting}` : waiting}</span>
+        <ErrorLine error={error} />
+      </span>
+      {hold.waiting_for.includes("co-signature") ? (
+        <Button variant="primary" size="small" disabled={busy} onClick={() => void coSign()}>
+          {busy ? "Signing…" : "Co-sign"}
+        </Button>
+      ) : null}
+    </li>
+  );
+}
+
 export function RequestsPage() {
   const { accounts } = useAccounts();
   const requests = useRequests();
@@ -121,7 +179,7 @@ export function RequestsPage() {
   const agentNames = new Map(agents.flatMap((query) => query.data?.data ?? []).map((agent) => [agent.id, agent.name]));
   const accountById = new Map(accounts.map((account) => [account.id, account]));
   const agentCount = agents.reduce((sum, query) => sum + (query.data?.data.filter((agent) => agent.status !== "revoked").length ?? 0), 0);
-  const waiting = requests.changes.length + requests.asks.length;
+  const waiting = requests.changes.length + requests.asks.length + requests.holds.length;
   return (
     <>
       <PageHead eyebrow="Work" title="Requests" lead="What members asked for, and what would change who holds authority. You decide here." />
@@ -143,6 +201,15 @@ export function RequestsPage() {
           </ul>
         )}
       </Card>
+      {requests.holds.length ? (
+        <Card title={`Held by a role · ${requests.holds.length}`} meta="Above a role's threshold · nothing is signed before" raised>
+          <ul className="kl-rows">
+            {requests.holds.map(({ account, hold }) => (
+              <HeldRow key={hold.id} hold={hold} accountName={account.name} vault={account.vault} />
+            ))}
+          </ul>
+        </Card>
+      ) : null}
       <Card title={`Authority changes · ${requests.changes.length}`} meta="Signed by owners · applied after the account's delay">
         {requests.isLoading ? <Loading /> : requests.changes.length === 0 ? <Empty>No change waits for the owners.</Empty> : (
           <ul className="kl-rows">

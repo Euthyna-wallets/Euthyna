@@ -5,7 +5,7 @@ import { MandateMcpTools } from "./index.js";
 const USDC = "3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af";
 const id = Array<number>(32).fill(7);
 
-function fixture(options: { refuse?: string; legacy?: boolean; stuck?: boolean } = {}) {
+function fixture(options: { refuse?: string; legacy?: boolean; stuck?: boolean; held?: boolean } = {}) {
   const calls: Array<{ method: string; args?: Record<string, unknown> }> = [];
   let op: Record<string, unknown> | null = null;
   const vault = {
@@ -21,6 +21,11 @@ function fixture(options: { refuse?: string; legacy?: boolean; stuck?: boolean }
       }
       if (method === "get_near_operation_by_reference") return op as T;
       if (method === "get_settlement_config") return { cancel_after_ns: "1", unconfirmed_after_ns: "21600000000000" } as T;
+      if (method === "get_held_operation") {
+        // A vault before version 13: no held operations.
+        if (!options.held) throw new Error("MethodNotFound");
+        return { needs_cosign: true, cosigned_by: null, release_after_ns: "0", expires_at_ns: "1893456000000000000" } as T;
+      }
       throw new Error(`unexpected view ${method}`);
     },
     action: async (method: string, args: Record<string, unknown>, gas?: string) => {
@@ -75,5 +80,12 @@ describe("near_transfer", () => {
     await expect(tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5000000", reference: "same" }))
       .resolves.toEqual({ outcome: "refused", reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" });
     expect(calls.filter((call) => call.method === "execute_near")).toHaveLength(1);
+  });
+
+  it("reports a transfer its role holds for a co-signer, and never frees it", async () => {
+    const { tools, calls } = fixture({ stuck: true, held: true });
+    const result = await tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5000000", reference: "big" });
+    expect(result).toMatchObject({ outcome: "held", state: "held", waitingFor: ["co-signature"], expiresAt: "2030-01-01T00:00:00.000Z" });
+    expect(calls.some((call) => call.method === "release_near_unconfirmed")).toBe(false);
   });
 });

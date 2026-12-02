@@ -96,6 +96,8 @@ export class SolanaFollower {
         this.log("worker.solana_released", { vault: item.vault, opId: item.opId, ageMinutes: Math.round(age / 60_000) });
         item.next = now + FOLLOW_EVERY_MS;
       } catch (error) {
+        // Held by its role (co-signature or delay, vault version 13): it has not started yet.
+        if (/ERR_OPERATION_HELD/.test(String(error))) return void (item.next = now + 10 * 60_000);
         if (!/ERR_UNCONFIRMED_TOO_EARLY/.test(String(error))) throw error;
         // A vault from before the Solana expiry: its settlement timeout.
         const config = await this.near.viewFunction<{ unconfirmed_after_ns: string }>(item.vault, "get_settlement_config").catch(() => null);

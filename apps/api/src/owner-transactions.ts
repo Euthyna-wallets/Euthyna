@@ -44,6 +44,7 @@ export type CowPost = (url: string, body: Record<string, unknown>) => Promise<nu
 const cowDelete: CowPost = async (url, body) => (await fetch(url, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status;
 const hexOf = (bytes: number[]) => `0x${Buffer.from(bytes).toString("hex")}`;
 const RELEASE_GAS = "300000000000000";
+const COSIGN_RECHECK_NS = 5n * 60n * 1_000_000_000n;
 
 export interface OwnerTransactionsNear {
   viewFunction<T>(accountId: string, methodName: string, args?: Record<string, unknown>): Promise<T>;
@@ -98,7 +99,11 @@ export class OwnerTransactions {
         hashes.push(await this.near.callFunction(vault, "drop_expired_hold", { op_id: hold.op_id }, START_GAS, "0"));
         continue;
       }
-      if (hold.needs_cosign && !hold.cosigned_by) continue;
+      // Waiting for a person: read again within five minutes of a co-signature.
+      if (hold.needs_cosign && !hold.cosigned_by) {
+        nextDueNs.push(now + COSIGN_RECHECK_NS);
+        continue;
+      }
       if (BigInt(hold.release_after_ns) > now) {
         nextDueNs.push(BigInt(hold.release_after_ns));
         continue;
