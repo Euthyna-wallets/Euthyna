@@ -123,3 +123,61 @@ export function typedDataSignatureHex(base64: string): Hex {
   return `0x${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
 }
 
+
+/** The vault's intent (`typed_roles.rs`) as JSON: addresses and hashes as byte arrays, amounts as strings. */
+export type VaultTypedIntent =
+  | { Permit2Single: { chain_id: number; token: number[]; amount: string; expiration: number; nonce: number; spender: number[]; sig_deadline: number } }
+  | { CowOrder: { chain_id: number; sell_token: number[]; buy_token: number[]; sell_amount: string; buy_amount: string; valid_to: number; app_data: number[]; fee_amount: string; kind: "Sell" | "Buy"; partially_fillable: boolean } };
+
+const toBytes = (hex: unknown, length: number, what: string): number[] => {
+  if (typeof hex !== "string" || !new RegExp(`^0x[0-9a-fA-F]{${length * 2}}$`).test(hex)) throw new TypedDataRefused(`${what}: ${length} bytes in hex`);
+  return Array.from(Buffer.from(hex.slice(2), "hex"));
+};
+const small = (value: unknown, what: string): number => {
+  const number = Number(big(value));
+  if (!Number.isSafeInteger(number) || number < 0) throw new TypedDataRefused(`${what}: out of range`);
+  return number;
+};
+
+/**
+ * What an agent sends `sign_typed_data` for a dApp's message: a Permit2 `PermitSingle` or a CoW
+ * `Order`, read from `eth_signTypedData_v4`'s JSON. The vault writes the message again from these
+ * fields, so a field the dApp set differently than the vault would (a CoW receiver, the balances)
+ * is refused here rather than signed into a different message.
+ */
+export function vaultTypedIntent(raw: unknown): VaultTypedIntent {
+  const input = parseTypedData(raw);
+  const chainId = small(input.domain.chainId, "chainId");
+  const contract = String(input.domain.verifyingContract ?? "");
+  const m = input.message;
+  if (same(contract, PERMIT2) && input.primaryType === "PermitSingle" && input.domain.name === "Permit2") {
+    const details = m.details as Record<string, unknown>;
+    return { Permit2Single: {
+      chain_id: chainId,
+      token: toBytes(details.token, 20, "token"),
+      amount: big(details.amount).toString(),
+      expiration: small(details.expiration, "expiration"),
+      nonce: small(details.nonce, "nonce"),
+      spender: toBytes(m.spender, 20, "spender"),
+      sig_deadline: small(m.sigDeadline, "sigDeadline"),
+    } };
+  }
+  if (same(contract, COW_SETTLEMENT) && input.primaryType === "Order" && input.domain.name === "Gnosis Protocol" && input.domain.version === "v2") {
+    if (!same(m.receiver, "0x0000000000000000000000000000000000000000")) throw new TypedDataRefused("the vault signs CoW orders paid to the account (receiver zero)");
+    if (m.sellTokenBalance !== "erc20" || m.buyTokenBalance !== "erc20") throw new TypedDataRefused("the vault signs CoW orders with erc20 balances");
+    if (m.kind !== "sell" && m.kind !== "buy") throw new TypedDataRefused("a CoW order is a sell or a buy");
+    return { CowOrder: {
+      chain_id: chainId,
+      sell_token: toBytes(m.sellToken, 20, "sellToken"),
+      buy_token: toBytes(m.buyToken, 20, "buyToken"),
+      sell_amount: big(m.sellAmount).toString(),
+      buy_amount: big(m.buyAmount).toString(),
+      valid_to: small(m.validTo, "validTo"),
+      app_data: toBytes(m.appData, 32, "appData"),
+      fee_amount: big(m.feeAmount).toString(),
+      kind: m.kind === "sell" ? "Sell" : "Buy",
+      partially_fillable: Boolean(m.partiallyFillable),
+    } };
+  }
+  throw new TypedDataRefused("an agent signs Permit2 approvals (PermitSingle) and CoW orders only");
+}

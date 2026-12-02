@@ -487,3 +487,30 @@ describe("bank payout block", () => {
     expect(() => compile({ name: "ap", blocks: [{ kind: "bank-payout", budget: { amount: "10", periodDays: 7 }, maxPerPayout: "1" }, { kind: "bank-payout", budget: { amount: "10", periodDays: 7 }, maxPerPayout: "1" }], members: [] }, profile)).toThrow(/one bank payout block/);
   });
 });
+
+describe("EVM signatures block", () => {
+  it("compiles Permit2 spenders, CoW tokens and a budget per token into the vault's permission", () => {
+    const changes = compileRole({
+      name: "swaps",
+      members: [],
+      blocks: [{
+        kind: "evm-signatures",
+        chainIds: [8453, 8453],
+        tokens: [{ token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6, budget: { amount: "500", periodDays: 7 } }],
+        permit2Spenders: ["0x3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD"],
+        cowBuyTokens: ["0x4200000000000000000000000000000000000006"],
+        maxDurationDays: 1,
+      }],
+    }, BASE_SEPOLIA);
+    const typed = changes.find((change) => "SetTypedDataPermission" in change) as { SetTypedDataPermission: { permission: { chain_ids: number[]; tokens: Array<{ allowance: number[] }>; max_duration_secs: number } } };
+    expect(typed.SetTypedDataPermission.permission.chain_ids).toEqual([8453]);
+    expect(typed.SetTypedDataPermission.permission.max_duration_secs).toBe(86_400);
+    const key = typed.SetTypedDataPermission.permission.tokens[0]!.allowance;
+    const budget = changes.find((change) => "SetAllowance" in change && JSON.stringify((change as { SetAllowance: { key: number[] } }).SetAllowance.key) === JSON.stringify(key)) as { SetAllowance: { balance: string } };
+    expect(budget.SetAllowance.balance).toBe("500000000");
+    expect(() => compileRole({ name: "swaps", members: [], blocks: [{ kind: "evm-signatures", chainIds: [8453], tokens: [{ token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6, budget: { amount: "1", periodDays: 1 } }], maxDurationDays: 1 }] }, BASE_SEPOLIA)).toThrow("Permit2 spenders");
+    expect(() => compileRole({ name: "swaps", members: [], blocks: [{ kind: "evm-signatures", chainIds: [8453], tokens: [{ token: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6, budget: { amount: "1", periodDays: 1 } }], cowBuyTokens: ["0x4200000000000000000000000000000000000006"], maxDurationDays: 40 }] }, BASE_SEPOLIA)).toThrow("31 days");
+    // A role without the block does not carry the change: vaults before version 12 do not know it.
+    expect(compileRole({ name: "pay", members: [], blocks: [{ kind: "wrap", amount: "1", budget: { amount: "1", periodDays: 1 } } as never] }, BASE_SEPOLIA).some((change) => "SetTypedDataPermission" in change)).toBe(false);
+  });
+});

@@ -263,6 +263,10 @@ fn negate(s: &[u8; 32]) -> [u8; 32] {
 }
 
 /// r, s and v as Ethereum signers give them: s in the lower half of the order.
+pub(crate) fn low_s(signature: &MpcSignature) -> HyperliquidSignature {
+    ethereum_signature(signature)
+}
+
 fn ethereum_signature(signature: &MpcSignature) -> HyperliquidSignature {
     let mut r = [0u8; 32];
     r.copy_from_slice(&signature.big_r[1..33]);

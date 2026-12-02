@@ -243,6 +243,26 @@ an older vault answers `vault_outdated` until its owners move it to that version
 - `near_signIn` (it adds a key to the account) and plain message signatures (`personal_sign`,
   `eth_sign`) are refused.
 
+### EIP-712 signatures an agent asks for itself
+
+From vault version 12 (`contracts/vault/src/typed_roles.rs`), a role's `evm-signatures` block
+lets its agents have Permit2 approvals and CoW Protocol orders signed by the account's EVM address,
+without the owners: the agent calls `sign_typed_data(role, { intent, reference })` on the vault
+(`check_typed_data` dry-runs it). The intent carries the message's fields (`vaultTypedIntent` in
+`@euthyna/sdk/typed-data` reads them from a dApp's `eth_signTypedData_v4` JSON); the vault writes
+the EIP-712 message itself from the published type strings, so it can only sign what it checked:
+
+- Permit2 `PermitSingle`: to the role's spenders only, a positive amount, an expiration and a
+  signature deadline within the role's longest duration (at most 31 days);
+- CoW `Order`: receiver zero (CoW pays the account), ERC-20 balances, buying the role's tokens
+  only, valid within the longest duration;
+- the amount (a CoW order's sell amount plus its fee) is charged to the token's budget when the
+  vault signs: nothing on NEAR sees an order filled or an approval used.
+
+The signature is `r ‖ s ‖ v` with `s` in the lower half (`get_typed_data_operation`). The
+digests are checked against viem's `hashTypedData`. Agent keys made before version 12 lack
+`sign_typed_data`: they are valid and flagged `outdated`.
+
 ### Suspending an agent at once
 
 From the vault version with EIP-712 messages, `suspend_member` is one of the owners' methods and

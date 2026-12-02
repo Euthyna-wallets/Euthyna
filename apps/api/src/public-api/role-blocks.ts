@@ -128,6 +128,18 @@ const block = z.discriminatedUnion("kind", [
     chargeOffset: z.number().int().min(0).max(1016).optional(),
   }),
   z.strictObject({
+    kind: z.literal("evm-signatures"),
+    chainIds: z.array(z.number().int().positive()).min(1).max(16),
+    tokens: z.array(z.strictObject({
+      token: evmAddress,
+      decimals: z.number().int().min(0).max(36),
+      budget: z.strictObject({ amount: z.string().regex(/^\d{1,30}(\.\d{1,36})?$/), periodDays: z.number().positive().max(90) }),
+    })).min(1).max(32),
+    permit2Spenders: z.array(evmAddress).max(8).optional(),
+    cowBuyTokens: z.array(evmAddress).max(32).optional(),
+    maxDurationDays: z.number().positive().max(31),
+  }),
+  z.strictObject({
     kind: z.literal("hyperliquid"),
     assets: z.array(z.number().int().min(0).max(1_000_000)).min(1).max(64),
     side: z.enum(["buy", "sell"]).optional(),
@@ -158,11 +170,13 @@ export const roleBlocksSchema = z.strictObject({
   clear_protocol_rights: z.boolean().default(false),
   /** The role could pay bank payees and the blocks no longer let it: remove that right. */
   clear_bank_payout: z.boolean().default(false),
+  /** The role had EVM signatures (Permit2, CoW) the blocks no longer give: remove them (vault 12 and later). */
+  clear_evm_signatures: z.boolean().default(false),
 });
 
 const PROTOCOL_KINDS = new Set(["near-call", "solana-program", "hyperliquid"]);
 /** Blocks that name their own chain and contracts: usable on any network. */
-const SELF_CONTAINED = new Set(["evm-call", "near-call", "solana-program", "hyperliquid", "bank-payout"]);
+const SELF_CONTAINED = new Set(["evm-call", "near-call", "solana-program", "hyperliquid", "bank-payout", "evm-signatures"]);
 
 export type RoleBlocks = z.output<typeof roleBlocksSchema>;
 
@@ -192,6 +206,7 @@ export function roleBlocksChanges(name: string, input: RoleBlocks, network: Serv
       clearProtocolPermissions: input.clear_protocol_rights || input.blocks.some((b) => PROTOCOL_KINDS.has(b.kind)),
       ...(input.agent_co_signers === undefined ? {} : { agentCoSigners: input.agent_co_signers }),
       clearBankPayout: input.clear_bank_payout,
+      clearTypedData: input.clear_evm_signatures,
     }, BASE_SEPOLIA);
   } catch (error) {
     throw new ApiError(400, "invalid_request", error instanceof Error ? error.message : String(error));

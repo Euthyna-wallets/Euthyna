@@ -13,6 +13,7 @@ pub mod signers;
 pub mod solana;
 pub mod solana_programs;
 mod sponsored;
+pub mod typed_roles;
 mod types;
 
 use borsh::to_vec;
@@ -1819,6 +1820,9 @@ impl Vault {
             RuleChange::SetHyperliquidPermission { role, permission } => {
                 hyperliquid_roles::set_permission(&role, permission);
             }
+            RuleChange::SetTypedDataPermission { role, permission } => {
+                typed_roles::set_permission(&role, permission);
+            }
             // The registration call is made by `execute_rule_change`.
             RuleChange::NearStorageDeposit { .. } => {}
 
@@ -1962,6 +1966,7 @@ impl Vault {
             | RuleChange::SetAgentCoSigners { role, .. }
             | RuleChange::SetSolanaProgramPermissions { role, .. }
             | RuleChange::SetHyperliquidPermission { role, .. }
+            | RuleChange::SetTypedDataPermission { role, .. }
             | RuleChange::SetBankPermission { role, .. } => Self::validate_role_name(role),
             _ => {}
         }
@@ -2046,6 +2051,12 @@ impl Vault {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 if let Some(permission) = permission {
                     hyperliquid_roles::validate_permission(permission);
+                }
+            }
+            RuleChange::SetTypedDataPermission { role, permission } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+                if let Some(permission) = permission {
+                    typed_roles::validate_permission(permission);
                 }
             }
             RuleChange::NearStorageDeposit { token } => {

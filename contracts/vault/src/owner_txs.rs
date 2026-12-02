@@ -596,10 +596,12 @@ impl Vault {
         if !crate::signature_matches(hash32(&message.digest), &signature, address) {
             return;
         }
+        // s in the lower half, as EVM verifiers (OpenZeppelin's ECDSA among them) require.
+        let low = crate::hyperliquid_roles::low_s(&signature);
         let mut bytes = Vec::with_capacity(65);
-        bytes.extend_from_slice(&signature.big_r[1..]);
-        bytes.extend_from_slice(&signature.s);
-        bytes.push(27 + signature.recovery_id);
+        bytes.extend_from_slice(&low.r);
+        bytes.extend_from_slice(&low.s);
+        bytes.push(low.v);
         message.signature = Some(Base64VecU8(bytes));
         message.state = OwnerTxState::Signed;
         write(&tx_key(KEY_TYPED, sequence), &message);
