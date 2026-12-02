@@ -17,6 +17,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodeFunctionData, erc20Abi } from "viem";
 import { KeyPair } from "near-api-js";
 import { base58Decode } from "@euthyna/sdk/solana";
+import { vaultTypedIntent } from "@euthyna/sdk/typed-data";
 import { recoverTypedDataAddress } from "viem";
 
 const APP = process.env.E2E_APP ?? "https://app.euthyna.io";
@@ -348,6 +349,78 @@ Object.assign(steps, {
       const signer = await recoverTypedDataAddress({ ...typed, signature: kept.signature as `0x${string}` } as never);
       check(signer.toLowerCase() === evm.address!.toLowerCase(), `recovered ${signer}, not ${evm.address}`);
       return `${proposed.summary}; signature recovers to ${signer}`;
+    });
+  },
+  async agentTyped() {
+    const ROLE = "evm-sign";
+    const WETH = "0x4200000000000000000000000000000000000006";
+    const COW = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
+    await step("an agent with an evm-signatures role (owners, rule delay)", async () => {
+      if (!state.typedAgentId) {
+        const key = KeyPair.fromRandom("ed25519");
+        const created = await api<{ id: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: "e2e-signer", public_key: key.getPublicKey().toString() } });
+        state.typedAgentId = created.id;
+        state.typedAgentKey = key.toString();
+        save();
+      }
+      const agent = await until("agent", () => api<{ data: Array<{ id: string; status: string; address: string | null }> }>(`/accounts/${state.accountId}/agents`), (now) => now.data.some((item) => item.id === state.typedAgentId && item.status === "active" && item.address), 300);
+      state.typedAgentAccount = agent.data.find((item) => item.id === state.typedAgentId)!.address;
+      save();
+      const role = await api<{ evm_signatures: unknown | null }>(`/accounts/${state.accountId}/roles/${ROLE}`).catch(() => null);
+      if (!role?.evm_signatures) {
+        const blocks = { blocks: [{ kind: "evm-signatures", chainIds: [84532], tokens: [{ token: USDC, decimals: 6, budget: { amount: "5", periodDays: 1 } }], cowBuyTokens: [WETH], maxDurationDays: 1 }] };
+        const written = await api<{ id: string }>(`/accounts/${state.accountId}/roles/${ROLE}/blocks`, { method: "PUT", json: blocks });
+        const done = await signAction(written.id);
+        check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
+        await until("role", () => api<{ evm_signatures: unknown | null }>(`/accounts/${state.accountId}/roles/${ROLE}`).catch(() => ({ evm_signatures: null })), (now) => Boolean(now.evm_signatures), 300);
+      }
+      const members = await api<{ members: string[] }>(`/accounts/${state.accountId}/roles/${ROLE}`);
+      if (!members.members.includes(String(state.typedAgentAccount))) {
+        const grant = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.typedAgentId}/memberships/${ROLE}`, { method: "PUT", json: {} });
+        const done = await signAction(grant.id);
+        check(done.status === "executed", `membership ${done.status} ${done.failure ?? ""}`);
+        await until("membership", () => api<{ members: string[] }>(`/accounts/${state.accountId}/roles/${ROLE}`), (now) => now.members.includes(String(state.typedAgentAccount)), 300);
+      }
+      return `agent ${state.typedAgentAccount} in ${ROLE}`;
+    });
+    await step("the agent has a CoW order signed by the vault, within its role; another token and an over-budget order refused", async () => {
+      const { Account, JsonRpcProvider, KeyPairSigner } = await import("near-api-js");
+      const provider = new JsonRpcProvider({ url: NEAR_RPC });
+      const agent = new Account(String(state.typedAgentAccount), provider, KeyPairSigner.fromSecretKey(String(state.typedAgentKey) as never));
+      const account = await api<{ wallets: Array<{ network: string; address: string | null }> }>(`/accounts/${state.accountId}`);
+      const evm = account.wallets.find((wallet) => wallet.network === BASE && wallet.address)!.address!;
+      const validTo = Math.floor(Date.now() / 1000) + 1_800;
+      const message = { sellToken: USDC, buyToken: WETH, receiver: "0x0000000000000000000000000000000000000000", sellAmount: "1000000", buyAmount: "1", validTo, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" };
+      const typed = {
+        domain: { name: "Gnosis Protocol", version: "v2", chainId: 84532, verifyingContract: COW },
+        types: { Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }] },
+        primaryType: "Order",
+        message,
+      } as const;
+      const intent = vaultTypedIntent(typed);
+      const view = async <T>(method: string, args: unknown): Promise<T> => {
+        const r = await provider.sendJsonRpc<{ result: number[] }>("query", { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") });
+        return JSON.parse(Buffer.from(r.result).toString()) as T;
+      };
+      const ask = (request: unknown) => view<{ allowed: boolean; reason: string | null }>("check_typed_data", { role: ROLE, member: state.typedAgentAccount, request });
+      const other = await ask({ intent: vaultTypedIntent({ ...typed, message: { ...message, buyToken: "0x000000000000000000000000000000000000dEaD" } }), reference: "other" });
+      check(!other.allowed, "another token allowed");
+      const over = await ask({ intent: vaultTypedIntent({ ...typed, message: { ...message, sellAmount: "6000000" } }), reference: "over" });
+      check(!over.allowed, "over budget allowed");
+      const reference = `e2e-cow-${Date.now()}`;
+      const { actions } = await import("near-api-js");
+      const outcome = await agent.signAndSendTransaction({ receiverId: String(state.vault), actions: [actions.functionCall("sign_typed_data", { role: ROLE, request: { intent, reference } }, 300n * 10n ** 12n, 0n)] }) as { receipts_outcome: Array<{ outcome: { logs: string[] } }> };
+      const logged = outcome.receipts_outcome.flatMap((receipt) => receipt.outcome.logs).map((log) => /^OMNIROLES_TYPED_DATA_OPERATION:([0-9a-f]{64})$/.exec(log)?.[1]).find(Boolean);
+      check(logged, "no operation logged");
+      const opId = Array.from(Buffer.from(logged, "hex"));
+      const signed = await until("signature", () => view<{ signature: { r: number[]; s: number[]; v: number } | null }>("get_typed_data_operation", { op_id: opId }), (now) => Boolean(now.signature), 180);
+      const sig = signed.signature!;
+      const hex = `0x${Buffer.from([...sig.r, ...sig.s, sig.v]).toString("hex")}` as `0x${string}`;
+      const signer = await recoverTypedDataAddress({ ...typed, signature: hex } as never);
+      check(signer.toLowerCase() === evm.toLowerCase(), `recovered ${signer}, not ${evm}`);
+      const s = BigInt(`0x${Buffer.from(sig.s).toString("hex")}`);
+      check(s <= 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n, "high s");
+      return `CoW order signed by the vault for ${signer} (low s); other token: ${other.reason}; over budget: ${over.reason}`;
     });
   },
   async payees() {
