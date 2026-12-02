@@ -124,17 +124,33 @@ const HELD_KINDS: Record<HeldOperation["kind"], string> = {
   unknown: "Operation",
 };
 
-/** An agent's operation its role holds: a member of the co-signing role co-signs; Euthyna starts it once due. */
-function HeldRow({ hold, accountName, vault }: { hold: HeldOperation; accountName: string; vault: string }) {
+/**
+ * An agent's operation its role holds. The owners co-sign it with an owner action (one owner who is
+ * a person signs, any wallet); a member of the co-signing role with a NEAR account may co-sign on
+ * the vault directly. Euthyna starts it once due.
+ */
+function HeldRow({ hold, accountId, accountName, vault }: { hold: HeldOperation; accountId: string; accountName: string; vault: string }) {
   const wallets = useWallets();
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [action, setAction] = useState<Action | null>(null);
   async function coSign() {
     setBusy(true);
     setError(null);
     try {
-      if (!wallets.nearAccountId) throw new Error("Connect your wallet first: the vault checks who co-signs.");
+      setAction(await consoleApi.coSign(accountId, hold.id));
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function coSignWithNear() {
+    setBusy(true);
+    setError(null);
+    try {
+      if (!wallets.nearAccountId) throw new Error("Connect a NEAR wallet first: the vault checks who co-signs.");
       await signVaultCall(wallets.nearAccountId, vault, "co_sign_held", { op_id: opIdBytes(hold.id) });
       await queryClient.invalidateQueries({ queryKey: ["c-holds"] });
     } catch (cause) {
@@ -143,8 +159,15 @@ function HeldRow({ hold, accountName, vault }: { hold: HeldOperation; accountNam
       setBusy(false);
     }
   }
+  async function sign(kind: SignerKind) {
+    if (!action) return;
+    await signOwnerAction(action, undefined, undefined, kind);
+    setAction(null);
+    await queryClient.invalidateQueries({ queryKey: ["c-holds"] });
+    await queryClient.invalidateQueries({ queryKey: ["c-actions", accountId] });
+  }
   const waiting = hold.waiting_for.includes("co-signature")
-    ? "Waits for a member of the co-signing role."
+    ? "Waits for a co-signature: one owner, or a member of the co-signing role."
     : hold.waiting_for.includes("delay")
       ? `Starts after ${when(hold.release_after)}, unless the agent is suspended.`
       : "Due: Euthyna starts it within a minute.";
@@ -160,13 +183,21 @@ function HeldRow({ hold, accountName, vault }: { hold: HeldOperation; accountNam
           <Tag>{hold.role}</Tag>
           <span>{`· ${accountName} · expires ${when(hold.expires_at)}`}</span>
         </span>
-        <span className="kl-small kl-muted">{hold.cosigned_by ? `Co-signed by ${hold.cosigned_by}. ${waiting}` : waiting}</span>
+        <span className="kl-small kl-muted">{hold.cosigned_by ? `Co-signed by ${hold.cosigned_by === vault ? "the owners" : hold.cosigned_by}. ${waiting}` : waiting}</span>
         <ErrorLine error={error} />
       </span>
+      {action ? <SignDialog title={action.summary} lines={actionInClear(action)} onSign={sign} onClose={() => setAction(null)} /> : null}
       {hold.waiting_for.includes("co-signature") ? (
-        <Button variant="primary" size="small" disabled={busy} onClick={() => void coSign()}>
-          {busy ? "Signing…" : "Co-sign"}
-        </Button>
+        <span className="kl-row">
+          <Button variant="primary" size="small" disabled={busy} onClick={() => void coSign()}>
+            {busy ? "Preparing…" : "Co-sign"}
+          </Button>
+          {wallets.nearAccountId ? (
+            <Button size="small" disabled={busy} onClick={() => void coSignWithNear()}>
+              With NEAR
+            </Button>
+          ) : null}
+        </span>
       ) : null}
     </li>
   );
@@ -205,7 +236,7 @@ export function RequestsPage() {
         <Card title={`Held by a role · ${requests.holds.length}`} meta="Above a role's threshold · nothing is signed before" raised>
           <ul className="kl-rows">
             {requests.holds.map(({ account, hold }) => (
-              <HeldRow key={hold.id} hold={hold} accountName={account.name} vault={account.vault} />
+              <HeldRow key={hold.id} hold={hold} accountId={account.id} accountName={account.name} vault={account.vault} />
             ))}
           </ul>
         </Card>

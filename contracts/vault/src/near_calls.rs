@@ -700,6 +700,13 @@ impl Vault {
 }
 
 impl Vault {
+    pub(crate) fn drop_held_near_call(&mut self, op_id: OperationId) {
+        self.release_near_call(
+            operation(&op_id),
+            near_tokens::NearOperationState::Unconfirmed,
+        );
+    }
+
     pub(crate) fn start_near_call(&mut self, op_id: OperationId, gas_tgas: u64) -> Promise {
         let call_gas = Gas::from_tgas(gas_tgas);
         require!(

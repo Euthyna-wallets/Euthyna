@@ -704,6 +704,10 @@ impl Vault {
 }
 
 impl Vault {
+    pub(crate) fn drop_held_solana_program(&mut self, op_id: OperationId) {
+        self.release_solana_program(operation(&op_id), OperationState::Unconfirmed);
+    }
+
     /// MPC signs the operation's message; a held one first gets a fresh `blockhash`.
     pub(crate) fn start_solana_program(
         &mut self,

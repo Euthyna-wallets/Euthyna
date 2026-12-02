@@ -517,6 +517,11 @@ pub enum RuleChange {
         role: String,
         permission: Option<crate::typed_roles::TypedDataPermission>,
     },
+    /// The CoW `appData` hashes a role's orders may carry (version 14); empty: any, as before.
+    SetTypedDataAppData {
+        role: String,
+        app_data: Vec<[u8; 32]>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

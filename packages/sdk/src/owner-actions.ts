@@ -1,6 +1,29 @@
 import { sha256 } from "viem";
 import { canonicalSigner, eip712Approval, signerBorsh, solanaApprovalMessage, toBase64Url, parseSigner, type SignRequest } from "./signers.js";
 
+/** An EIP-712 message of a known type, as the vault takes it (version 14, typed_roles.rs). */
+export type KnownTypedData =
+  | { Permit2Single: { chain_id: number; token: number[]; amount: string; expiration: number; nonce: number; spender: number[]; sig_deadline: number } }
+  | { CowOrder: { chain_id: number; sell_token: number[]; buy_token: number[]; sell_amount: string; buy_amount: string; valid_to: number; app_data: number[]; fee_amount: string; kind: "Sell" | "Buy"; partially_fillable: boolean } }
+  | { Permit: { chain_id: number; token: number[]; name: string; version: string; spender: number[]; value: string; nonce: string; deadline: string } };
+
+const hex0x = (bytes: number[]) => `0x${bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+
+/** The line an owner reads for a known message: exactly the vault's (`known_typed_data_text`). */
+export function knownTypedDataText(message: KnownTypedData): string {
+  if ("Permit2Single" in message) {
+    const m = message.Permit2Single;
+    return `Sign a Permit2 approval on chain ${m.chain_id}: ${hex0x(m.spender)} may move ${BigInt(m.amount)} of token ${hex0x(m.token)} until ${m.expiration}; signature valid until ${m.sig_deadline}; nonce ${m.nonce}`;
+  }
+  if ("CowOrder" in message) {
+    const m = message.CowOrder;
+    return `Sign a CoW order on chain ${m.chain_id}: ${m.kind === "Sell" ? "sell" : "buy"} order, sell ${BigInt(m.sell_amount)} of ${hex0x(m.sell_token)} for ${BigInt(m.buy_amount)} of ${hex0x(m.buy_token)}, fee ${BigInt(m.fee_amount)}, paid to the account, valid until ${m.valid_to}, appData ${hex0x(m.app_data)}, ${m.partially_fillable ? "partially fillable" : "fill or kill"}`;
+  }
+  const m = message.Permit;
+  return `Sign an EIP-2612 permit on chain ${m.chain_id}: ${hex0x(m.spender)} may spend ${BigInt(m.value)} of token ${hex0x(m.token)} (${m.name} version ${m.version}) until ${BigInt(m.deadline)}; nonce ${BigInt(m.nonce)}`;
+}
+
+
 export * from "./signers.js";
 
 /**
@@ -184,6 +207,12 @@ export function ownerActionText(input: OwnerActionInClear): string {
         args = new TextDecoder("utf-8", { fatal: true }).decode(fromBase64(call.args));
       } catch {
         throw new Error(`${call.method}: its arguments are not text`);
+      }
+      // A known EIP-712 message reads in words, one line each (vault version 14, audit F4).
+      if (call.method === "submit_known_typed_data") {
+        const known = JSON.parse(args) as { messages: KnownTypedData[] };
+        for (const message of known.messages) lines.push(knownTypedDataText(message));
+        continue;
       }
       lines.push(`${call.method} ${args}`);
     }

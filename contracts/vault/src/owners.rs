@@ -39,9 +39,13 @@ const MAX_CALLS_TGAS: u64 = 250;
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
-const OWNER_METHODS: [&str; 12] = [
+const OWNER_METHODS: [&str; 16] = [
+    "submit_known_typed_data",
     "suspend_member",
     "revoke_typed_data",
+    "co_sign_held",
+    "co_sign",
+    "veto_rule_change",
     "submit_typed_data",
     "queue_rule_change",
     "request_wallet",
@@ -172,6 +176,20 @@ pub(crate) fn action_text(
             for call in calls {
                 let args = std::str::from_utf8(&call.args.0)
                     .unwrap_or_else(|_| env::panic_str("ERR_ARGS_NOT_TEXT"));
+                // A known EIP-712 message is shown in words, one line each (audit F4).
+                if call.method == "submit_known_typed_data" {
+                    #[derive(near_sdk::serde::Deserialize)]
+                    #[serde(crate = "near_sdk::serde")]
+                    struct Known {
+                        messages: Vec<crate::typed_roles::KnownTypedData>,
+                    }
+                    let known: Known = near_sdk::serde_json::from_str(args)
+                        .unwrap_or_else(|_| env::panic_str("ERR_ARGS"));
+                    for message in &known.messages {
+                        lines.push(crate::typed_roles::known_typed_data_text(message));
+                    }
+                    continue;
+                }
                 lines.push(format!("{} {args}", call.method));
             }
         }
@@ -423,6 +441,17 @@ impl Vault {
             approved.len() as u32 >= required_approvals(&action, owners.threshold),
             "ERR_NOT_ENOUGH_APPROVALS"
         );
+        if let OwnerAction::Calls { calls } = &action
+            && calls
+                .iter()
+                .any(|call| COSIGN_METHODS.contains(&call.method.as_str()))
+        {
+            let agents = owner_agents().agents;
+            require!(
+                approved.iter().any(|key| !agents.contains(key)),
+                "ERR_COSIGN_BY_A_PERSON"
+            );
+        }
         env::storage_write(&used_key(&id), &[]);
         env::log_str(&format!("OMNIROLES_OWNERS_ACTED:{action_id}"));
         match action {
@@ -666,8 +695,17 @@ fn veto_challenge(queue_id: &QueueId, expires_at_ns: u64) -> [u8; 32] {
     )
 }
 
-/// What one owner may do alone: take powers away (suspend an agent, revoke its signatures).
-const ONE_OWNER_METHODS: [&str; 2] = ["suspend_member", "revoke_typed_data"];
+/// What one owner may do alone: take powers away (suspend an agent, revoke its signatures), or
+/// co-sign an agent's operation held for a co-signature.
+/// A co-signature is one person's second look (as a member of a co-signer role): one owner who is a
+/// person, never an agent owner.
+const ONE_OWNER_METHODS: [&str; 4] = [
+    "suspend_member",
+    "revoke_typed_data",
+    "co_sign_held",
+    "co_sign",
+];
+const COSIGN_METHODS: [&str; 2] = ["co_sign_held", "co_sign"];
 
 /// How many owners an action needs: one owner suspends a member at once (a suspension only takes
 /// powers away; giving them back needs the threshold and the rule delay), the threshold otherwise.

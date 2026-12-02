@@ -19,6 +19,10 @@ use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
 const KEY_PERMISSION: &[u8] = b"td:p:";
 const KEY_OPERATION: &[u8] = b"td:o:";
 const KEY_LIVE: &[u8] = b"td:l:";
+/// Operations MPC never signed: their budget was given back, they are never signed later.
+const KEY_FAILED: &[u8] = b"td:f:";
+/// The CoW `appData` hashes a role's orders may carry (version 14). Absent: any.
+const KEY_APP_DATA: &[u8] = b"td:a:";
 /// The latest cancellations the vault signed (newest last, at most 32): the worker sends them to CoW.
 const KEY_CANCELLATIONS: &[u8] = b"td:c";
 /// Signatures one agent may hold unexpired at once.
@@ -105,6 +109,246 @@ pub enum TypedIntent {
     },
 }
 
+/// An EIP-712 message of a known type the owners ask the account to sign (version 14, audit F4):
+/// the vault writes its hashes itself, and the owners' wallets show it in words
+/// (`known_typed_data_text`), instead of two hashes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub enum KnownTypedData {
+    Permit2Single {
+        chain_id: u64,
+        token: [u8; 20],
+        amount: U128,
+        expiration: u64,
+        nonce: u64,
+        spender: [u8; 20],
+        sig_deadline: u64,
+    },
+    CowOrder {
+        chain_id: u64,
+        sell_token: [u8; 20],
+        buy_token: [u8; 20],
+        sell_amount: U128,
+        buy_amount: U128,
+        valid_to: u32,
+        app_data: [u8; 32],
+        fee_amount: U128,
+        kind: CowKind,
+        partially_fillable: bool,
+    },
+    /// EIP-2612 `Permit` of a token whose domain is (name, version, chainId, verifyingContract).
+    Permit {
+        chain_id: u64,
+        token: [u8; 20],
+        name: String,
+        version: String,
+        spender: [u8; 20],
+        value: U128,
+        nonce: U128,
+        deadline: U128,
+    },
+}
+
+const EIP2612_DOMAIN_TYPE: &str =
+    "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)";
+const EIP2612_PERMIT_TYPE: &str =
+    "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)";
+
+fn hex_of(bytes: &[u8]) -> String {
+    format!("0x{}", hex::encode(bytes))
+}
+
+/// What an owner reads for a known message: every field that decides what it allows.
+pub fn known_typed_data_text(message: &KnownTypedData) -> String {
+    match message {
+        KnownTypedData::Permit2Single {
+            chain_id,
+            token,
+            amount,
+            expiration,
+            nonce,
+            spender,
+            sig_deadline,
+        } => format!(
+            "Sign a Permit2 approval on chain {chain_id}: {} may move {} of token {} until {expiration}; signature valid until {sig_deadline}; nonce {nonce}",
+            hex_of(spender),
+            amount.0,
+            hex_of(token)
+        ),
+        KnownTypedData::CowOrder {
+            chain_id,
+            sell_token,
+            buy_token,
+            sell_amount,
+            buy_amount,
+            valid_to,
+            app_data,
+            fee_amount,
+            kind,
+            partially_fillable,
+        } => format!(
+            "Sign a CoW order on chain {chain_id}: {} order, sell {} of {} for {} of {}, fee {}, paid to the account, valid until {valid_to}, appData {}, {}",
+            match kind {
+                CowKind::Sell => "sell",
+                CowKind::Buy => "buy",
+            },
+            sell_amount.0,
+            hex_of(sell_token),
+            buy_amount.0,
+            hex_of(buy_token),
+            fee_amount.0,
+            hex_of(app_data),
+            if *partially_fillable {
+                "partially fillable"
+            } else {
+                "fill or kill"
+            }
+        ),
+        KnownTypedData::Permit {
+            chain_id,
+            token,
+            name,
+            version,
+            spender,
+            value,
+            nonce,
+            deadline,
+        } => format!(
+            "Sign an EIP-2612 permit on chain {chain_id}: {} may spend {} of token {} ({name} version {version}) until {}; nonce {}",
+            hex_of(spender),
+            value.0,
+            hex_of(token),
+            deadline.0,
+            nonce.0
+        ),
+    }
+}
+
+/// The domain separator and struct hash of a known message, signed by `account`.
+pub(crate) fn known_hashes(
+    message: &KnownTypedData,
+    account: &[u8; 20],
+) -> (u64, [u8; 32], [u8; 32]) {
+    match message {
+        KnownTypedData::Permit2Single {
+            chain_id,
+            token,
+            amount,
+            expiration,
+            nonce,
+            spender,
+            sig_deadline,
+        } => {
+            let (domain, structure) = hashes(&TypedIntent::Permit2Single {
+                chain_id: *chain_id,
+                token: *token,
+                amount: *amount,
+                expiration: *expiration,
+                nonce: *nonce,
+                spender: *spender,
+                sig_deadline: *sig_deadline,
+            });
+            (*chain_id, domain, structure)
+        }
+        KnownTypedData::CowOrder {
+            chain_id,
+            sell_token,
+            buy_token,
+            sell_amount,
+            buy_amount,
+            valid_to,
+            app_data,
+            fee_amount,
+            kind,
+            partially_fillable,
+        } => {
+            let (domain, structure) = hashes(&TypedIntent::CowOrder {
+                chain_id: *chain_id,
+                sell_token: *sell_token,
+                buy_token: *buy_token,
+                sell_amount: *sell_amount,
+                buy_amount: *buy_amount,
+                valid_to: *valid_to,
+                app_data: *app_data,
+                fee_amount: *fee_amount,
+                kind: kind.clone(),
+                partially_fillable: *partially_fillable,
+            });
+            (*chain_id, domain, structure)
+        }
+        KnownTypedData::Permit {
+            chain_id,
+            token,
+            name,
+            version,
+            spender,
+            value,
+            nonce,
+            deadline,
+        } => {
+            let domain = hash_words(&[
+                keccak(EIP2612_DOMAIN_TYPE.as_bytes()),
+                keccak(name.as_bytes()),
+                keccak(version.as_bytes()),
+                word_u64(*chain_id),
+                word_address(token),
+            ]);
+            let structure = hash_words(&[
+                keccak(EIP2612_PERMIT_TYPE.as_bytes()),
+                word_address(account),
+                word_address(spender),
+                word_u128(value.0),
+                word_u128(nonce.0),
+                word_u128(deadline.0),
+            ]);
+            (*chain_id, domain, structure)
+        }
+    }
+}
+
+type TokenSpender = ([u8; 20], [u8; 20]);
+
+/// The fees of the transactions a hard revocation sends on one chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub struct RevocationFee {
+    pub chain_id: u64,
+    pub max_fee_per_gas: U128,
+    pub max_priority_fee_per_gas: U128,
+}
+
+const INVALIDATE_GAS: u128 = 80_000;
+const LOCKDOWN_BASE_GAS: u128 = 50_000;
+const LOCKDOWN_PAIR_GAS: u128 = 30_000;
+
+fn selector(signature: &str) -> [u8; 4] {
+    let hash = env::keccak256_array(signature.as_bytes());
+    [hash[0], hash[1], hash[2], hash[3]]
+}
+
+/// `GPv2Settlement.invalidateOrder(bytes orderUid)`, ABI-encoded.
+pub(crate) fn invalidate_order_calldata(uid: &[u8]) -> Vec<u8> {
+    let mut data = selector("invalidateOrder(bytes)").to_vec();
+    data.extend_from_slice(&word_u64(32));
+    data.extend_from_slice(&word_u64(uid.len() as u64));
+    let mut padded = uid.to_vec();
+    padded.resize(uid.len().div_ceil(32) * 32, 0);
+    data.extend_from_slice(&padded);
+    data
+}
+
+/// `Permit2.lockdown((address token, address spender)[])`, ABI-encoded.
+pub(crate) fn lockdown_calldata(pairs: &[([u8; 20], [u8; 20])]) -> Vec<u8> {
+    let mut data = selector("lockdown((address,address)[])").to_vec();
+    data.extend_from_slice(&word_u64(32));
+    data.extend_from_slice(&word_u64(pairs.len() as u64));
+    for (token, spender) in pairs {
+        data.extend_from_slice(&word_address(token));
+        data.extend_from_slice(&word_address(spender));
+    }
+    data
+}
+
 /// A signature an agent obtained that may still be used: kept until it expires, so that the owners
 /// can revoke it (audit 2026-12-02, F3), and bounded per agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -163,6 +407,17 @@ pub(crate) fn set_permission(role: &str, permission: Option<TypedDataPermission>
             env::storage_remove(&k);
         }
         Some(p) => write(&k, &p),
+    }
+}
+pub(crate) fn app_data_of(role: &str) -> Vec<[u8; 32]> {
+    read(&key(KEY_APP_DATA, role.as_bytes())).unwrap_or_default()
+}
+pub(crate) fn set_app_data(role: &str, app_data: Vec<[u8; 32]>) {
+    let k = key(KEY_APP_DATA, role.as_bytes());
+    if app_data.is_empty() {
+        env::storage_remove(&k);
+    } else {
+        write(&k, &app_data);
     }
 }
 pub(crate) fn validate_permission(permission: &TypedDataPermission) {
@@ -428,6 +683,11 @@ impl Vault {
         permission_of(&role)
     }
 
+    /// The CoW `appData` hashes the role's orders may carry; empty: any.
+    pub fn get_typed_data_app_data(&self, role: String) -> Vec<[u8; 32]> {
+        app_data_of(&role)
+    }
+
     pub fn get_typed_data_operation(&self, op_id: OperationId) -> Option<TypedDataOperation> {
         read(&key(KEY_OPERATION, &op_id))
     }
@@ -449,6 +709,25 @@ impl Vault {
                 reason: Some(reason.to_owned()),
             },
         }
+    }
+
+    /// Owners: EIP-712 messages of a known type, written by the vault and shown to the owners in
+    /// words; signed after the rule delay like any owners' message (`submit_typed_data`).
+    pub fn submit_known_typed_data(&mut self, messages: Vec<KnownTypedData>) -> Vec<u64> {
+        self.assert_owner();
+        let account = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
+        let requests = messages
+            .iter()
+            .map(|message| {
+                let (chain_id, domain, structure) = known_hashes(message, &account);
+                crate::owner_txs::TypedDataRequest {
+                    chain_id,
+                    domain_separator: Base64VecU8(domain.to_vec()),
+                    struct_hash: Base64VecU8(structure.to_vec()),
+                }
+            })
+            .collect();
+        self.submit_typed_data(requests)
     }
 
     /// The latest CoW cancellations the vault signed, newest last (at most 32).
@@ -474,8 +753,14 @@ impl Vault {
     /// `OMNIROLES_TYPED_DATA_CANCELLATION`), for the orderbook; its Permit2 approvals are named
     /// (`OMNIROLES_PERMIT2_TO_LOCK`) for a `lockdown` transaction from the account. Revoked
     /// signatures leave the agent's list.
-    pub fn revoke_typed_data(&mut self, member: AccountId) -> PromiseOrValue<()> {
+    pub fn revoke_typed_data(
+        &mut self,
+        member: AccountId,
+        fees: Option<Vec<RevocationFee>>,
+    ) -> PromiseOrValue<()> {
         self.assert_owner();
+        let fees = fees.unwrap_or_default();
+        let mut permits: Vec<(u64, Vec<TokenSpender>)> = Vec::new();
         let now_secs = env::block_timestamp() / 1_000_000_000;
         let address = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
         let mut by_chain: Vec<(u64, Vec<Vec<u8>>)> = Vec::new();
@@ -503,10 +788,25 @@ impl Vault {
                         remaining.push(signature);
                     }
                 }
-                TypedIntent::Permit2Single { .. } => env::log_str(&format!(
-                    "OMNIROLES_PERMIT2_TO_LOCK:{}",
-                    hex::encode(signature.op_id)
-                )),
+                TypedIntent::Permit2Single {
+                    chain_id,
+                    token,
+                    spender,
+                    ..
+                } => {
+                    env::log_str(&format!(
+                        "OMNIROLES_PERMIT2_TO_LOCK:{}",
+                        hex::encode(signature.op_id)
+                    ));
+                    match permits.iter_mut().find(|(chain, _)| *chain == chain_id) {
+                        Some((_, pairs)) => {
+                            if !pairs.contains(&(token, spender)) {
+                                pairs.push((token, spender));
+                            }
+                        }
+                        None => permits.push((chain_id, vec![(token, spender)])),
+                    }
+                }
                 TypedIntent::CowCancellation { .. } => {}
             }
         }
@@ -514,6 +814,54 @@ impl Vault {
             env::storage_remove(&key(KEY_LIVE, member.as_bytes()));
         } else {
             write(&key(KEY_LIVE, member.as_bytes()), &remaining);
+        }
+        // The hard revocation (version 14): transactions from the account the vault writes itself,
+        // started at once on the chains the owners gave fees for: `invalidateOrder` for each order
+        // (GPv2Settlement), one `lockdown` of the approvals (Permit2). Ten at most.
+        let mut transactions: Vec<DaoTransaction> = Vec::new();
+        let fee_of = |chain_id: u64| fees.iter().find(|fee| fee.chain_id == chain_id);
+        for (chain_id, uids) in &by_chain {
+            if let Some(fee) = fee_of(*chain_id) {
+                for uid in uids {
+                    transactions.push(DaoTransaction {
+                        chain_id: *chain_id,
+                        target: COW_SETTLEMENT,
+                        value: U128(0),
+                        calldata: invalidate_order_calldata(uid),
+                        gas_limit: U128(INVALIDATE_GAS),
+                        max_fee_per_gas: fee.max_fee_per_gas,
+                        max_priority_fee_per_gas: fee.max_priority_fee_per_gas,
+                    });
+                }
+            }
+        }
+        for (chain_id, pairs) in &permits {
+            if let Some(fee) = fee_of(*chain_id) {
+                transactions.push(DaoTransaction {
+                    chain_id: *chain_id,
+                    target: PERMIT2,
+                    value: U128(0),
+                    calldata: lockdown_calldata(pairs),
+                    gas_limit: U128(LOCKDOWN_BASE_GAS + LOCKDOWN_PAIR_GAS * pairs.len() as u128),
+                    max_fee_per_gas: fee.max_fee_per_gas,
+                    max_priority_fee_per_gas: fee.max_priority_fee_per_gas,
+                });
+            }
+        }
+        if transactions.len() > 10 {
+            env::log_str(&format!(
+                "OMNIROLES_REVOCATION_TRUNCATED:{member}:{}",
+                transactions.len()
+            ));
+            transactions.truncate(10);
+        }
+        if !transactions.is_empty() {
+            for op_id in self.queue_owner_transactions(transactions, 0) {
+                env::log_str(&format!(
+                    "OMNIROLES_REVOCATION_TRANSACTION:{}:{member}",
+                    hex::encode(op_id)
+                ));
+            }
         }
         let owner = self.owner_id.clone();
         let mut promise: Option<Promise> = None;
@@ -658,6 +1006,10 @@ impl Vault {
     pub fn submit_typed_data_signature(&mut self, op_id: OperationId, signature: MpcSignature) {
         let mut op = operation(&op_id);
         require!(op.signature.is_none(), "ERR_SIGNATURE_ALREADY_SUBMITTED");
+        require!(
+            !env::storage_has_key(&key(KEY_FAILED, &op_id)),
+            "ERR_OPERATION_FAILED"
+        );
         let address = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
         require!(
             signature_matches(op.digest, &signature, address),
@@ -669,6 +1021,15 @@ impl Vault {
 }
 
 impl Vault {
+    pub(crate) fn drop_held_typed_data(&mut self, op_id: OperationId) {
+        let op = operation(&op_id);
+        self.refund_spent(&op.consumptions);
+        // No longer a signature the agent may use.
+        let mut live = live_of(&op.member);
+        live.retain(|signature| signature.op_id != op_id);
+        write(&key(KEY_LIVE, op.member.as_bytes()), &live);
+    }
+
     pub(crate) fn start_typed_data(&mut self, op_id: OperationId) -> Promise {
         let digest = operation(&op_id).digest;
         ext_mpc::ext(self.mpc_contract_id.clone())
@@ -693,6 +1054,16 @@ impl Vault {
     ) {
         let mut op = operation(&op_id);
         let Ok(response) = result else {
+            // MPC gave no signature (its request timed out): none will come for this one. The
+            // budget is given back and the operation can no longer be signed (version 14).
+            if op.signature.is_none() && !env::storage_has_key(&key(KEY_FAILED, &op_id)) {
+                env::storage_write(&key(KEY_FAILED, &op_id), &[]);
+                self.drop_held_typed_data(op_id);
+                env::log_str(&format!(
+                    "OMNIROLES_TYPED_DATA_FAILED:{}",
+                    hex::encode(op_id)
+                ));
+            }
             return;
         };
         let Some(signature) = Self::parse_mpc_signature(response) else {
@@ -728,6 +1099,12 @@ impl Vault {
         let permission = permission_of(role).ok_or("TargetAddressNotAllowed")?;
         self.company_evm_address().ok_or("ERR_WALLET_NOT_DERIVED")?;
         let charges = admit(&permission, &request.intent, now / 1_000_000_000)?;
+        if let TypedIntent::CowOrder { app_data, .. } = &request.intent {
+            let allowed = app_data_of(role);
+            if !allowed.is_empty() && !allowed.contains(app_data) {
+                return Err("ERR_TYPED_APP_DATA");
+            }
+        }
         for (allowance, amount) in &charges {
             let mut budget = self
                 .allowances
@@ -1086,11 +1463,23 @@ mod tests {
             let first = last_op(&v);
             assert_eq!(v.get_live_typed_data(AGENT.parse().unwrap()).len(), 1);
             let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = v.revoke_typed_data(AGENT.parse().unwrap());
+                let _ = v.revoke_typed_data(AGENT.parse().unwrap(), None);
             }));
             assert!(refused.is_err(), "the agent does not revoke");
             context("owner.testnet");
-            let _ = v.revoke_typed_data(AGENT.parse().unwrap());
+            let fee = RevocationFee {
+                chain_id: 8453,
+                max_fee_per_gas: U128(2_000_000_000),
+                max_priority_fee_per_gas: U128(1_000_000),
+            };
+            let _ = v.revoke_typed_data(AGENT.parse().unwrap(), Some(vec![fee]));
+            // The hard revocation: one invalidateOrder from the account, started at once.
+            let queued: Vec<String> = near_sdk::test_utils::get_logs()
+                .iter()
+                .filter_map(|l| l.strip_prefix("OMNIROLES_REVOCATION_TRANSACTION:"))
+                .map(str::to_owned)
+                .collect();
+            assert_eq!(queued.len(), 1);
             assert!(v.get_live_typed_data(AGENT.parse().unwrap()).is_empty());
             assert_eq!(v.list_typed_cancellations().len(), 1);
             let logs = near_sdk::test_utils::get_logs();
@@ -1116,6 +1505,72 @@ mod tests {
         }
 
         #[test]
+        fn the_owners_co_sign_by_an_owner_action_and_an_expired_hold_gives_its_budget_back() {
+            let mut v = vault();
+            gated(&mut v, true, 0, None);
+            // A vault that is its own multisig: the owners act as the vault itself (owner_act).
+            v.owner_id = "vault.testnet".parse().unwrap();
+            context(AGENT);
+            let _ = v.sign_typed_data("swaps".into(), request("o1"));
+            let first = last_op(&v);
+            context("vault.testnet");
+            v.co_sign_held(first);
+            assert!(crate::holds::held(&first).is_some_and(|h| h.cosigned_by.is_some()));
+            // A second one is never co-signed: past its day it is dropped and its 1,000,000 return.
+            context(AGENT);
+            let _ = v.sign_typed_data("swaps".into(), request("o2"));
+            let second = last_op(&v);
+            let before = v.allowances.get(&BUDGET).unwrap().balance.0;
+            testing_env!(
+                VMContextBuilder::new()
+                    .current_account_id("vault.testnet".parse().unwrap())
+                    .predecessor_account_id("anyone.testnet".parse().unwrap())
+                    .block_timestamp(NOW_S * 1_000_000_000 + crate::holds::HOLD_TTL_NS + 1)
+                    .prepaid_gas(Gas::from_tgas(300))
+                    .build()
+            );
+            v.drop_expired_hold(second);
+            assert_eq!(
+                v.allowances.get(&BUDGET).unwrap().balance.0,
+                before + 1_000_000
+            );
+            assert!(
+                v.get_live_typed_data(AGENT.parse().unwrap())
+                    .iter()
+                    .all(|live| live.op_id != second)
+            );
+        }
+
+        #[test]
+        fn a_role_may_list_the_app_data_its_cow_orders_carry() {
+            let mut v = vault();
+            context("owner.testnet");
+            v.apply_rule_change(
+                RuleChange::SetTypedDataAppData {
+                    role: "swaps".into(),
+                    app_data: vec![[0x22; 32]],
+                },
+                1,
+            );
+            context(AGENT);
+            let check = v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("x"));
+            assert_eq!(check.reason.as_deref(), Some("ERR_TYPED_APP_DATA"));
+            context("owner.testnet");
+            v.apply_rule_change(
+                RuleChange::SetTypedDataAppData {
+                    role: "swaps".into(),
+                    app_data: vec![[0x11; 32]],
+                },
+                1,
+            );
+            context(AGENT);
+            assert!(
+                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("x"))
+                    .allowed
+            );
+        }
+
+        #[test]
         fn velocity_bounds_typed_data_like_transactions() {
             let mut v = vault();
             gated(&mut v, false, 0, Some(1_500_000));
@@ -1129,6 +1584,46 @@ mod tests {
                 "1,000,000 twice passes 1,500,000 within the hour"
             );
         }
+    }
+
+    #[test]
+    fn an_eip2612_permit_hashes_as_viem_does_and_reads_in_words() {
+        let usdc = addr("036CbD53842c5426634e7929541eC2318f3dCF7e");
+        let permit = KnownTypedData::Permit {
+            chain_id: 84532,
+            token: usdc,
+            name: "USD Coin".into(),
+            version: "2".into(),
+            spender: [0x44; 20],
+            value: U128(5_000_000),
+            nonce: U128(0),
+            deadline: U128(1_800_000_000),
+        };
+        let (chain, domain, structure) = known_hashes(&permit, &[0xab; 20]);
+        assert_eq!(chain, 84532);
+        assert_eq!(
+            hex::encode(crate::owner_txs::typed_data_digest(&domain, &structure)),
+            "96df1ef45ae59d386fff00ce403f022983320892e21eb4fc54cf09f60578beec"
+        );
+        assert_eq!(
+            known_typed_data_text(&permit),
+            "Sign an EIP-2612 permit on chain 84532: 0x4444444444444444444444444444444444444444 may spend 5000000 of token 0x036cbd53842c5426634e7929541ec2318f3dcf7e (USD Coin version 2) until 1800000000; nonce 0"
+        );
+    }
+
+    #[test]
+    fn revocation_calldata_is_what_viem_encodes() {
+        let mut uid = vec![0x11; 32];
+        uid.extend_from_slice(&[0xab; 20]);
+        uid.extend_from_slice(&[0x6b, 0x0e, 0x7e, 0x88]);
+        assert_eq!(
+            hex::encode(invalidate_order_calldata(&uid)),
+            "15337bc0000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000381111111111111111111111111111111111111111111111111111111111111111abababababababababababababababababababab6b0e7e880000000000000000"
+        );
+        assert_eq!(
+            hex::encode(lockdown_calldata(&[([0x33; 20], [0x44; 20])])),
+            "cc53287f0000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000100000000000000000000000033333333333333333333333333333333333333330000000000000000000000004444444444444444444444444444444444444444"
+        );
     }
 
     #[test]

@@ -420,6 +420,10 @@ impl Vault {
 }
 
 impl Vault {
+    pub(crate) fn drop_held_near_transfer(&mut self, op_id: OperationId) {
+        self.release_near(operation(&op_id), NearOperationState::Unconfirmed);
+    }
+
     pub(crate) fn start_near_transfer(&mut self, op_id: OperationId) -> Promise {
         let mut op = operation(&op_id);
         // Counted from its start: a held operation is not "unconfirmed" while it waited.

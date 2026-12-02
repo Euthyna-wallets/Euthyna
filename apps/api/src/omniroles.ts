@@ -1497,6 +1497,13 @@ export class OmniRolesService {
     return this.proposal(treasury, `Create the company wallet on ${chainName(target)}`, calls);
   }
 
+  /** Fees for transactions the vault writes itself (a hard revocation, version 14): no call to estimate. */
+  async evmFees(chainId: number): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }> {
+    const zero = "0x0000000000000000000000000000000000000000" as Hex;
+    const fees = await this.chain.fees({ chainId, from: zero, calls: [{ to: zero, value: 0n, data: "0x" as Hex, index: 0 } as never] });
+    return { maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas };
+  }
+
   /** Sponsored gas (EIP-7702): one vote lets the wallet delegate to EuthynaExecutor, or stops it. */
   async sponsorProposal(organizationId: string, enable: boolean) {
     const treasury = await this.requireTreasury(organizationId);

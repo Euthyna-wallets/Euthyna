@@ -204,6 +204,7 @@ const steps: Record<string, () => Promise<void>> = {
 const USDC = "0x036CbD53842c5426634e7929541eC2318f3dCF7e"; // Base Sepolia
 const ROUTER = "0x94cC0AaC535CCDB3C01d6787D6413C739ae12bc4"; // the kit's swap router
 const BASE = "eip155:84532";
+type Wallet = { network: string; address: string | null; label: string | null };
 const approve = (amount: bigint, spender = ROUTER) => encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [spender as `0x${string}`, amount] });
 type Check = { allowed: boolean; role?: string | null; reason: string | null; refused_by?: string | null };
 const checkCall = (agentId: string, data: string, to = USDC) =>
@@ -271,7 +272,6 @@ Object.assign(steps, {
     });
   },
   async dapps() {
-    type Wallet = { network: string; address: string | null; label: string | null };
     const nearApps = async () => (await api<{ data: Wallet[] }>(`/accounts/${state.accountId}/wallets`)).data.find((wallet) => wallet.network.startsWith("near:") && wallet.label === "apps" && wallet.address);
     await step("the account's NEAR address for dApps (owner action, MPC key)", async () => {
       let wallet = await nearApps();
@@ -551,6 +551,179 @@ Object.assign(steps, {
       return `held (delay 60 s above 0.5 USDC), listed, released by Euthyna and signed by ${signer} ${seconds} s later; the delay removed again`;
     });
   },
+  /** Vault version 14: every agent path held by its role, released by Euthyna; owners co-sign; F4; appData; veto. */
+  async v14() {
+    const PROTOCOLS = "protocols";
+    const MEMO = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
+    const rpcView = async <T>(method: string, args: unknown): Promise<T> => {
+      const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") } }) });
+      const body = (await response.json()) as { result?: { result: number[] }; error?: unknown };
+      if (!body.result) throw new Error(`${method}: ${JSON.stringify(body.error).slice(0, 200)}`);
+      return JSON.parse(Buffer.from(body.result.result).toString()) as T;
+    };
+    const client = async (role: string) => {
+      const { NearVaultGateway, OnchainAgentClient } = await import("@euthyna/sdk");
+      const gateway = await NearVaultGateway.connect({
+        networkId: "testnet", rpcUrl: NEAR_RPC, accountId: String(state.typedAgentAccount), vaultAccountId: String(state.vault), role, chainId: 84532,
+        privateKey: String(state.typedAgentKey),
+        relay: async (signedDelegate) => (await request<{ outcome: import("@euthyna/sdk").RelayOutcome }>(`${API}/v1/agent/relay`, { method: "POST", headers: { "x-api-key": String(state.typedAgentApiKey), "content-type": "application/json" }, body: JSON.stringify({ signedDelegate }) })).outcome,
+      });
+      return new OnchainAgentClient(gateway as never, (async () => { throw new Error("no EVM RPC"); }) as never);
+    };
+    const released = async (opId: string, seconds = 420) =>
+      until(`hold ${opId.slice(0, 10)} released`, () => rpcView<unknown | null>("get_held_operation", { op_id: Array.from(Buffer.from(opId.slice(2), "hex")) }), (hold) => hold === null, seconds);
+    const roleBlocks = async (name: string, body: Record<string, unknown>, settled: (role: Record<string, unknown>) => boolean) => {
+      const written = await api<{ id: string }>(`/accounts/${state.accountId}/roles/${name}/blocks`, { method: "PUT", json: body });
+      const done = await signAction(written.id);
+      check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
+      await until(`role ${name}`, () => api<Record<string, unknown>>(`/accounts/${state.accountId}/roles/${name}`).catch(() => ({})), settled, 300);
+    };
+    const protocolBlocks = [
+      { kind: "near-call", contract: "wrap.testnet", method: "ft_metadata", conditions: [], maxDeposit: "0", maxGasTgas: 10 },
+      { kind: "solana-program", program: MEMO, discriminator: "0x653265", accounts: [], data: [] },
+      { kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "1", maxNotionalUsd: "100", maxLeverage: 1, allowCancel: true },
+    ];
+
+    await step("a role for NEAR calls, Solana programs and Hyperliquid, every operation held 60 s; the agent in it", async () => {
+      check(state.typedAgentId && state.typedAgentApiKey, "run agentTyped first");
+      const role = await api<{ delay: unknown; members: Array<{ account: string }> }>(`/accounts/${state.accountId}/roles/${PROTOCOLS}`).catch(() => null);
+      if (!role?.delay) await roleBlocks(PROTOCOLS, { blocks: protocolBlocks, delay: { above: "0", seconds: 60 } }, (now) => Boolean(now.delay));
+      const members = await api<{ members: Array<{ account: string }> }>(`/accounts/${state.accountId}/roles/${PROTOCOLS}`);
+      if (!members.members.some((member) => member.account === state.typedAgentAccount)) {
+        const grant = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.typedAgentId}/memberships/${PROTOCOLS}`, { method: "PUT", json: {} });
+        const done = await signAction(grant.id);
+        check(done.status === "executed", `membership ${done.status} ${done.failure ?? ""}`);
+        await until("membership", () => api<{ members: Array<{ account: string }> }>(`/accounts/${state.accountId}/roles/${PROTOCOLS}`), (now) => now.members.some((member) => member.account === state.typedAgentAccount), 300);
+      }
+      return `${PROTOCOLS}: NEAR call wrap.testnet.ft_metadata, Memo program, Hyperliquid cancels; delay 60 s above 0`;
+    });
+
+    await step("SDK: a NEAR call is held, listed, released by Euthyna, then runs", async () => {
+      const agent = await client(PROTOCOLS);
+      const result = await agent.nearCall({ contract: "wrap.testnet", method: "ft_metadata", args: {}, gasTgas: 10, reference: `e2e-call-${Date.now()}` }) as Record<string, unknown>;
+      check(result.outcome === "held" && (result.waitingFor as string[]).includes("delay"), `not held: ${JSON.stringify(result).slice(0, 200)}`);
+      const listed = await until("listed", () => api<{ data: Array<{ id: string; kind: string }> }>(`/accounts/${state.accountId}/held-operations`), (page) => page.data.some((item) => item.id === result.opId && item.kind === "near_call"), 60);
+      check(listed, "not listed");
+      await released(String(result.opId));
+      const status = await until("call done", () => agent.nearCallStatus(result.opId as `0x${string}`), (now) => now.state !== "Pending" && now.state !== "held", 120);
+      check(status.state === "Confirmed", `state ${status.state}`);
+      return `held, listed as near_call, released, ${status.state}`;
+    });
+
+    await step("SDK: a Solana Memo instruction is held, then signed with a fresh blockhash by the account's Solana key", async () => {
+      const agent = await client(PROTOCOLS);
+      const instruction = { program: Array.from(base58Decode(MEMO)), accounts: [], data: Buffer.from("e2e").toString("base64") };
+      const result = await agent.solanaProgram({ instructions: [instruction], reference: `e2e-memo-${Date.now()}` }) as Record<string, unknown>;
+      check(result.outcome === "held", `not held: ${JSON.stringify(result).slice(0, 200)}`);
+      await released(String(result.opId));
+      const status = await until("signed", () => agent.solanaProgramStatus(result.opId as `0x${string}`), (now) => Boolean(now.signedTransaction), 180);
+      const wire = Buffer.from(status.signedTransaction!, "base64");
+      const signature = wire.subarray(1, 65);
+      const message = wire.subarray(65);
+      const account = await api<{ wallets: Wallet[] }>(`/accounts/${state.accountId}`);
+      const solana = account.wallets.find((wallet) => wallet.network.startsWith("solana:") && wallet.address)!;
+      const { createPublicKey, verify } = await import("node:crypto");
+      const key = createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(base58Decode(solana.address!))]), format: "der", type: "spki" });
+      check(verify(null, message, key, signature), "the signature is not the account's");
+      return `held, released, signed by ${solana.address} (${status.signature})`;
+    });
+
+    await step("SDK: a Hyperliquid cancel is held, then signed by the account's EVM key", async () => {
+      const agent = await client(PROTOCOLS);
+      const result = await agent.hyperliquid({ action: { type: "cancel", cancels: [{ a: 0, o: 1 }] }, nonce: Date.now(), reference: `e2e-hl-${Date.now()}` }) as Record<string, unknown>;
+      check(result.outcome === "held", `not held: ${JSON.stringify(result).slice(0, 200)}`);
+      await released(String(result.opId));
+      const status = await until("signed", () => agent.hyperliquidStatus(result.opId as `0x${string}`), (now) => now.state === "signed", 180);
+      return `held, released, signed (r ${String(status.signature!.r).slice(0, 12)}…)`;
+    });
+
+    await step("SDK: a CoW order through signTypedData is held by the role's co-signature; one owner co-signs it in an owner action; signed", async () => {
+      const ROLE = "evm-sign";
+      const WETH = "0x4200000000000000000000000000000000000006";
+      const block = { kind: "evm-signatures", chainIds: [84532], tokens: [{ token: USDC, decimals: 6, budget: { amount: "5", periodDays: 1 } }], cowBuyTokens: [WETH], maxDurationDays: 1 };
+      await roleBlocks(ROLE, { blocks: [block], co_sign: { above: "500000", role: "approvers" } }, (now) => Boolean(now.co_sign));
+      const agent = await client(ROLE);
+      const typed = {
+        domain: { name: "Gnosis Protocol", version: "v2", chainId: 84532, verifyingContract: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        types: { Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }] },
+        primaryType: "Order",
+        message: { sellToken: USDC, buyToken: WETH, receiver: "0x0000000000000000000000000000000000000000", sellAmount: "1000000", buyAmount: "1", validTo: Math.floor(Date.now() / 1000) + 1_800, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" },
+      };
+      const result = await agent.signTypedData(typed, `e2e-cosign-${Date.now()}`) as Record<string, unknown>;
+      check(result.outcome === "held" && (result.waitingFor as string[]).includes("co-signature"), `not held for a co-signature: ${JSON.stringify(result).slice(0, 200)}`);
+      await until("listed", () => api<{ data: Array<{ id: string }> }>(`/accounts/${state.accountId}/held-operations`), (page) => page.data.some((item) => item.id === result.opId), 60);
+      const proposed = await api<{ id: string; threshold: number; summary: string }>(`/accounts/${state.accountId}/held-operations/${result.opId}/co-signature`, { method: "POST", json: {} });
+      check(proposed.threshold === 1, `threshold ${proposed.threshold}`);
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `co-signature ${done.status} ${done.failure ?? ""}`);
+      await released(String(result.opId));
+      const status = await until("signed", () => agent.typedDataStatus(result.opId as `0x${string}`), (now) => now.state === "signed", 180);
+      const signer = await recoverTypedDataAddress({ ...typed, signature: status.signature! } as never);
+      await roleBlocks(ROLE, { blocks: [block] }, (now) => !now.co_sign);
+      return `held for a co-signature, co-signed by one owner (EVM key) in an owner action, released, signed by ${signer}; the co-signature removed again`;
+    });
+
+    await step("a role's appData list: a CoW order with another appData is refused", async () => {
+      const ROLE = "evm-sign";
+      const WETH = "0x4200000000000000000000000000000000000006";
+      const block = { kind: "evm-signatures", chainIds: [84532], tokens: [{ token: USDC, decimals: 6, budget: { amount: "5", periodDays: 1 } }], cowBuyTokens: [WETH], maxDurationDays: 1 };
+      await roleBlocks(ROLE, { blocks: [{ ...block, cowAppData: [`0x${"22".repeat(32)}`] }] }, () => true);
+      const listed = await until("appData", () => rpcView<number[][]>("get_typed_data_app_data", { role: ROLE }), (now) => now.length === 1, 120);
+      const agent = await client(ROLE);
+      const typed = {
+        domain: { name: "Gnosis Protocol", version: "v2", chainId: 84532, verifyingContract: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        types: { Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }] },
+        primaryType: "Order",
+        message: { sellToken: USDC, buyToken: WETH, receiver: "0x0000000000000000000000000000000000000000", sellAmount: "1000", buyAmount: "1", validTo: Math.floor(Date.now() / 1000) + 600, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" },
+      };
+      const refused = await agent.signTypedData(typed, `e2e-appdata-${Date.now()}`) as Record<string, unknown>;
+      check(refused.outcome === "refused" && refused.reason === "ERR_TYPED_APP_DATA", JSON.stringify(refused));
+      await roleBlocks(ROLE, { blocks: [{ ...block, cowAppData: [] }] }, () => true);
+      await until("appData cleared", () => rpcView<number[][]>("get_typed_data_app_data", { role: ROLE }), (now) => now.length === 0, 120);
+      return `listed ${listed.length} hash, other appData: ${refused.reason}; list cleared again`;
+    });
+
+    await step("F4: the owners' EIP-2612 permit is written by the vault and read in words, then signed by the account", async () => {
+      const account = await api<{ wallets: Wallet[] }>(`/accounts/${state.accountId}`);
+      const evm = account.wallets.find((wallet) => wallet.network === BASE && wallet.address)!.address!;
+      const permit = {
+        domain: { name: "USDC", version: "2", chainId: 84532, verifyingContract: USDC },
+        types: {
+          EIP712Domain: [{ name: "name", type: "string" }, { name: "version", type: "string" }, { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "address" }],
+          Permit: [{ name: "owner", type: "address" }, { name: "spender", type: "address" }, { name: "value", type: "uint256" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }],
+        },
+        primaryType: "Permit",
+        message: { owner: evm, spender: `0x${"44".repeat(20)}`, value: "1000000", nonce: "0", deadline: String(Math.floor(Date.now() / 1000) + 3_600) },
+      };
+      const before = (await api<{ data: Array<{ sequence: number }> }>(`/accounts/${state.accountId}/typed-data`)).data[0]?.sequence ?? 0;
+      const proposed = await api<{ id: string; owner_action?: { text?: string } }>(`/accounts/${state.accountId}/typed-data`, { method: "POST", json: { typed_data: permit, title: "E2E permit" } });
+      const action = await api<{ owner_action?: { text?: string } }>(`/actions/${proposed.id}`);
+      const text = action.owner_action?.text ?? proposed.owner_action?.text ?? "";
+      check(text.includes("Sign an EIP-2612 permit on chain 84532") && text.includes("(USDC version 2)"), `the owners read: ${text.slice(0, 300)}`);
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      type Kept = { sequence: number; state: string; signature: string | null };
+      const list = await until("signed", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 600);
+      const signed = list.data.find((item) => item.sequence > before)!;
+      const signer = await recoverTypedDataAddress({ ...permit, signature: signed.signature as `0x${string}` } as never);
+      check(signer.toLowerCase() === evm.toLowerCase(), `recovered ${signer}`);
+      return `the owners' wallets read "${text.split("\n").find((line) => line.startsWith("Sign an EIP-2612"))?.slice(0, 80)}…"; signed by ${signer}`;
+    });
+
+    await step("the owners veto a rule change waiting for its delay", async () => {
+      const name = `veto-${Date.now() % 100_000}`;
+      const written = await api<{ id: string }>(`/accounts/${state.accountId}/roles/${name}/blocks`, { method: "PUT", json: { blocks: protocolBlocks.slice(0, 1) } });
+      const queued = await signAction(written.id, "queued");
+      check(queued.status === "executed" || queued.status === "queued", `role ${queued.status}`);
+      const rules = await until("queued", () => api<{ data: Array<{ id: string; state: string; kind: string }> }>(`/accounts/${state.accountId}/rule-changes?limit=10`), (page) => page.data.some((rule) => rule.state === "queued"), 60);
+      const rule = rules.data.find((item) => item.state === "queued")!;
+      const veto = await api<{ id: string; threshold: number }>(`/accounts/${state.accountId}/rule-changes/${rule.id}/veto`, { method: "POST", json: {} });
+      const done = await signAction(veto.id);
+      check(done.status === "executed", `veto ${done.status} ${done.failure ?? ""}`);
+      await until("vetoed", () => api<{ data: Array<{ id: string; state: string }> }>(`/accounts/${state.accountId}/rule-changes?limit=20`), (page) => page.data.some((item) => item.id === rule.id && item.state === "vetoed"), 120);
+      return `rule ${rule.id.slice(0, 12)}… (${rule.kind}) vetoed by the owners`;
+    });
+  },
   async revoke() {
     await step("one owner suspends the signing agent: its CoW orders get a cancellation the vault signs (version 13)", async () => {
       check(state.typedAgentId && state.typedAgentAccount, "run agentTyped first");
@@ -587,11 +760,16 @@ Object.assign(steps, {
       check(signer.toLowerCase() === evm.toLowerCase(), `cancellation signed by ${signer}, not ${evm}`);
       const after = await view<unknown[]>("get_live_typed_data", { member: state.typedAgentAccount });
       check(after.length === 0, `${after.length} signatures still live`);
+      // Version 14: the hard revocation, written by the vault and started at once by Euthyna.
+      type DaoOp = { op_id: number[]; state: string; request: { target: number[]; calldata: number[] } };
+      const settlement = "9008d19f58aabd9ed0d60971565aa8510560ab41";
+      const hard = await until("invalidateOrder from the account", () => view<DaoOp[]>("list_dao_transactions", { before: null, limit: 10 }), (now) => now.some((op) => Buffer.from(op.request.target).toString("hex") === settlement && Buffer.from(op.request.calldata).toString("hex").startsWith("15337bc0") && op.state !== "Scheduled"), 600);
+      const invalidate = hard.find((op) => Buffer.from(op.request.target).toString("hex") === settlement)!;
       // The agent is out of its role: the next run of agentTyped makes a new one.
       state.typedAgentId = undefined;
       state.typedAgentApiKey = undefined;
       save();
-      return `one owner, at once: ${order_uids.length} order(s) cancelled on chain ${chain_id}, signed by the account (${evm})`;
+      return `one owner, at once: ${order_uids.length} order(s) cancelled on chain ${chain_id}, signed by the account (${evm}); invalidateOrder from the account ${invalidate.state}`;
     });
   },
   async upgrade() {

@@ -210,6 +210,8 @@ export const consoleApi = {
   createAgent: (accountId: string, input: { name: string; public_key: string; role: string }) =>
     call<Agent & { agent_key: string | null }>(`/accounts/${enc(accountId)}/agents`, { method: "POST", body: json(input), idempotent: true }),
   agents: (accountId: string) => call<{ data: Agent[] }>(`/accounts/${enc(accountId)}/agents`),
+  /** An owner action one owner who is a person signs: the owners co-sign a held operation (vault 14). */
+  coSign: (accountId: string, opId: string) => call<Action>(`/accounts/${enc(accountId)}/held-operations/${enc(opId)}/co-signature`, { method: "POST", body: "{}", idempotent: true }),
   heldOperations: (accountId: string) => call<{ data: HeldOperation[] }>(`/accounts/${enc(accountId)}/held-operations`),
   liveSignatures: (accountId: string, agentId: string) => call<{ data: LiveSignature[] }>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/live-signatures`),
   check: (accountId: string, agentId: string, request: unknown) => call<Check>(`/accounts/${enc(accountId)}/agents/${enc(agentId)}/check`, { method: "POST", body: json(request) }),

@@ -295,6 +295,7 @@ const mailboxRecovery = mailboxContract
   }
   : undefined;
 if (mailboxRecovery) ownerActions.mailboxes = mailboxRecovery.inbound;
+ownerActions.evmFees = (chainId) => omniroles.evmFees(chainId);
 
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
 const publicView = <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args);

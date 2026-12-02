@@ -793,6 +793,13 @@ export class NearVaultGateway implements VaultGateway {
     const result = await this.call(methodName, args, gas);
     return result.transaction_outcome.id;
   }
+
+  /** The call and every receipt's logs: the vault logs the id of the operation it opened. */
+  async actionLogs(methodName: string, args: Record<string, unknown>, gas = "70000000000000"): Promise<{ hash: string; logs: string[]; failure: string | null }> {
+    const result = await this.call(methodName, args, gas) as unknown as { transaction_outcome: { id: string }; receipts_outcome: Array<{ outcome: { logs: string[]; status: unknown } }> };
+    const failed = result.receipts_outcome.map((receipt) => receipt.outcome.status as { Failure?: unknown }).find((status) => status && typeof status === "object" && "Failure" in status);
+    return { hash: result.transaction_outcome.id, logs: result.receipts_outcome.flatMap((receipt) => receipt.outcome.logs), failure: failed ? JSON.stringify(failed.Failure).slice(0, 300) : null };
+  }
   identity() { return { member: this.account.accountId, role: this.role, chain_id: this.chainId }; }
 
   private async call(methodName: string, args: Record<string, unknown>, gas: string) {

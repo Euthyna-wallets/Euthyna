@@ -21,6 +21,7 @@ use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
 
 const KEY_PERMISSION: &[u8] = b"hl:p:";
 const KEY_OPERATION: &[u8] = b"hl:o:";
+const KEY_FAILED: &[u8] = b"hl:f:";
 const KEY_LAST_NONCE: &[u8] = b"hl:n";
 const MAX_ASSETS: usize = 64;
 const MAX_ACTION_BYTES: usize = 8 * 1024;
@@ -424,6 +425,15 @@ impl Vault {
     ) {
         let mut op = operation(&op_id);
         let Ok(response) = result else {
+            // MPC gave no signature: the budget is given back, never signed later (version 14).
+            if op.signature.is_none() && !env::storage_has_key(&key(KEY_FAILED, &op_id)) {
+                env::storage_write(&key(KEY_FAILED, &op_id), &[]);
+                self.refund_spent(&op.consumptions);
+                env::log_str(&format!(
+                    "OMNIROLES_HYPERLIQUID_FAILED:{}",
+                    hex::encode(op_id)
+                ));
+            }
             return;
         };
         let Some(signature) = Self::parse_mpc_signature(response) else {
@@ -448,6 +458,10 @@ impl Vault {
     pub fn submit_hyperliquid_signature(&mut self, op_id: OperationId, signature: MpcSignature) {
         let mut op = operation(&op_id);
         require!(op.signature.is_none(), "ERR_SIGNATURE_ALREADY_SUBMITTED");
+        require!(
+            !env::storage_has_key(&key(KEY_FAILED, &op_id)),
+            "ERR_OPERATION_FAILED"
+        );
         let address = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
         require!(
             signature_matches(op.digest, &signature, address),
@@ -519,6 +533,11 @@ impl Vault {
 }
 
 impl Vault {
+    pub(crate) fn drop_held_hyperliquid(&mut self, op_id: OperationId) {
+        let op = operation(&op_id);
+        self.refund_spent(&op.consumptions);
+    }
+
     pub(crate) fn start_hyperliquid(&mut self, op_id: OperationId) -> Promise {
         let digest = read::<HyperliquidOperation>(&key(KEY_OPERATION, &op_id))
             .unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))

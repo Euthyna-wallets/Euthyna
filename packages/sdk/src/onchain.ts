@@ -10,6 +10,8 @@ export interface DirectVault {
   cancelNonce: NearVaultGateway["cancelNonce"];
   view<T>(method: string, args?: Record<string, unknown>): Promise<T>;
   action(method: string, args: Record<string, unknown>, gas?: string): Promise<string>;
+  /** The call and the logs of every receipt it made: how an operation's id is read. */
+  actionLogs?(method: string, args: Record<string, unknown>, gas?: string): Promise<{ hash: string; logs: string[]; failure: string | null }>;
 }
 export interface DirectOperation extends Record<string, unknown> {
   state: string; signed_transaction: number[] | null;
@@ -73,6 +75,136 @@ export class OnchainAgentClient {
       throw error;
     });
     return hold ? heldStatus(hold) : null;
+  }
+
+  /** Calls the vault and reads the operation id it logged under `event`, and whether its role holds it. */
+  private async opened(method: string, args: Record<string, unknown>, gas: string, event: string): Promise<{ hash: string; opId: number[]; held: HeldStatus | null }> {
+    if (!this.vault.actionLogs) throw new Error(`${method} needs a vault gateway that returns logs (NearVaultGateway)`);
+    const { hash, logs, failure } = await this.vault.actionLogs(method, args, gas);
+    const hex = logs.map((log) => new RegExp(`^${event}:([0-9a-f]{64})`).exec(log)?.[1]).find(Boolean);
+    if (!hex) throw new Error(`${method}: the vault opened no operation${failure ? `: ${failure}` : ""}`);
+    const opId = Array.from(hexToBytes(`0x${hex}`));
+    const heldLogged = logs.some((log) => log.startsWith(`OMNIROLES_OPERATION_HELD:${hex}`));
+    return { hash, opId, held: heldLogged ? await this.waitHeld(opId) : null };
+  }
+
+  /** Views read final blocks: a hold just logged shows a few seconds later. */
+  private async waitHeld(opId: number[]): Promise<HeldStatus> {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const held = await this.held(opId);
+      if (held) return held;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    return { state: "held", waitingFor: [], releaseAfter: "", expiresAt: "", cosignedBy: null };
+  }
+
+  private async poll<T>(read: () => Promise<T | null>, done: (value: T) => boolean, attempts = 40): Promise<T | null> {
+    let value: T | null = null;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      value = await read().catch(() => null);
+      if (value && done(value)) return value;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+    }
+    return value;
+  }
+
+  /**
+   * An EIP-712 message for a dApp (a Permit2 \`PermitSingle\` or a CoW \`Order\`), signed by the
+   * account's EVM address under the role (vault version 12). Held when above its role's thresholds.
+   */
+  async signTypedData(raw: unknown, reference: string) {
+    const { role, member } = this.vault.identity();
+    const { vaultTypedIntent } = await import("./typed-data.js");
+    const request = { intent: vaultTypedIntent(raw), reference };
+    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_typed_data", { role, member, request });
+    if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
+    const { hash, opId, held } = await this.opened("sign_typed_data", { role, request }, "150000000000000", "OMNIROLES_TYPED_DATA_OPERATION");
+    const id = bytesToHex(Uint8Array.from(opId));
+    if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
+    return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.typedDataStatus(id)) };
+  }
+
+  /** Where an EIP-712 signature stands: held, signed (with \`r ‖ s ‖ v\` as wallets return it) or waiting for MPC. */
+  async typedDataStatus(opId: Hex): Promise<{ state: string; signature?: Hex } & Partial<Omit<HeldStatus, "state">>> {
+    const id = Array.from(hexToBytes(opId));
+    const held = await this.held(id);
+    if (held) return held;
+    type Signed = { signature: { r: number[]; s: number[]; v: number } | null };
+    const op = await this.poll(() => this.vault.view<Signed | null>("get_typed_data_operation", { op_id: id }), (value) => Boolean(value.signature));
+    if (!op?.signature) return { state: op ? "signing" : "unknown" };
+    return { state: "signed", signature: bytesToHex(Uint8Array.from([...op.signature.r, ...op.signature.s, op.signature.v])) };
+  }
+
+  /** A function call from the vault's NEAR account to a contract the role lists. Held above its thresholds. */
+  async nearCall(input: { contract: string; method: string; args: Record<string, unknown>; deposit?: string; gasTgas: number; reference: string }) {
+    const { role, member } = this.vault.identity();
+    const request = { contract: input.contract, method: input.method, args: JSON.stringify(input.args), deposit: input.deposit ?? "0", gas_tgas: input.gasTgas, reference: input.reference };
+    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_near_call", { role, member, request });
+    if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
+    const gas = String(BigInt(input.gasTgas + 60) * 10n ** 12n);
+    const { hash, opId, held } = await this.opened("execute_near_call", { role, request }, gas, "OMNIROLES_NEAR_CALL");
+    const id = bytesToHex(Uint8Array.from(opId));
+    if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
+    return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.nearCallStatus(id)) };
+  }
+
+  async nearCallStatus(opId: Hex): Promise<{ state: string } & Partial<Omit<HeldStatus, "state">>> {
+    const id = Array.from(hexToBytes(opId));
+    const held = await this.held(id);
+    if (held) return held;
+    const op = await this.poll(() => this.vault.view<{ state: string } | null>("get_near_call", { op_id: id }), (value) => value.state !== "Pending", 10);
+    return { state: op?.state ?? "unknown" };
+  }
+
+  /**
+   * Instructions to Solana programs the role lists, from the account's Solana address: the vault
+   * builds the message and MPC signs it; \`send\` broadcasts it. Held above its thresholds (released
+   * later with a fresh blockhash).
+   */
+  async solanaProgram(input: { instructions: unknown[]; reference: string; send?: boolean }, profile: SolanaProfile = SOLANA_DEVNET) {
+    const { role, member } = this.vault.identity();
+    const rpc = solanaRpc(profile.rpcUrl);
+    const request = { instructions: input.instructions, recent_blockhash: await latestBlockhash(rpc), reference: input.reference };
+    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_solana_program", { role, member, request });
+    if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
+    const { hash, opId, held } = await this.opened("execute_solana_program", { role, request }, "150000000000000", "OMNIROLES_SOLANA_PROGRAM_OPERATION");
+    const id = bytesToHex(Uint8Array.from(opId));
+    if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
+    return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.solanaProgramStatus(id, input.send ? profile : null)) };
+  }
+
+  async solanaProgramStatus(opId: Hex, sendWith: SolanaProfile | null = null): Promise<{ state: string; signature?: string; signedTransaction?: string } & Partial<Omit<HeldStatus, "state">>> {
+    const id = Array.from(hexToBytes(opId));
+    const held = await this.held(id);
+    if (held) return held;
+    type Op = { state: string; signature: number[] | null; signed_transaction: number[] | null };
+    const op = await this.poll(() => this.vault.view<Op | null>("get_solana_program_operation", { op_id: id }), (value) => Boolean(value.signed_transaction));
+    if (!op?.signed_transaction || !op.signature) return { state: op?.state ?? "unknown" };
+    const signedTransaction = Buffer.from(op.signed_transaction).toString("base64");
+    if (sendWith) await broadcast(solanaRpc(sendWith.rpcUrl), op.signed_transaction).catch(() => undefined);
+    return { state: op.state, signature: base58Encode(op.signature), signedTransaction };
+  }
+
+  /** A Hyperliquid action (\`order\`, \`cancel\`…) the role allows, signed by the account's EVM key. Held above its thresholds. */
+  async hyperliquid(input: { action: Record<string, unknown>; nonce: number; reference: string }) {
+    const { role, member } = this.vault.identity();
+    const request = { action: JSON.stringify(input.action), nonce: String(input.nonce), reference: input.reference };
+    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_hyperliquid", { role, member, request });
+    if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
+    const { hash, opId, held } = await this.opened("execute_hyperliquid", { role, request }, "150000000000000", "OMNIROLES_HYPERLIQUID_OPERATION");
+    const id = bytesToHex(Uint8Array.from(opId));
+    if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
+    return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.hyperliquidStatus(id)) };
+  }
+
+  async hyperliquidStatus(opId: Hex): Promise<{ state: string; signature?: { r: Hex; s: Hex; v: number }; action?: string } & Partial<Omit<HeldStatus, "state">>> {
+    const id = Array.from(hexToBytes(opId));
+    const held = await this.held(id);
+    if (held) return held;
+    type Op = { action: string; signature: { r: number[]; s: number[]; v: number } | null };
+    const op = await this.poll(() => this.vault.view<Op | null>("get_hyperliquid_operation", { op_id: id }), (value) => Boolean(value.signature));
+    if (!op?.signature) return { state: op ? "signing" : "unknown" };
+    return { state: "signed", action: op.action, signature: { r: bytesToHex(Uint8Array.from(op.signature.r)), s: bytesToHex(Uint8Array.from(op.signature.s)), v: op.signature.v } };
   }
 
   constructor(private readonly vault: DirectVault, private readonly rpc: Rpc, private readonly advisory?: { preflightInvoice: (request: import("./index.js").OmniRolesOperationRequest, invoice?: InvoiceContext) => Promise<void>; check?: (request: import("./index.js").OmniRolesOperationRequest) => Promise<OperationCheckResult>; shareRevenue?: (amountWei: string) => Promise<import("./index.js").ShareRevenueOperation>; announce?: (opId: number[]) => Promise<void>; wake?: () => Promise<void>; solanaFuel?: () => Promise<{ status: string; signature?: string }> }) {}

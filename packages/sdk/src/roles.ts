@@ -10,6 +10,8 @@
  * Browser-safe: depends on viem only.
  */
 import { returnsToAccount } from "./protocols.js";
+import { knownTypedDataText, type KnownTypedData } from "./owner-actions.js";
+export { knownTypedDataText, type KnownTypedData };
 import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "./solana.js";
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, parseUnits, sha256, toBytes, toFunctionSelector, toHex, type AbiFunction, type AbiParameter, type Hex } from "viem";
 
@@ -80,6 +82,8 @@ export type RuleChange =
   /** What the role may do on Hyperliquid (null: nothing). */
   | { SetHyperliquidPermission: { role: string; permission: HyperliquidPermission | null } }
   | { SetTypedDataPermission: { role: string; permission: TypedDataPermission | null } }
+  /** The CoW `appData` hashes a role's orders may carry (vault version 14); empty: any. */
+  | { SetTypedDataAppData: { role: string; app_data: number[][] } }
   /** Whether agents holding the role's co-signer role may co-sign its operations (never their own). */
   | { SetAgentCoSigners: { role: string; allowed: boolean } }
   /** Register the vault on a NEP-141 token (NEP-145), so it can hold it. */
@@ -818,6 +822,8 @@ export type RoleBlock =
       cowBuyTokens?: Hex[];
       /** The longest an approval or an order may run, in days (at most 31). */
       maxDurationDays: number;
+      /** CoW orders may carry only these `appData` hashes (vault version 14); none: any. */
+      cowAppData?: Hex[];
     }
   | {
       kind: "hyperliquid";
@@ -932,6 +938,7 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   const solanaPrograms: SolanaProgramPermission[] = [];
   let hyperliquid: HyperliquidPermission | null = null;
   let typedData: TypedDataPermission | null = null;
+  let typedAppData: number[][] | null = null;
   let bank: BankPermission | null = null;
   const toPermission = (sheet: Sheet): Permission => ({
     chain_id: profile.chainId,
@@ -1002,6 +1009,13 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
         cow_buy_tokens: (block.cowBuyTokens ?? []).map((address) => bytes(getAddress(address))),
         max_duration_secs: Math.round(block.maxDurationDays * 86_400),
       };
+      if (block.cowAppData) {
+        if (block.cowAppData.length > 16) throw new Error("at most 16 appData hashes");
+        typedAppData = block.cowAppData.map((hash) => {
+          if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("an appData hash is 32 bytes, hex");
+          return bytes(hash);
+        });
+      }
       return;
     }
     if (block.kind === "hyperliquid") {
@@ -1150,6 +1164,8 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   if (hyperliquid || draft.clearProtocolPermissions) changes.push({ SetHyperliquidPermission: { role: draft.name, permission: hyperliquid } });
   // Vaults from version 12 know it: only roles that use it, or that drop it, carry it.
   if (typedData || draft.clearTypedData) changes.push({ SetTypedDataPermission: { role: draft.name, permission: typedData } });
+  // Version 14: only a role that lists appData hashes carries it.
+  if (typedAppData) changes.push({ SetTypedDataAppData: { role: draft.name, app_data: typedAppData } });
   // Only roles that pay bank payees carry it: the right names the role, so it follows SetRole.
   if (bank || draft.clearBankPayout) changes.push({ SetBankPermission: { role: draft.name, permission: bank } });
   if (draft.agentCoSigners !== undefined) changes.push({ SetAgentCoSigners: { role: draft.name, allowed: draft.agentCoSigners } });
@@ -1281,6 +1297,8 @@ export const PROPOSAL_MARKER = "[mandateos]";
 const RULE_GAS = "20000000000000"; // 20 Tgas per queued rule change
 /** `revoke_typed_data`: an MPC signature (15 Tgas) and its callback (20) on two chains at most. */
 const REVOKE_GAS = "90000000000000";
+/** With the hard revocation's transactions written and queued too (version 14). */
+const REVOKE_HARD_GAS = "150000000000000";
 const WALLET_GAS = "60000000000000"; // MPC derivation + callback
 
 /** An EVM transaction the DAO votes on directly (outside any role). */
@@ -1302,8 +1320,16 @@ export type VaultCall =
   | { method: "submit_transactions"; transactions: DaoTransactionDraft[] }
   /** Stops a member in a role at once; one owner is enough (taking powers away). */
   | { method: "suspend_member"; role: string; member: string }
-  /** Revokes what an agent obtained and may still be used (CoW cancellations, Permit2 named); one owner is enough. */
-  | { method: "revoke_typed_data"; member: string }
+  /** Revokes what an agent obtained and may still be used: CoW cancellations, and with fees (version 14) `invalidateOrder` and Permit2 `lockdown` from the account. One owner. */
+  | { method: "revoke_typed_data"; member: string; fees?: Array<{ chainId: number; maxFeePerGas: string; maxPriorityFeePerGas: string }> }
+  /** One owner who is a person co-signs an agent's operation its role holds (version 14). */
+  | { method: "co_sign_held"; opId: number[] }
+  /** One owner who is a person co-signs an agent's EVM operation (version 14). */
+  | { method: "co_sign"; opId: number[] }
+  /** The owners veto a rule change waiting for its delay (version 14). */
+  | { method: "veto_rule_change"; queueId: number[] }
+  /** EIP-712 messages of a known type: the vault writes them and the owners read them in words (version 14). */
+  | { method: "submit_known_typed_data"; messages: KnownTypedData[] }
   /** EIP-712 messages signed by the account's EVM key after the rule delay (hashes in base64). */
   | { method: "submit_typed_data"; messages: TypedDataDraft[] }
   /** The account's NEAR address for dApps: an implicit account whose key NEAR MPC derives. */
@@ -1357,7 +1383,13 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
           : call.method === "suspend_member"
             ? { role: call.role, member: call.member }
             : call.method === "revoke_typed_data"
-            ? { member: call.member }
+            ? { member: call.member, ...(call.fees ? { fees: call.fees.map((fee) => ({ chain_id: fee.chainId, max_fee_per_gas: fee.maxFeePerGas, max_priority_fee_per_gas: fee.maxPriorityFeePerGas })) } : {}) }
+            : call.method === "co_sign_held" || call.method === "co_sign"
+            ? { op_id: call.opId }
+            : call.method === "veto_rule_change"
+            ? { queue_id: call.queueId }
+            : call.method === "submit_known_typed_data"
+            ? { messages: call.messages }
             : call.method === "submit_typed_data"
             ? { messages: call.messages.map((message) => ({ chain_id: message.chainId, domain_separator: message.domainSeparator, struct_hash: message.structHash })) }
           : call.method === "submit_solana_transactions"
@@ -1371,7 +1403,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
       deposit: "0",
       gas: call.method === "request_wallet" || call.method === "request_solana_wallet" || call.method === "request_near_wallet"
         ? WALLET_GAS
-        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? REVOKE_GAS : RULE_GAS,
+        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
     };
   });
   return {
@@ -1796,7 +1828,13 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "request_solana_wallet") return { method: "request_solana_wallet" };
     if (action.method_name === "request_near_wallet") return { method: "request_near_wallet" };
     if (action.method_name === "suspend_member") return { method: "suspend_member", role: String(args.role), member: String(args.member) };
-    if (action.method_name === "revoke_typed_data") return { method: "revoke_typed_data", member: String(args.member) };
+    if (action.method_name === "revoke_typed_data") {
+      const fees = args.fees as Array<{ chain_id: number; max_fee_per_gas: string; max_priority_fee_per_gas: string }> | undefined;
+      return { method: "revoke_typed_data", member: String(args.member), ...(fees ? { fees: fees.map((fee) => ({ chainId: fee.chain_id, maxFeePerGas: fee.max_fee_per_gas, maxPriorityFeePerGas: fee.max_priority_fee_per_gas })) } : {}) };
+    }
+    if (action.method_name === "co_sign_held" || action.method_name === "co_sign") return { method: action.method_name, opId: args.op_id as number[] };
+    if (action.method_name === "veto_rule_change") return { method: "veto_rule_change", queueId: args.queue_id as number[] };
+    if (action.method_name === "submit_known_typed_data") return { method: "submit_known_typed_data", messages: args.messages as KnownTypedData[] };
     if (action.method_name === "submit_typed_data") {
       const messages = (args.messages as Array<{ chain_id: number; domain_separator: string; struct_hash: string }>).map((message) => ({ chainId: Number(message.chain_id), domainSeparator: String(message.domain_separator), structHash: String(message.struct_hash) }));
       return { method: "submit_typed_data", messages };
@@ -2247,6 +2285,11 @@ export function describeChange(change: RuleChange, context: DescribeContext): { 
       ],
     };
   }
+  if ("SetTypedDataAppData" in change) {
+    const { role, app_data } = change.SetTypedDataAppData;
+    if (!app_data.length) return { title: `Let role ${role}'s CoW orders carry any appData`, details: [] };
+    return { title: `Let role ${role}'s CoW orders carry only ${app_data.length} appData hash${app_data.length > 1 ? "es" : ""}`, details: app_data.map((hash) => hexOf(hash)) };
+  }
   if ("SetHyperliquidPermission" in change) {
     const { role, permission } = change.SetHyperliquidPermission;
     if (!permission) return { title: `Remove role ${role}'s Hyperliquid rights`, details: [] };
@@ -2274,6 +2317,10 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "unpause") return { title: "Resume operations", details: [] };
   if (call.method === "queue_rule_change") return describeChange(call.change, context);
   if (call.method === "submit_transactions") return describeDaoTransactions(call.transactions, context);
+  if (call.method === "co_sign_held") return { title: `Co-sign the held operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough: it then starts once its role's delay has passed."] };
+  if (call.method === "co_sign") return { title: `Co-sign the operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough."] };
+  if (call.method === "veto_rule_change") return { title: `Veto the rule change ${hexOf(call.queueId)}`, details: ["It will not apply."] };
+  if (call.method === "submit_known_typed_data") return { title: `Sign ${call.messages.length} EIP-712 message${call.messages.length > 1 ? "s" : ""} after the rule delay`, details: call.messages.map(knownTypedDataText) };
   if (call.method === "revoke_typed_data") return { title: `Revoke the signatures ${call.member} may still use`, details: ["Its CoW orders get a cancellation signed by the account; its Permit2 approvals are listed for a lockdown. One owner is enough."] };
   if (call.method === "suspend_member") return { title: `Suspend ${call.member} in ${call.role}`, details: ["At once: one owner is enough. Giving the role back needs the owners and the rule delay."] };
   if (call.method === "submit_typed_data") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (EIP-712) with the account's EVM address`, details: [...call.messages.map((message) => `digest of domain ${base64Hex(message.domainSeparator).slice(0, 18)}… and struct ${base64Hex(message.structHash).slice(0, 18)}…`), "Signed after the veto window, outside any role."] };
