@@ -35,6 +35,7 @@ import { NearClient } from "./near.js";
 import { RegistryService } from "./registry-db.js";
 import { PaymentService } from "./payments.js";
 import { OmniRolesError, OmniRolesService } from "./omniroles.js";
+import { ownerTransactionView } from "./owner-transactions.js";
 import { ApiError } from "./public-api/errors.js";
 import { BASE_SEPOLIA, describeDaoTransactions } from "@euthyna/sdk/roles";
 import { vaultNotices } from "./vault-notices.js";
@@ -360,6 +361,21 @@ const app = createApp({
         if (error instanceof OmniRolesError) throw new ApiError(error.status, error.code, error.message);
         throw error;
       }
+    },
+    async ownerTransactions(vault, chain, before, limit) {
+      const method = chain === "solana" ? "list_owner_solana_transactions" : "list_owner_near_transactions";
+      // A vault from before these methods has none.
+      const list = await near.viewFunction<Array<Record<string, unknown>>>(vault, method, { before, limit: Math.min(limit, 50) }).catch((error: unknown) => {
+        if (/MethodNotFound|MethodResolveError/.test(String(error))) return [];
+        throw error;
+      });
+      return list.map((item) => ownerTransactionView(chain, item));
+    },
+    async ownerTransactionsSupported(vault) {
+      return await near.viewFunction(vault, "list_owner_near_transactions", { limit: 1 }).then(() => true, (error: unknown) => {
+        if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;
+        throw error;
+      });
     },
     vaultVersions: cachedVaultVersions(() => near.viewFunction<Array<{ code_hash: string; size: number; notes: string; published_at_ns: string }>>(env.NOMOS_ID, "versions")),
     limiter: new QuotaRateLimiter(quota, "integrator", 600, 60_000),

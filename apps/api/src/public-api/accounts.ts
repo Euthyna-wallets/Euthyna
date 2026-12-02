@@ -41,7 +41,7 @@ const STATUSES = new Set(["creating", "active", "paused", "failed"]);
 const CREATING = new Set(["wallet_pending"]);
 
 /** A wallet as the vault holds it: requested (no address yet) or derived. */
-export type VaultWallet = { network: string; chain_id: number | null; address: string | null };
+export type VaultWallet = { network: string; chain_id: number | null; address: string | null; label?: string | null };
 /** The vault's wallets on the chains Euthyna follows; null when the vault could not be read. */
 export type WalletReader = (vault: string) => Promise<VaultWallet[] | null>;
 
@@ -71,7 +71,7 @@ export function accountView(row: TreasuryRow, network: ServerNetwork, codeHash: 
     code_hash: codeHash,
     // Each wallet's address is derived by NEAR MPC and read from the vault, never kept here.
     wallets: wallets
-      ? [near, ...wallets.map((wallet) => ({ ...wallet, label: null, status: wallet.address ? ("active" as const) : ("requested" as const) }))]
+      ? [near, ...wallets.map((wallet) => ({ ...wallet, label: wallet.label ?? null, status: wallet.address ? ("active" as const) : ("requested" as const) }))]
       : [near, ...(base ? [{ network: base, chain_id: row.baseChainId, address: null, label: null, status: "requested" as const }] : [])],
     created_at: row.createdAt.toISOString(),
   };

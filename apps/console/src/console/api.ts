@@ -1,3 +1,4 @@
+import type { NearTransactionInput } from "./dapp-chains.js";
 import type { RegistryEntry } from "@euthyna/sdk/protocols";
 /**
  * The public API (api/openapi.yaml) as the console reaches it: under `/v1/console/api`, with the
@@ -36,6 +37,10 @@ export type Account = {
   wallets: { network: string; chain_id: number | null; address: string | null; label: string | null; status: "requested" | "active" }[];
   created_at: string;
 };
+
+type OwnerTransaction = { sequence: number; state: "scheduled" | "signing" | "signed"; execute_after: string; expires_at: string; signed_at: string | null; signed_transaction: string | null };
+export type OwnerSolanaTransaction = OwnerTransaction & { message: string; signature: string | null };
+export type OwnerNearTransaction = OwnerTransaction & { receiver_id: string; actions: NearTransactionInput["actions"]; nonce: string | null; hash: string | null };
 
 export type Action = {
   id: string;
@@ -201,6 +206,16 @@ export const consoleApi = {
   /** What a dApp asks of the account's EVM wallet (WalletConnect), as an owner action. */
   proposeTransactions: (accountId: string, body: { title?: string; transactions: Array<{ network: string; to: string; value?: string; data?: string; gas?: string }> }) =>
     call<Action>(`/accounts/${enc(accountId)}/transactions`, { method: "POST", body: json(body), idempotent: true }),
+  /** What a Solana dApp asks the account to sign (base64 transactions), as an owner action. */
+  proposeSolanaTransactions: (accountId: string, body: { title?: string; transactions: Array<{ transaction: string }> }) =>
+    call<Action>(`/accounts/${enc(accountId)}/solana-transactions`, { method: "POST", body: json(body), idempotent: true }),
+  solanaTransactions: (accountId: string) => call<{ data: OwnerSolanaTransaction[] }>(`/accounts/${enc(accountId)}/solana-transactions?limit=20`),
+  /** What a NEAR dApp asks the account's NEAR address for apps to sign, as an owner action. */
+  proposeNearTransactions: (accountId: string, body: { title?: string; transactions: NearTransactionInput[] }) =>
+    call<Action>(`/accounts/${enc(accountId)}/near-transactions`, { method: "POST", body: json(body), idempotent: true }),
+  nearTransactions: (accountId: string) => call<{ data: OwnerNearTransaction[] }>(`/accounts/${enc(accountId)}/near-transactions?limit=20`),
+  /** Ask the owners for a wallet: `near` is the account's NEAR address for apps. */
+  requestWallet: (accountId: string, network: string) => call<Action>(`/accounts/${enc(accountId)}/wallets`, { method: "POST", body: json({ network }), idempotent: true }),
   upgradeVault: (accountId: string, codeHash: string) => call<Action>(`/accounts/${enc(accountId)}/version`, { method: "PUT", body: json({ code_hash: codeHash }), idempotent: true }),
   /** The protocol registry: this server's network (`own`), or every network's. */
   protocols: (scope: "own" | "all" = "own") => call<{ data: RegistryEntry[] }>(scope === "all" ? "/protocols?network=all" : "/protocols"),

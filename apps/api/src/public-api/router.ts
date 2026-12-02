@@ -8,11 +8,12 @@ import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
 import type { RoleDirectory } from "./roles.js";
 import { createAgentSchema, type PublicAgents } from "./agents.js";
-import { createAccountSchema, creationRequestSchema, walletCalls, type AccountCreation } from "./account-creation.js";
+import { createAccountSchema, creationRequestSchema, NEAR_APPS_LABEL, walletCalls, type AccountCreation } from "./account-creation.js";
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
-import type { DaoTransactionDraft } from "@euthyna/sdk/roles";
+import { describeNearTransactions, describeSolanaTransactions, type DaoTransactionDraft } from "@euthyna/sdk/roles";
+import { base58Encode } from "@euthyna/sdk/solana";
 import { type AccountBank, beneficiarySchema, onboardingSchema } from "./bank.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
@@ -45,6 +46,10 @@ export interface PublicApiDependencies {
    * wallet), with their description in clear. Absent: this server builds none.
    */
   transactionDrafts?: (vault: string, transactions: EvmTransactionInput[]) => Promise<{ drafts: DaoTransactionDraft[]; title: string; details: string[] }>;
+  /** The owners' Solana or NEAR transactions as the vault keeps them, newest first. */
+  ownerTransactions?: (vault: string, chain: "solana" | "near", before: number | null, limit: number) => Promise<Array<Record<string, unknown>>>;
+  /** Whether the vault's version takes owners' Solana and NEAR transactions; absent: not checked. */
+  ownerTransactionsSupported?: (vault: string) => Promise<boolean>;
   limiter: RateLimiter;
   now?: () => Date;
 }
@@ -167,6 +172,41 @@ const ownerProofSchema = z.object({
   }
   return parsed.data;
 });
+
+/** A Solana compact-u16 at `at`: its value and length, or null. */
+function compactU16(bytes: Uint8Array, at: number): [number, number] | null {
+  let value = 0;
+  for (let i = 0; i < 3; i++) {
+    const byte = bytes[at + i];
+    if (byte === undefined) return null;
+    value |= (byte & 0x7f) << (7 * i);
+    if ((byte & 0x80) === 0) return [value, i + 1];
+  }
+  return null;
+}
+
+/** The message of a Solana transaction as wallets get it: its signatures (a count, 64 bytes each), then the message. */
+export function solanaMessageOf(wire: Uint8Array): Uint8Array | null {
+  const count = compactU16(wire, 0);
+  if (!count) return null;
+  const start = count[1] + 64 * count[0];
+  return wire.length > start ? wire.subarray(start) : null;
+}
+
+/** Why the vault would refuse this message from the account's Solana address, or null. */
+export function solanaPayerProblem(message: Uint8Array, address: string): string | null {
+  if (message.length > 1232 - 65) return "too large";
+  let at = 0;
+  if (message[0] === 0x80) at = 1;
+  else if ((message[0] ?? 0) & 0x80) return "an unsupported message version";
+  if (message[at] !== 1) return "it must have one signer, the account's Solana address";
+  at += 3;
+  const count = compactU16(message, at);
+  if (!count || count[0] === 0 || message.length < at + count[1] + 32 * count[0] + 32) return "not a Solana message";
+  at += count[1];
+  if (base58Encode(Array.from(message.subarray(at, at + 32))) !== address) return "its fee payer must be the account's Solana address";
+  return null;
+}
 
 const limit = (value: string | undefined) => {
   if (value === undefined) return 30;
@@ -309,6 +349,23 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       if (!action) throw new ApiError(404, "not_found", "No such account");
       return { status: 202, body: action };
     });
+  /** Owners would sign for nothing on a vault from before these methods: they move it first. */
+  const requireOwnerTransactions = async (vault: string) => {
+    if (deps.ownerTransactionsSupported && !(await deps.ownerTransactionsSupported(vault))) {
+      throw new ApiError(409, "vault_outdated", "This account's vault version does not sign Solana or NEAR transactions for apps: move it to the latest version first (PUT /v1/accounts/{account_id}/version)");
+    }
+  };
+  const ownerTransactionList = async (context: PublicContext, chain: "solana" | "near") => {
+    if (!deps.ownerTransactions) throw new ApiError(503, "unavailable", "This server reads no vault");
+    const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such account");
+    const cursor = context.req.query("cursor");
+    if (cursor !== undefined && !/^[1-9][0-9]{0,15}$/.test(cursor)) throw new ApiError(400, "invalid_request", "cursor: a sequence number");
+    const size = limit(context.req.query("limit"));
+    const data = await deps.ownerTransactions(account.vault, chain, cursor ? Number(cursor) : null, size);
+    const last = data.at(-1) as { sequence?: number } | undefined;
+    return context.json({ data, next_cursor: data.length === size && last?.sequence && last.sequence > 1 ? String(last.sequence) : null });
+  };
   const agentAccount = async (context: PublicContext) => {
     const account = await actions().agentAccount(context.get("integrator").organizationId, context.req.param("account_id") ?? "", context.req.param("agent_id") ?? "");
     if (!account) throw new ApiError(404, "not_found", "No such agent on this account");
@@ -451,6 +508,74 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       return { kind: "account.transactions", summary: body.title ? `${body.title}: ${title}`.slice(0, 200) : title, calls: [{ method: "submit_transactions", transactions: drafts }] };
     }));
 
+  // What a Solana dApp asks the account to sign: the transaction as WalletConnect gives it (base64),
+  // its fee payer and only signer the account's Solana address. Signed with a fresh blockhash.
+  app.post("/accounts/:account_id/solana-transactions", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const body = parse(raw, z.strictObject({
+        transactions: z.array(z.strictObject({ transaction: z.string().regex(/^[A-Za-z0-9+/]+={0,2}$/).max(2_000) })).min(1).max(10),
+        title: z.string().trim().min(1).max(120).optional(),
+      }));
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      const wallet = account.wallets.find((item) => item.network.startsWith("solana:") && item.address);
+      if (!wallet?.address) throw new ApiError(409, "wallet_missing", "The account has no Solana address yet");
+      await requireOwnerTransactions(account.vault);
+      const messages = body.transactions.map((item, index) => {
+        const message = solanaMessageOf(Buffer.from(item.transaction, "base64"));
+        const problem = message ? solanaPayerProblem(message, wallet.address!) : "not a Solana transaction";
+        if (problem) throw new ApiError(400, "invalid_request", `transactions[${index}]: ${problem}`);
+        return Buffer.from(message!).toString("base64");
+      });
+      const { title, details } = describeSolanaTransactions(messages);
+      return { kind: "account.solana_transactions", summary: (body.title ? `${body.title}: ${title}` : `${title} (${details[0]})`).slice(0, 200), calls: [{ method: "submit_solana_transactions", messages }] };
+    }));
+  app.get("/accounts/:account_id/solana-transactions", right("read"), (context) => ownerTransactionList(context, "solana"));
+
+  // What a NEAR dApp asks the account to sign from its NEAR address for apps: function calls and
+  // transfers. The vault writes the transaction (signer, nonce, block hash) when it signs it.
+  const nearAction = z.discriminatedUnion("type", [
+    z.strictObject({
+      type: z.literal("FunctionCall"),
+      method_name: z.string().min(1).max(256),
+      args: z.string().regex(/^[A-Za-z0-9+/]*={0,2}$/).max(22_000),
+      gas: z.string().regex(/^[1-9][0-9]{0,14}$/),
+      deposit: z.string().regex(/^(0|[1-9][0-9]{0,38})$/),
+    }),
+    z.strictObject({ type: z.literal("Transfer"), deposit: z.string().regex(/^(0|[1-9][0-9]{0,38})$/) }),
+  ]);
+  app.post("/accounts/:account_id/near-transactions", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const body = parse(raw, z.strictObject({
+        transactions: z.array(z.strictObject({
+          receiver_id: z.string().regex(/^(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/).min(2).max(64),
+          actions: z.array(nearAction).min(1).max(16),
+        })).min(1).max(10),
+        title: z.string().trim().min(1).max(120).optional(),
+      }));
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      if (!account.wallets.some((item) => item.network.startsWith("near:") && item.label === NEAR_APPS_LABEL && item.address)) {
+        throw new ApiError(409, "wallet_missing", "The account has no NEAR address for apps yet (POST /accounts/{account_id}/wallets with network near)");
+      }
+      await requireOwnerTransactions(account.vault);
+      const transactions = body.transactions.map((transaction) => ({
+        receiverId: transaction.receiver_id,
+        actions: transaction.actions.map((action) => action.type === "Transfer"
+          ? { type: "Transfer" as const, deposit: action.deposit }
+          : { type: "FunctionCall" as const, methodName: action.method_name, args: action.args, gas: action.gas, deposit: action.deposit }),
+      }));
+      for (const [index, transaction] of transactions.entries()) {
+        const gas = transaction.actions.reduce((sum, action) => sum + (action.type === "FunctionCall" ? BigInt(action.gas) : 0n), 0n);
+        if (gas > 300_000_000_000_000n) throw new ApiError(400, "invalid_request", `transactions[${index}]: more than 300 Tgas`);
+        const args = transaction.actions.reduce((sum, action) => sum + (action.type === "FunctionCall" ? Buffer.from(action.args, "base64").length : 0), 0);
+        if (args > 16 * 1024) throw new ApiError(400, "invalid_request", `transactions[${index}]: arguments over 16 KiB`);
+      }
+      const { title } = describeNearTransactions(transactions);
+      return { kind: "account.near_transactions", summary: (body.title ? `${body.title}: ${title}` : title).slice(0, 200), calls: [{ method: "submit_near_transactions", transactions }] };
+    }));
+  app.get("/accounts/:account_id/near-transactions", right("read"), (context) => ownerTransactionList(context, "near"));
+
   // Moves the account's vault to a published version: an owner action like any rule change, behind
   // the rule delay (and the owners' delay while agents decide alone). The vault checks the hash itself.
   app.put("/accounts/:account_id/version", right("admin"), (context) =>
@@ -501,6 +626,13 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   app.post("/accounts/:account_id/wallets", right("admin"), (context) =>
     decide(context, async (raw, base) => {
       const { network } = parse(raw, z.strictObject({ network: z.string().min(1).max(64) }));
+      // The vault is the account's NEAR wallet; what is asked for is its NEAR address for apps.
+      if (resolveNetwork(network, creation().network).startsWith("near:")) {
+        const account = await deps.accounts.get(base.organizationId, base.accountId);
+        if (!account) return null;
+        await requireOwnerTransactions(account.vault);
+        return actions().create({ ...base, kind: "wallet.request", summary: "Request the account's NEAR address for apps", calls: [{ method: "request_near_wallet" }] });
+      }
       const calls = walletCalls([network], creation().network, creation().evmChains);
       if (calls.length === 0) throw new ApiError(409, "wallet_exists", `The account's vault is its wallet on ${resolveNetwork(network, creation().network)}`);
       return actions().create({ ...base, kind: "wallet.request", summary: `Request the wallet on ${resolveNetwork(network, creation().network)}`, calls });

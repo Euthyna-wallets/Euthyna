@@ -66,6 +66,7 @@ import {
 import { BASE_SEPOLIA_UNISWAP, describeSealedProposal, SEALED_SELL, sealedCancelKind, sealedOrderKind, type SealedSell } from "@euthyna/sdk";
 import bs58 from "bs58";
 import { base58Encode, cardAccountIdOf, SOLANA_DEVNET, solanaRpc } from "@euthyna/sdk";
+import { OwnerTransactions } from "./owner-transactions.js";
 import { vaultLogs, type VaultLog, type VaultLogStore } from "./chain-activity.js";
 import { usdPrices, usdValue } from "./prices.js";
 import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseUnits, type Hex, type PublicClient } from "viem";
@@ -564,13 +565,16 @@ export class OmniRolesService {
   private readonly settledPayouts = new Map<string, BankPayout>();
   /** Rules the vault refused for now, and when to try each again. */
   private readonly refusedRules = new Map<string, { tries: number; retryAt: number }>();
+  private readonly ownerTransactions: OwnerTransactions;
 
   constructor(
     private readonly prisma: PrismaClient,
     private readonly near: NearClient,
     private readonly config: OmniRolesConfig,
     private readonly chain: OmniRolesChain = new RpcOmniRolesChain(config.baseRpcUrl, config.extraRpcUrls),
-  ) {}
+  ) {
+    this.ownerTransactions = new OwnerTransactions(near, solanaRpc(config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl));
+  }
 
   // -------------------------------------------------------------------------
   // Treasury creation
@@ -1948,6 +1952,11 @@ export class OmniRolesService {
     if (hashes.length) this.ruleFacts.delete(treasury.vaultAccountId);
     const dao = await this.startDaoTransactions(organizationId, treasury);
     hashes.push(...dao.hashes);
+    const owned = await this.ownerTransactions.follow(treasury.vaultAccountId).catch((error: unknown) => {
+      console.warn(`owner transactions of ${treasury.vaultAccountId} not followed yet: ${String(error).match(/ERR_[A-Z_]+/)?.[0] ?? String(error).slice(0, 120)}`);
+      return { hashes: [] as string[], nextDueNs: [nowNs() + BUSY_RECHECK_NS] };
+    });
+    hashes.push(...owned.hashes);
     const orders = await this.runStandingOrders(treasury.vaultAccountId);
     hashes.push(...orders.hashes);
     const follow = await this.followBankSigner(treasury.vaultAccountId);
@@ -1965,6 +1974,7 @@ export class OmniRolesService {
     const waitingNs = [
       ...queued.filter((rule) => BigInt(rule.execute_after_ns) > now).map((rule) => BigInt(rule.execute_after_ns)),
       ...dao.nextDueNs,
+      ...owned.nextDueNs,
       ...orders.nextDueNs,
       ...follow.nextDueNs,
       ...(banking && bankActive ? [nowNs() + BANK_RECHECK_NS] : []),

@@ -10,6 +10,7 @@ import {
   compileRole,
   councilPolicy,
   decodeVaultCalls,
+  solanaMessagePrograms,
   describePolicyChange,
   describeSharesProposal,
   formatNear,
@@ -169,6 +170,54 @@ describe("DAO proposals", () => {
     expect(decoded).toEqual(calls);
     expect(decodeVaultCalls(args.proposal.kind, "other.testnet")).toBeNull();
     expect(describeVaultCall(decoded![0]!, { profile: BASE_SEPOLIA }).title).toBe("Create the company wallet on Base Sepolia");
+  });
+});
+
+describe("owners' Solana and NEAR transactions", () => {
+  // A legacy message: the payer, a recipient, the System program; one transfer of 1000 lamports.
+  const payer = new Uint8Array(32).fill(7);
+  const recipient = new Uint8Array(32).fill(8);
+  const message = Uint8Array.from([
+    1, 0, 1, 3, ...payer, ...recipient, ...new Uint8Array(32), ...new Uint8Array(32).fill(9),
+    1, 2, 2, 0, 1, 12, 2, 0, 0, 0, 0xe8, 0x03, 0, 0, 0, 0, 0, 0,
+  ]);
+
+  it("names the programs a message calls, legacy or v0", () => {
+    expect(solanaMessagePrograms(message)).toEqual(["System"]);
+    expect(solanaMessagePrograms(Uint8Array.from([0x80, ...message, 0]))).toEqual(["System"]);
+    expect(solanaMessagePrograms(message.subarray(0, 60))).toBeNull();
+  });
+
+  it("round-trips the calls and spells them out", () => {
+    const calls = [
+      { method: "request_near_wallet" as const },
+      { method: "submit_solana_transactions" as const, messages: [btoa(String.fromCharCode(...message))] },
+      {
+        method: "submit_near_transactions" as const,
+        transactions: [{
+          receiverId: "wrap.testnet",
+          actions: [
+            { type: "FunctionCall" as const, methodName: "near_deposit", args: btoa("{}"), gas: "30000000000000", deposit: "1000000000000000000000000" },
+            { type: "Transfer" as const, deposit: "500000000000000000000000" },
+          ],
+        }],
+      },
+    ];
+    const args = proposalArgs("acme-v.testnet", "dApp", calls);
+    const near = JSON.parse(atob(args.proposal.kind.FunctionCall.actions[2]!.args)) as unknown;
+    expect(near).toEqual({ transactions: [{ receiver_id: "wrap.testnet", actions: [
+      { FunctionCall: { method_name: "near_deposit", args: btoa("{}"), gas: "30000000000000", deposit: "1000000000000000000000000" } },
+      { Transfer: { deposit: "500000000000000000000000" } },
+    ] }] });
+    const decoded = decodeVaultCalls(args.proposal.kind, "acme-v.testnet");
+    expect(decoded).toEqual(calls);
+    expect(describeVaultCall(decoded![1]!, { profile: BASE_SEPOLIA }).details[0]).toBe("calls System (150 bytes)");
+    expect(describeVaultCall(decoded![2]!, { profile: BASE_SEPOLIA }).details).toEqual([
+      "To wrap.testnet",
+      "  · call near_deposit, attaching 1 NEAR (30 Tgas)",
+      "  · send 0.5 NEAR",
+      "Signed after the veto window, outside any role.",
+    ]);
   });
 });
 

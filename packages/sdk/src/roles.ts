@@ -1253,10 +1253,27 @@ export type VaultCall =
   | { method: "request_solana_wallet" }
   | { method: "pause" | "unpause" }
   | { method: "submit_transactions"; transactions: DaoTransactionDraft[] }
+  /** The account's NEAR address for dApps: an implicit account whose key NEAR MPC derives. */
+  | { method: "request_near_wallet" }
+  /** Solana messages (base64) from the account's Solana address, signed after the rule delay. */
+  | { method: "submit_solana_transactions"; messages: string[] }
+  /** NEAR transactions from the account's NEAR address, signed after the rule delay. */
+  | { method: "submit_near_transactions"; transactions: NearTransactionDraft[] }
   /** The DAO hands the vault over to owners' keys: the vault becomes its own multisig. */
   | { method: "adopt_owners"; owners: { owners: string[]; threshold: number } };
 
 const DAO_TRANSACTIONS_GAS = "100000000000000"; // 100 Tgas
+
+/** A NEAR action the account may sign for a dApp: a function call or a transfer, nothing else. */
+export type NearActionDraft =
+  | { type: "FunctionCall"; methodName: string; /** base64 */ args: string; gas: string; deposit: string }
+  | { type: "Transfer"; deposit: string };
+export type NearTransactionDraft = { receiverId: string; actions: NearActionDraft[] };
+
+const nearActionArgs = (action: NearActionDraft) =>
+  action.type === "FunctionCall"
+    ? { FunctionCall: { method_name: action.methodName, args: action.args, gas: action.gas, deposit: action.deposit } }
+    : { Transfer: { deposit: action.deposit } };
 
 const bytesOf = (hex: Hex): number[] => Array.from(toBytes(hex));
 const hexOfBytes = (bytes: number[]): Hex => toHex(Uint8Array.from(bytes));
@@ -1282,12 +1299,18 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
               max_priority_fee_per_gas: transaction.maxPriorityFeePerGas,
             })),
           }
-          : {};
+          : call.method === "submit_solana_transactions"
+            ? { messages: call.messages }
+            : call.method === "submit_near_transactions"
+              ? { transactions: call.transactions.map((transaction) => ({ receiver_id: transaction.receiverId, actions: transaction.actions.map(nearActionArgs) })) }
+              : {};
     return {
       method_name: call.method,
       args: btoa(JSON.stringify(args)),
       deposit: "0",
-      gas: call.method === "request_wallet" || call.method === "request_solana_wallet" ? WALLET_GAS : call.method === "submit_transactions" ? DAO_TRANSACTIONS_GAS : RULE_GAS,
+      gas: call.method === "request_wallet" || call.method === "request_solana_wallet" || call.method === "request_near_wallet"
+        ? WALLET_GAS
+        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" ? DAO_TRANSACTIONS_GAS : RULE_GAS,
     };
   });
   return {
@@ -1710,6 +1733,17 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "queue_rule_change") return { method: "queue_rule_change", change: args.change as RuleChange };
     if (action.method_name === "request_wallet") return { method: "request_wallet", chainId: Number(args.chain_id) };
     if (action.method_name === "request_solana_wallet") return { method: "request_solana_wallet" };
+    if (action.method_name === "request_near_wallet") return { method: "request_near_wallet" };
+    if (action.method_name === "submit_solana_transactions") return { method: "submit_solana_transactions", messages: (args.messages as string[]).map(String) };
+    if (action.method_name === "submit_near_transactions") {
+      const transactions = (args.transactions as Array<{ receiver_id: string; actions: Array<Record<string, Record<string, string>>> }>).map((transaction) => ({
+        receiverId: transaction.receiver_id,
+        actions: transaction.actions.map((action): NearActionDraft => action.FunctionCall
+          ? { type: "FunctionCall", methodName: action.FunctionCall.method_name!, args: action.FunctionCall.args!, gas: String(action.FunctionCall.gas), deposit: String(action.FunctionCall.deposit) }
+          : { type: "Transfer", deposit: String(action.Transfer!.deposit) }),
+      }));
+      return { method: "submit_near_transactions", transactions };
+    }
     if (action.method_name === "pause" || action.method_name === "unpause") return { method: action.method_name };
     if (action.method_name === "adopt_owners") return { method: "adopt_owners", owners: args.owners as { owners: string[]; threshold: number } };
     if (action.method_name === "submit_transactions") {
@@ -2159,8 +2193,96 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "unpause") return { title: "Resume operations", details: [] };
   if (call.method === "queue_rule_change") return describeChange(call.change, context);
   if (call.method === "submit_transactions") return describeDaoTransactions(call.transactions, context);
+  if (call.method === "request_near_wallet") return { title: "Create the account's NEAR address for apps", details: ["An implicit account whose key NEAR MPC derives; nobody holds it."] };
+  if (call.method === "submit_solana_transactions") return describeSolanaTransactions(call.messages);
+  if (call.method === "submit_near_transactions") return describeNearTransactions(call.transactions);
   if (call.method === "adopt_owners") return { title: "Hand the vault over to its owners' keys (the vault becomes its own multisig)", details: [`${call.owners.threshold} of ${call.owners.owners.length} decide: ${call.owners.owners.join(", ")}`] };
   return { title: "Unknown vault call", details: [] };
+}
+
+const YOCTO_PER_NEAR = 10n ** 24n;
+function nearAmount(yocto: string): string {
+  const value = BigInt(yocto);
+  const whole = value / YOCTO_PER_NEAR;
+  const fraction = (value % YOCTO_PER_NEAR).toString().padStart(24, "0").replace(/0+$/, "");
+  return `${whole}${fraction ? `.${fraction}` : ""} NEAR`;
+}
+
+/** NEAR transactions voted outside any role: each call and transfer, as it will be signed. */
+export function describeNearTransactions(transactions: NearTransactionDraft[]): { title: string; details: string[] } {
+  const details = transactions.flatMap((transaction, index) => [
+    `${transactions.length > 1 ? `${index + 1}. ` : ""}To ${transaction.receiverId}`,
+    ...transaction.actions.map((action) => action.type === "Transfer"
+      ? `  · send ${nearAmount(action.deposit)}`
+      : `  · call ${action.methodName}${BigInt(action.deposit) > 0n ? `, attaching ${nearAmount(action.deposit)}` : ""} (${Number(BigInt(action.gas) / 10n ** 12n)} Tgas)`),
+  ]);
+  return {
+    title: `Send ${transactions.length === 1 ? "a transaction" : `${transactions.length} transactions`} from the account's NEAR address`,
+    details: [...details, "Signed after the veto window, outside any role."],
+  };
+}
+
+const SOLANA_PROGRAMS: Record<string, string> = {
+  "11111111111111111111111111111111": "System",
+  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA: "Token",
+  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb: "Token-2022",
+  ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL: "Associated token account",
+  ComputeBudget111111111111111111111111111111: "Compute budget",
+  JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: "Jupiter",
+};
+
+/**
+ * The programs a Solana message calls (legacy or v0), in order; null when it cannot be read. An
+ * account from an address lookup table shows as its position.
+ */
+export function solanaMessagePrograms(message: Uint8Array): string[] | null {
+  let at = message[0] === 0x80 ? 1 : 0;
+  const compact = (): number | null => {
+    let value = 0;
+    for (let i = 0; i < 3; i++) {
+      const byte = message[at++];
+      if (byte === undefined) return null;
+      value |= (byte & 0x7f) << (7 * i);
+      if ((byte & 0x80) === 0) return value;
+    }
+    return null;
+  };
+  at += 3;
+  const count = compact();
+  if (count === null || message.length < at + 32 * count + 32) return null;
+  const keys = Array.from({ length: count }, (_, index) => base58Encode(Array.from(message.subarray(at + 32 * index, at + 32 * index + 32))));
+  at += 32 * count + 32;
+  const instructions = compact();
+  if (instructions === null) return null;
+  const programs: string[] = [];
+  for (let i = 0; i < instructions; i++) {
+    const program = message[at++];
+    const accounts = compact();
+    if (program === undefined || accounts === null) return null;
+    at += accounts;
+    const length = compact();
+    if (length === null) return null;
+    at += length;
+    if (at > message.length) return null;
+    const key = keys[program];
+    programs.push(key ? SOLANA_PROGRAMS[key] ?? key : `lookup account ${program - count}`);
+  }
+  return programs;
+}
+
+/** Solana messages voted outside any role: signed exactly as given, with a fresh blockhash. */
+export function describeSolanaTransactions(messages: string[]): { title: string; details: string[] } {
+  return {
+    title: `Send ${messages.length === 1 ? "a transaction" : `${messages.length} transactions`} from the account's Solana address`,
+    details: [
+      ...messages.map((message, index) => {
+        const bytes = Uint8Array.from(atob(message), (c) => c.charCodeAt(0));
+        const programs = solanaMessagePrograms(bytes);
+        return `${messages.length > 1 ? `${index + 1}. ` : ""}${programs ? `calls ${programs.join(", ")}` : "a message that cannot be read"} (${bytes.length} bytes)`;
+      }),
+      "Signed after the veto window, outside any role, as the app built it, with a fresh blockhash.",
+    ],
+  };
 }
 
 /** Public contracts the console recognises in proposals (lowercase address → name). */
