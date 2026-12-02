@@ -7,8 +7,8 @@
 //! Velocity is spent at once. Above a threshold, the operation is stored and held: nothing is signed
 //! or called until a member of the co-signer role co-signs it (`co_sign_held`) and/or the role's
 //! delay has passed, then anyone starts it (`release_held`) while its member is still active and
-//! the vault not paused. A held operation not released within a day is dropped; its budget stays
-//! spent (fail safe).
+//! the vault not paused. A held operation not released within a day is dropped, and what it
+//! reserved or spent is given back (version 14).
 //!
 //! A Solana message carries a blockhash that lasts about a minute: one held longer is given a fresh
 //! blockhash when it is released, as the owners' Solana transactions are.
@@ -130,6 +130,17 @@ impl Vault {
         require!(hold.cosigned_by.is_none(), "ERR_ALREADY_COSIGNED");
         let cosigner = env::predecessor_account_id();
         require!(cosigner != hold.member, "ERR_SELF_COSIGN");
+        // The owners of a vault that is its own multisig co-sign by an owner action (`owner_act`
+        // asks one owner who is a person): EVM, Solana or passkey owners have no NEAR account.
+        if self.is_owners_call(&cosigner) {
+            hold.cosigned_by = Some(cosigner.clone());
+            write_hold(&hold);
+            env::log_str(&format!(
+                "OMNIROLES_HELD_COSIGNED:{}:{cosigner}",
+                hex::encode(op_id)
+            ));
+            return;
+        }
         if let Some(own) = self.memberships.get(&MembershipKey {
             role: hold.role.clone(),
             member: cosigner.clone(),
@@ -215,11 +226,34 @@ impl Vault {
             "ERR_HOLD_NOT_EXPIRED"
         );
         remove_hold(&op_id);
+        // What the operation reserved or spent is given back: it never started.
+        match hold.kind {
+            HeldKind::TypedData => self.drop_held_typed_data(op_id),
+            HeldKind::Hyperliquid => self.drop_held_hyperliquid(op_id),
+            HeldKind::NearTransfer => self.drop_held_near_transfer(op_id),
+            HeldKind::NearCall { .. } => self.drop_held_near_call(op_id),
+            HeldKind::Solana => self.drop_held_solana(op_id),
+            HeldKind::SolanaProgram => self.drop_held_solana_program(op_id),
+        }
         env::log_str(&format!("OMNIROLES_HELD_EXPIRED:{}", hex::encode(op_id)));
     }
 }
 
 impl Vault {
+    /// The owners of a vault that is its own multisig, acting through `owner_act`.
+    pub(crate) fn is_owners_call(&self, caller: &AccountId) -> bool {
+        *caller == self.owner_id && self.owner_id == env::current_account_id()
+    }
+
+    /// Gives back budgets an operation spent (EIP-712, Hyperliquid: spent when signed).
+    pub(crate) fn refund_spent(&mut self, consumptions: &[AllowanceConsumption]) {
+        for consumption in consumptions {
+            if let Some(budget) = self.allowances.get_mut(&consumption.key) {
+                budget.balance = U128(budget.balance.0.saturating_add(consumption.amount.0));
+            }
+        }
+    }
+
     /// Velocity (spent at once), then whether the operation must wait for a co-signature or a delay.
     pub(crate) fn gate(
         &mut self,

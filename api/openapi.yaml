@@ -993,6 +993,12 @@ paths:
         the account's EVM key (the same address on every EVM chain). Message
         signatures (`personal_sign`) stay refused. Needs a vault version that signs
         them (`vault_outdated`).
+
+        From vault version 14, a Permit2 `PermitSingle`, a CoW `Order` paid to
+        the account or an EIP-2612 `Permit` by the account, typed as their
+        standards type them, is written by the vault itself from its fields
+        (`submit_known_typed_data`), and the owners' wallets show it in words
+        instead of two hashes.
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1911,9 +1917,10 @@ paths:
         From vault version 13 the same action revokes the EIP-712 signatures
         the agent obtained and that may still be used (`revoke_typed_data`,
         one owner too): the vault signs CoW's cancellation of its orders,
-        which Euthyna sends to CoW's orderbook, and names its Permit2
-        approvals for a `lockdown` (see `listLiveSignatures`). CoW's
-        cancellation is soft: the orderbook drops the orders.
+        which Euthyna sends to CoW's orderbook (soft: the orderbook drops
+        them). From version 14 it also writes, and starts at once, the hard
+        revocation from the account: `invalidateOrder` for each order and one
+        Permit2 `lockdown` of its approvals (see `listLiveSignatures`).
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -1951,6 +1958,61 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/LiveSignature'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/held-operations/{op_id}/co-signature:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: op_id
+        in: path
+        required: true
+        schema: { type: string, pattern: '^(0x)?[0-9a-fA-F]{64}$' }
+    post:
+      tags: [Agents]
+      operationId: coSignOperation
+      summary: Co-sign an agent's operation held for a co-signature
+      description: |
+        An owner action that one owner who is a person signs (never an owner
+        that is an agent): the vault records the owners' co-signature
+        (`co_sign_held`, or `co_sign` for an EVM operation) and the operation
+        starts once its role's delay, if any, has passed. Owners with EVM,
+        Solana or passkey keys co-sign this way; a member of the co-signing
+        role with a NEAR account may also call the vault directly. Vault
+        version 14.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+
+  /v1/accounts/{account_id}/rule-changes/{queue_id}/veto:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+      - name: queue_id
+        in: path
+        required: true
+        schema: { type: string, pattern: '^(0x)?[0-9a-fA-F]{64}$' }
+    post:
+      tags: [Owners]
+      operationId: vetoRuleChange
+      summary: Veto a rule change waiting for its delay
+      description: |
+        An owner action at the owners' threshold: the queued change (its `id`
+        in `listRuleChanges`) never applies. Vault version 14.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -3773,6 +3835,8 @@ components:
                   signature or an order. The agent gives the message's fields and the vault
                   writes the EIP-712 message itself. One per role. Agent keys made before it lack
                   the method (`outdated`).
+                  Optional `cowAppData` (vault version 14): the appData hashes the role's
+                  CoW orders may carry, at most 16; absent: any.
 
                   `bank-payout`: pay the account's bank payees (`POST .../bank/payees`) in euros,
                   with a required `budget` (`amount` in EUR, `periodDays`) and `maxPerPayout` (EUR,

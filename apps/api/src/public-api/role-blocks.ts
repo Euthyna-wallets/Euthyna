@@ -138,6 +138,8 @@ const block = z.discriminatedUnion("kind", [
     permit2Spenders: z.array(evmAddress).max(8).optional(),
     cowBuyTokens: z.array(evmAddress).max(32).optional(),
     maxDurationDays: z.number().positive().max(31),
+    /** CoW orders may carry only these appData hashes (vault version 14); absent: any. */
+    cowAppData: z.array(z.string().regex(/^0x[0-9a-fA-F]{64}$/)).max(16).optional(),
   }),
   z.strictObject({
     kind: z.literal("hyperliquid"),

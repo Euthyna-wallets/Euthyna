@@ -564,7 +564,10 @@ impl Vault {
     }
 
     pub fn veto_rule_change(&mut self, queue_id: QueueId) {
-        self.assert_council();
+        // The council, or the owners of a vault that is its own multisig (at their threshold).
+        if !self.is_owners_call(&env::predecessor_account_id()) {
+            self.assert_council();
+        }
         let mut entry = self
             .rule_changes
             .get(&queue_id)
@@ -799,6 +802,16 @@ impl Vault {
         require!(operation.cosigned_by.is_none(), "ERR_ALREADY_COSIGNED");
         let cosigner = env::predecessor_account_id();
         require!(cosigner != operation.member, "ERR_SELF_COSIGN");
+        // The owners co-sign by an owner action (one owner who is a person, `owner_act`).
+        if self.is_owners_call(&cosigner) {
+            operation.cosigned_by = Some(cosigner.clone());
+            self.operations.insert(op_id, operation);
+            env::log_str(&format!(
+                "OMNIROLES_OPERATION_COSIGNED:{}:{cosigner}",
+                hex::encode(op_id)
+            ));
+            return;
+        }
         let now = env::block_timestamp();
         if let Some(operation_membership) = self.memberships.get(&MembershipKey {
             role: operation.role.clone(),
@@ -934,12 +947,22 @@ impl Vault {
     /// Each one waits for the veto window, then is signed in submission order.
     pub fn submit_transactions(&mut self, transactions: Vec<DaoTransaction>) -> Vec<OperationId> {
         self.assert_owner();
+        self.queue_owner_transactions(transactions, self.rule_delay_ns)
+    }
+
+    /// The owners' EVM transactions, started by the worker once `delay_ns` has passed (the rule
+    /// delay; none for a revocation the vault writes itself).
+    pub(crate) fn queue_owner_transactions(
+        &mut self,
+        transactions: Vec<DaoTransaction>,
+        delay_ns: u64,
+    ) -> Vec<OperationId> {
         require!(
             !transactions.is_empty() && transactions.len() <= MAX_DAO_TRANSACTIONS_PER_PROPOSAL,
             "ERR_DAO_TRANSACTION_COUNT"
         );
         let now = env::block_timestamp();
-        let execute_after = now.saturating_add(self.rule_delay_ns);
+        let execute_after = now.saturating_add(delay_ns);
         let gas_config = Self::dao_gas_config();
         let owner = self.owner_id.clone();
         let mut ids = Vec::with_capacity(transactions.len());
@@ -1825,6 +1848,9 @@ impl Vault {
             RuleChange::SetTypedDataPermission { role, permission } => {
                 typed_roles::set_permission(&role, permission);
             }
+            RuleChange::SetTypedDataAppData { role, app_data } => {
+                typed_roles::set_app_data(&role, app_data);
+            }
             // The registration call is made by `execute_rule_change`.
             RuleChange::NearStorageDeposit { .. } => {}
 
@@ -1969,6 +1995,7 @@ impl Vault {
             | RuleChange::SetSolanaProgramPermissions { role, .. }
             | RuleChange::SetHyperliquidPermission { role, .. }
             | RuleChange::SetTypedDataPermission { role, .. }
+            | RuleChange::SetTypedDataAppData { role, .. }
             | RuleChange::SetBankPermission { role, .. } => Self::validate_role_name(role),
             _ => {}
         }
@@ -2060,6 +2087,10 @@ impl Vault {
                 if let Some(permission) = permission {
                     typed_roles::validate_permission(permission);
                 }
+            }
+            RuleChange::SetTypedDataAppData { role, app_data } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+                require!(app_data.len() <= 16, "ERR_TYPED_APP_DATA");
             }
             RuleChange::NearStorageDeposit { token } => {
                 require!(token != &env::current_account_id(), "ERR_NEAR_SELF");

@@ -181,3 +181,76 @@ export function vaultTypedIntent(raw: unknown): VaultTypedIntent {
   }
   throw new TypedDataRefused("an agent signs Permit2 approvals (PermitSingle) and CoW orders only");
 }
+
+const PERMIT2_TYPES = {
+  PermitDetails: [{ name: "token", type: "address" }, { name: "amount", type: "uint160" }, { name: "expiration", type: "uint48" }, { name: "nonce", type: "uint48" }],
+  PermitSingle: [{ name: "details", type: "PermitDetails" }, { name: "spender", type: "address" }, { name: "sigDeadline", type: "uint256" }],
+} as const;
+const COW_ORDER_TYPES = {
+  Order: [{ name: "sellToken", type: "address" }, { name: "buyToken", type: "address" }, { name: "receiver", type: "address" }, { name: "sellAmount", type: "uint256" }, { name: "buyAmount", type: "uint256" }, { name: "validTo", type: "uint32" }, { name: "appData", type: "bytes32" }, { name: "feeAmount", type: "uint256" }, { name: "kind", type: "string" }, { name: "partiallyFillable", type: "bool" }, { name: "sellTokenBalance", type: "string" }, { name: "buyTokenBalance", type: "string" }],
+} as const;
+const EIP2612_TYPES = {
+  Permit: [{ name: "owner", type: "address" }, { name: "spender", type: "address" }, { name: "value", type: "uint256" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }],
+} as const;
+const U128_MAX = (1n << 128n) - 1n;
+
+/**
+ * The message as a known type the vault writes itself (vault version 14, audit F4): a Permit2
+ * `PermitSingle`, a CoW `Order` paid to the account, or an EIP-2612 `Permit` by the account with a
+ * (name, version, chainId, verifyingContract) domain. Null when it is none of them, or when the
+ * dApp's own digest differs from the standard one (its signature would not be what it expects):
+ * then the owners sign its hashes as before.
+ */
+export function knownTypedData(raw: unknown, account: string): import("./owner-actions.js").KnownTypedData | null {
+  let input: TypedDataInput;
+  try {
+    input = parseTypedData(raw);
+  } catch {
+    return null;
+  }
+  const dappDigest = (() => {
+    try {
+      const { EIP712Domain: domainFields, ...types } = input.types;
+      const domainTypes = domainFields ?? getTypesForEIP712Domain({ domain: input.domain });
+      const domainSeparator = hashDomain({ domain: input.domain, types: { EIP712Domain: domainTypes, ...types } } as never);
+      const structHash = hashStruct({ data: input.message, primaryType: input.primaryType, types } as never);
+      return keccak256(concat(["0x1901", domainSeparator, structHash]));
+    } catch {
+      return null;
+    }
+  })();
+  if (!dappDigest) return null;
+  const standard = (types: Record<string, readonly { name: string; type: string }[]>, domain: TypedDataDomain) => {
+    try {
+      return (hashTypedData as (value: unknown) => Hex)({ domain, types, primaryType: input.primaryType, message: input.message });
+    } catch {
+      return null;
+    }
+  };
+  try {
+    if (input.primaryType === "PermitSingle" || input.primaryType === "Order") {
+      const intent = vaultTypedIntent(raw);
+      const domain = "Permit2Single" in intent
+        ? { name: "Permit2", chainId: intent.Permit2Single.chain_id, verifyingContract: PERMIT2 as Hex }
+        : { name: "Gnosis Protocol", version: "v2", chainId: intent.CowOrder.chain_id, verifyingContract: COW_SETTLEMENT as Hex };
+      return standard("Permit2Single" in intent ? PERMIT2_TYPES : COW_ORDER_TYPES, domain) === dappDigest ? intent : null;
+    }
+    if (input.primaryType === "Permit") {
+      const d = input.domain;
+      const m = input.message;
+      if (typeof d.name !== "string" || typeof d.version !== "string" || !d.verifyingContract || d.salt !== undefined) return null;
+      if (!same(m.owner, account)) return null;
+      const value = big(m.value);
+      const nonce = big(m.nonce);
+      const deadline = big(m.deadline);
+      if (value > U128_MAX || nonce > U128_MAX || deadline > U128_MAX) return null;
+      const chainId = small(d.chainId, "chainId");
+      const domain = { name: d.name, version: d.version, chainId, verifyingContract: d.verifyingContract as Hex };
+      if (standard(EIP2612_TYPES, domain) !== dappDigest) return null;
+      return { Permit: { chain_id: chainId, token: toBytes(d.verifyingContract, 20, "verifyingContract"), name: d.name, version: d.version, spender: toBytes(m.spender, 20, "spender"), value: value.toString(), nonce: nonce.toString(), deadline: deadline.toString() } };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

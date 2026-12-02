@@ -14,7 +14,7 @@ import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
 import { describeNearTransactions, describeSolanaTransactions, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
-import { readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
+import { knownTypedData, readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
 import { heldOperationView, liveSignatureView, type HeldOnChain, type TypedOperationOnChain } from "./holds.js";
 import { type AccountBank, beneficiarySchema, onboardingSchema } from "./bank.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
@@ -376,6 +376,9 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     return account;
   };
 
+  /** Vault version 14: known EIP-712 messages, owners' co-signatures and vetoes. */
+  const supportsKnownTypedData = async (vault: string) =>
+    Boolean(deps.vaultView) && (await deps.vaultView!<unknown>(vault, "get_typed_data_app_data", { role: "-" })) !== null;
   const vaultView = () => {
     if (!deps.vaultView) throw new ApiError(503, "unavailable", "This server reads no vault");
     return deps.vaultView;
@@ -388,6 +391,39 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     const now = (deps.now ?? (() => new Date()))().getTime();
     return context.json({ data: holds.map((hold) => heldOperationView(hold, now)) });
   });
+  const hex32 = (value: string | undefined, what: string) => {
+    const hex = (value ?? "").replace(/^0x/, "");
+    if (!/^[0-9a-fA-F]{64}$/.test(hex)) throw new ApiError(400, "invalid_request", `${what}: 32 bytes, hex`);
+    return Array.from(Buffer.from(hex, "hex"));
+  };
+  const requireVersion14 = async (vault: string) => {
+    if (!(await supportsKnownTypedData(vault))) throw new ApiError(409, "vault_outdated", "This needs vault version 14: move the account to the latest version first");
+  };
+  /**
+   * One owner who is a person co-signs an agent's operation its role holds (or an EVM operation
+   * waiting for a co-signature): owners with EVM, Solana or passkey keys co-sign this way (v14).
+   */
+  app.post("/accounts/:account_id/held-operations/:op_id/co-signature", right("admin"), (context) =>
+    propose(context, async () => {
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      await requireVersion14(account.vault);
+      const opId = hex32(context.req.param("op_id"), "op_id");
+      const hold = await vaultView()<{ needs_cosign: boolean; cosigned_by: string | null }>(account.vault, "get_held_operation", { op_id: opId });
+      if (hold && !hold.needs_cosign) throw new ApiError(409, "no_cosignature_needed", "This operation waits for its delay, not for a co-signature");
+      if (hold?.cosigned_by) throw new ApiError(409, "already_cosigned", "Already co-signed");
+      const method = hold ? "co_sign_held" as const : "co_sign" as const;
+      return { kind: "operation.co_sign", summary: `Co-sign the ${hold ? "held " : ""}operation ${context.req.param("op_id")}`, calls: [{ method, opId }] };
+    }));
+  /** The owners, at their threshold, veto a rule change waiting for its delay (vault version 14). */
+  app.post("/accounts/:account_id/rule-changes/:queue_id/veto", right("admin"), (context) =>
+    propose(context, async () => {
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      await requireVersion14(account.vault);
+      const queueId = hex32(context.req.param("queue_id"), "queue_id");
+      return { kind: "rule.veto", summary: `Veto the rule change ${context.req.param("queue_id")}`, calls: [{ method: "veto_rule_change" as const, queueId }] };
+    }));
   /** The EIP-712 signatures an agent obtained that may still be used (vault version 13; none before). */
   app.get("/accounts/:account_id/agents/:agent_id/live-signatures", right("read"), async (context) => {
     const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
@@ -628,10 +664,17 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       const chainId = evm.find((wallet) => wallet.chain_id === read.chainId)?.chain_id ?? evm[0]!.chain_id!;
       const base64 = (hex: string) => Buffer.from(hex.slice(2), "hex").toString("base64");
       const summary = body.title ? `${body.title}: ${read.title}` : read.title;
+      // Version 14 (audit F4): a known message is written by the vault and read by the owners in
+      // words; it needs the account's wallet on the message's own chain.
+      const known = evm.some((wallet) => wallet.chain_id === read.chainId) && await supportsKnownTypedData(account.vault)
+        ? knownTypedData(body.typed_data, evm[0]!.address!)
+        : null;
       return {
         kind: "account.typed_data",
         summary: summary.slice(0, 200),
-        calls: [{ method: "submit_typed_data", messages: [{ chainId, domainSeparator: base64(read.domainSeparator), structHash: base64(read.structHash) }] }],
+        calls: known
+          ? [{ method: "submit_known_typed_data", messages: [known] }]
+          : [{ method: "submit_typed_data", messages: [{ chainId, domainSeparator: base64(read.domainSeparator), structHash: base64(read.structHash) }] }],
       };
     }));
   app.get("/accounts/:account_id/typed-data", right("read"), (context) => ownerTransactionList(context, "typed-data"));
