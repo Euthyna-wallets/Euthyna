@@ -442,6 +442,19 @@ impl Vault {
     }
 }
 
+/// Forgets a transfer that ended (purge.rs).
+pub(crate) fn purge_one(op_id: &OperationId, now: u64) -> bool {
+    let Some(op) = read::<NearOperation>(&key(KEY_OPERATION, op_id)) else {
+        return false;
+    };
+    if op.state == NearOperationState::Pending || !crate::purge::old_enough(op.created_at_ns.0, now)
+    {
+        return false;
+    }
+    env::storage_remove(&key(KEY_OPERATION, op_id));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

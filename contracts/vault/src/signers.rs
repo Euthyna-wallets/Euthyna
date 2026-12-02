@@ -31,6 +31,7 @@ const TAG_NEAR: u8 = 0;
 const TAG_EVM: u8 = 0x10;
 const TAG_SOLANA: u8 = 0x11;
 const TAG_PASSKEY: u8 = 0x12;
+const TAG_APP_PASSKEY: u8 = 0x13;
 const MAX_MESSAGE_BYTES: usize = 1_024;
 const MAX_RP_ID_BYTES: usize = 253;
 /// The longest text the vault derives for an approval.
@@ -52,7 +53,19 @@ pub enum Signer {
     Near([u8; 32]),
     Evm([u8; 20]),
     Solana([u8; 32]),
-    Passkey { key: [u8; 33], rp_id: String },
+    Passkey {
+        key: [u8; 33],
+        rp_id: String,
+    },
+    /// A passkey that also signs from a native Android app (version 15): Android gives the app's
+    /// signing certificate as the origin (`android:apk-key-hash:<base64url sha256>`), not an https
+    /// origin. `android` is that sha256; an https origin on the relying party passes as well, so
+    /// the same synced passkey signs on iOS and on the web.
+    AppPasskey {
+        key: [u8; 33],
+        rp_id: String,
+        android: [u8; 32],
+    },
 }
 
 /// One signer's signature over a challenge.
@@ -93,6 +106,11 @@ impl Signer {
             Signer::Evm(address) => [&[TAG_EVM][..], address].concat(),
             Signer::Solana(key) => [&[TAG_SOLANA][..], key].concat(),
             Signer::Passkey { key, rp_id } => [&[TAG_PASSKEY][..], key, rp_id.as_bytes()].concat(),
+            Signer::AppPasskey {
+                key,
+                rp_id,
+                android,
+            } => [&[TAG_APP_PASSKEY][..], key, android, rp_id.as_bytes()].concat(),
         }
     }
 
@@ -107,6 +125,16 @@ impl Signer {
                 let rp_id = String::from_utf8(rest[33..].to_vec()).ok()?;
                 (matches!(key[0], 2 | 3) && valid_rp_id(&rp_id))
                     .then_some(Signer::Passkey { key, rp_id })
+            }
+            TAG_APP_PASSKEY if rest.len() > 65 => {
+                let key: [u8; 33] = rest[..33].try_into().ok()?;
+                let android: [u8; 32] = rest[33..65].try_into().ok()?;
+                let rp_id = String::from_utf8(rest[65..].to_vec()).ok()?;
+                (matches!(key[0], 2 | 3) && valid_rp_id(&rp_id)).then_some(Signer::AppPasskey {
+                    key,
+                    rp_id,
+                    android,
+                })
             }
             _ => None,
         }
@@ -133,6 +161,18 @@ impl Signer {
                     rp_id: rp_id.to_owned(),
                 })
             }
+            // `passkey-android:<relying party id>:<key>:<base64url sha256 of the app's certificate>`
+            "passkey-android" => {
+                let (rest, android) = value.rsplit_once(':')?;
+                let (rp_id, key) = rest.rsplit_once(':')?;
+                let key: [u8; 33] = URL_SAFE_NO_PAD.decode(key).ok()?.try_into().ok()?;
+                let android: [u8; 32] = URL_SAFE_NO_PAD.decode(android).ok()?.try_into().ok()?;
+                (matches!(key[0], 2 | 3) && valid_rp_id(rp_id)).then(|| Signer::AppPasskey {
+                    key,
+                    rp_id: rp_id.to_owned(),
+                    android,
+                })
+            }
             _ => None,
         }
     }
@@ -142,7 +182,7 @@ impl Signer {
             Signer::Near(_) => "near",
             Signer::Evm(_) => "evm",
             Signer::Solana(_) => "solana",
-            Signer::Passkey { .. } => "passkey",
+            Signer::Passkey { .. } | Signer::AppPasskey { .. } => "passkey",
         }
     }
 
@@ -195,7 +235,15 @@ impl Signer {
             }
             Signer::Passkey { key, rp_id } => {
                 let signature: [u8; 64] = fixed(signature);
-                verify_passkey(approval, &signature, key, rp_id, &challenge)
+                verify_passkey(approval, &signature, key, rp_id, None, &challenge)
+            }
+            Signer::AppPasskey {
+                key,
+                rp_id,
+                android,
+            } => {
+                let signature: [u8; 64] = fixed(signature);
+                verify_passkey(approval, &signature, key, rp_id, Some(android), &challenge)
             }
         };
         require!(ok, "ERR_SIGNATURE");
@@ -217,6 +265,7 @@ fn verify_passkey(
     signature: &[u8; 64],
     key: &[u8; 33],
     rp_id: &str,
+    android: Option<&[u8; 32]>,
     challenge: &[u8; 32],
 ) -> bool {
     let (Some(data), Some(client_json)) =
@@ -256,8 +305,11 @@ fn verify_passkey(
         client.challenge == URL_SAFE_NO_PAD.encode(challenge),
         "ERR_CHALLENGE"
     );
+    let from_app = android.is_some_and(|hash| {
+        client.origin == format!("android:apk-key-hash:{}", URL_SAFE_NO_PAD.encode(hash))
+    });
     require!(
-        !client.cross_origin && origin_on(&client.origin, rp_id),
+        !client.cross_origin && (from_app || origin_on(&client.origin, rp_id)),
         "ERR_ORIGIN"
     );
     require!(env::p256_signature_is_low_s(signature), "ERR_SIGNATURE");
@@ -353,6 +405,16 @@ impl std::fmt::Display for Signer {
             Signer::Passkey { key, rp_id } => {
                 write!(f, "passkey:{rp_id}:{}", URL_SAFE_NO_PAD.encode(key))
             }
+            Signer::AppPasskey {
+                key,
+                rp_id,
+                android,
+            } => write!(
+                f,
+                "passkey-android:{rp_id}:{}:{}",
+                URL_SAFE_NO_PAD.encode(key),
+                URL_SAFE_NO_PAD.encode(android)
+            ),
         }
     }
 }

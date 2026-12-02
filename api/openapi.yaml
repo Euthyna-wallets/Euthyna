@@ -810,8 +810,10 @@ paths:
       description: |
         What a dApp asks of the account's wallet (WalletConnect `eth_sendTransaction`),
         as an owner action: Euthyna estimates the gas from the account's own wallet,
-        the owners sign, the transactions wait the account's rule delay (the veto
-        window), then the vault has them signed in order and Euthyna sends them.
+        the owners sign, then the vault has them signed in order and Euthyna sends
+        them. From vault version 15 nothing waits: the rule delay is for
+        administration (owners, roles, budgets, code), not for what the owners
+        sign themselves; an older vault makes them wait it.
         They then appear in `GET /v1/operations?account_id=…` with their hash.
         The account must have a wallet on each network (`wallet_missing`), and a
         transaction that would revert is refused before anyone signs (`would_revert`).
@@ -869,7 +871,7 @@ paths:
       operationId: listSolanaTransactions
       summary: The owners' Solana transactions, newest first
       description: |
-        As the vault keeps them. A transaction is `scheduled` during the rule delay,
+        As the vault keeps them. A transaction is `scheduled` until it is started (before version 15: during the rule delay),
         `signing` once started, `signed` with its signature (base58, its id on Solana).
         Euthyna sends it while its blockhash is valid. `cursor`: the last `sequence` read.
       x-rights: [read]
@@ -903,9 +905,13 @@ paths:
         What a Solana dApp asks the account to sign (WalletConnect
         `solana_signAndSendTransaction`), as an owner action. Each transaction is given
         as wallets get it (base64, signatures then message, legacy or v0); its fee payer
-        and only signer must be the account's Solana address. The owners sign, the rule
-        delay passes, then the vault writes a fresh blockhash in, has MPC sign the
-        message as the dApp built it, once, and Euthyna sends it. The account must have
+        and only signer must be the account's Solana address. The owners sign, then
+        the vault writes a fresh blockhash in, has MPC sign the
+        message as the dApp built it, once, and Euthyna sends it. From vault version
+        15 the account may also be one of at most 8 signers: the message is then signed
+        as it is, with the dApp's blockhash (about a minute, or a durable nonce), the
+        account's signature is in its own slot of the signed transaction, and the other
+        signers add theirs before it is sent. The account must have
         a Solana address (`wallet_missing`) and a vault version that signs them
         (`vault_outdated`: move it first with `PUT /v1/accounts/{account_id}/version`).
       x-rights: [admin]
@@ -988,10 +994,10 @@ paths:
         summary. It refuses a message without a chain id, a permit for another
         owner, an approval, permit or order that runs more than 31 days, and a CoW
         order paying another address. Unlimited amounts are said plainly. After the
-        rule delay the vault computes the digest itself,
+        owners approved, the vault computes the digest itself,
         `keccak256(0x1901 ‖ domainSeparator ‖ structHash)`, and MPC signs it with
-        the account's EVM key (the same address on every EVM chain). Message
-        signatures (`personal_sign`) stay refused. Needs a vault version that signs
+        the account's EVM key (the same address on every EVM chain). For
+        `personal_sign`, see `/personal-messages`. Needs a vault version that signs
         them (`vault_outdated`).
 
         From vault version 14, a Permit2 `PermitSingle`, a CoW `Order` paid to
@@ -1020,6 +1026,50 @@ paths:
                   oneOf:
                     - type: string
                     - type: object
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/personal-messages:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Owners]
+      operationId: proposePersonalMessage
+      summary: Sign a message (personal_sign) with the account's EVM address
+      description: |
+        What an EVM dApp asks with `personal_sign` (EIP-191: a sign-in, a proof of
+        address), as an owner action. The owners' wallets show the message itself,
+        each line quoted. The vault hashes it
+        (`keccak256("\x19Ethereum Signed Message:\n" ‖ length ‖ message)`) and MPC
+        signs it with the account's EVM key. The signature is read where EIP-712
+        signatures are (`GET .../typed-data`). Needs vault version 15
+        (`vault_outdated`). At most 4096 bytes.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                  description: Shown before the action's summary, e.g. the dApp's name.
+                message:
+                  type: string
+                  description: The message as the dApp gives it. Text, or `0x` hex for bytes (as `personal_sign` takes it).
+                chain_id:
+                  type: integer
+                  description: The chain the dApp is on; the account's first EVM chain when absent.
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
@@ -3837,6 +3887,9 @@ components:
                   the method (`outdated`).
                   Optional `cowAppData` (vault version 14): the appData hashes the role's
                   CoW orders may carry, at most 16; absent: any.
+                  Optional `cowMinPrices` (vault version 15): per pair (`sellToken`, `buyToken`),
+                  an order buys at least `minBuy` for every `perSell` sold, in base units; with
+                  any, only these pairs trade. At most 32.
 
                   `bank-payout`: pay the account's bank payees (`POST .../bank/payees`) in euros,
                   with a required `budget` (`amount` in EUR, `periodDays`) and `maxPerPayout` (EUR,

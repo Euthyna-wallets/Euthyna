@@ -45,7 +45,7 @@ export async function pendingAuthorization(near: Pick<DelegationNear, "viewFunct
 /** What the keeper did for one vault: nothing to do, asked the vault to sign, or submitted the authorization. */
 export async function keepDelegated(near: DelegationNear, chain: DelegationChain, vaultAccountId: string, chainId: number): Promise<"none" | "delegated" | "signing" | "submitted"> {
   const executor = await near.viewFunction<string | null>(vaultAccountId, "get_evm_executor", { chain_id: chainId }).catch(() => null);
-  if (!executor) return "none";
+  if (!executor) return clearDelegation(near, chain, vaultAccountId, chainId);
   const wallet = await near.viewFunction<{ address: number[] | null }>(vaultAccountId, "get_wallet", { chain_id: chainId });
   if (!wallet.address) return "none";
   const address = hex(wallet.address) as Address;
@@ -63,5 +63,36 @@ export async function keepDelegated(near: DelegationNear, chain: DelegationChain
     return "signing";
   }
   await chain.delegate(authorizationOf(chainId, executor, delegation!));
+  return "submitted";
+}
+
+const ZERO = "0x0000000000000000000000000000000000000000";
+
+/**
+ * Sponsored execution turned off on a wallet that was delegated (vault version 15): the vault
+ * signs an authorization to the zero address, and submitting it clears the wallet's code.
+ */
+async function clearDelegation(near: DelegationNear, chain: DelegationChain, vaultAccountId: string, chainId: number): Promise<"none" | "signing" | "submitted"> {
+  // A vault before version 15 has no such view: nothing to clear.
+  let clearing = false;
+  try {
+    clearing = Boolean(await near.viewFunction<boolean>(vaultAccountId, "is_clearing_delegation", { chain_id: chainId }));
+  } catch {
+    clearing = false;
+  }
+  if (!clearing) return "none";
+  const wallet = await near.viewFunction<{ address: number[] | null }>(vaultAccountId, "get_wallet", { chain_id: chainId });
+  if (!wallet.address) return "none";
+  const address = hex(wallet.address) as Address;
+  const delegation = await near.viewFunction<Delegation | null>(vaultAccountId, "get_wallet_delegation", { chain_id: chainId });
+  const signed = Boolean(delegation?.signature) && hex(delegation!.executor).toLowerCase() === ZERO;
+  if (!signed) {
+    await near.delegateWallet(vaultAccountId, chainId);
+    return "signing";
+  }
+  const code = (await chain.code(address)) ?? "0x";
+  const unused = chain.nonce ? (await chain.nonce(address)) === delegation!.nonce : code !== "0x";
+  if (!unused) return "none";
+  await chain.delegate(authorizationOf(chainId, ZERO, delegation!));
   return "submitted";
 }

@@ -216,7 +216,7 @@ describe("owners' Solana and NEAR transactions", () => {
       "To wrap.testnet",
       "  · call near_deposit, attaching 1 NEAR (30 Tgas)",
       "  · send 0.5 NEAR",
-      "Signed after the veto window, outside any role.",
+      "Signed once the owners approved, outside any role.",
     ]);
   });
 });

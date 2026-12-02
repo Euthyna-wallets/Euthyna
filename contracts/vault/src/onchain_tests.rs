@@ -98,6 +98,26 @@ fn fixture(guard_required: bool, unlimited: bool) -> (Vault, OperationId) {
     let op = v.prepare("payments".into(), request);
     (v, op.op_id)
 }
+#[test]
+fn an_ended_operation_is_forgotten_thirty_days_after_its_expiry_and_no_sooner() {
+    use crate::purge::{PURGE_AFTER_NS, PurgeKind};
+    let (mut v, op) = fixture(false, true);
+    let expiry = v.get_operation(op).unwrap().expires_at_ns.0;
+    // Not ended: it stays, however old.
+    context("anyone.testnet", expiry + PURGE_AFTER_NS);
+    assert_eq!(v.purge(PurgeKind::Evm, vec![op]), 0);
+    context("agent.testnet", 3);
+    v.cancel_prepared(op);
+    // Ended, too soon: it stays.
+    context("anyone.testnet", expiry + PURGE_AFTER_NS - 1);
+    assert_eq!(v.purge(PurgeKind::Evm, vec![op]), 0);
+    assert!(v.get_operation(op).is_some());
+    // Thirty days after its expiry, by anyone; an id that names nothing is passed over.
+    context("anyone.testnet", expiry + PURGE_AFTER_NS);
+    assert_eq!(v.purge(PurgeKind::Evm, vec![[9; 32], op]), 1);
+    assert!(v.get_operation(op).is_none());
+    assert_eq!(v.purge(PurgeKind::Evm, vec![op]), 0);
+}
 fn payment_request(reference: &str, unlimited: bool) -> OperationRequest {
     let mut calldata = vec![0xa9, 5, 0x9c, 0xbb];
     calldata.extend([0; 12]);
@@ -1449,16 +1469,61 @@ mod sponsored_flow {
 
     #[test]
     #[should_panic(expected = "ERR_RULE_DELAY_TOO_SHORT")]
-    fn mainnet_keeps_at_least_a_day() {
+    fn the_rule_delay_is_the_owners_choice_a_minute_at_least() {
         let (mut v, _) = fixture(false, true);
         v.settlement_config.mainnet = true;
         context("owner.testnet", 2);
-        v.apply_rule_change(
-            RuleChange::SetRuleDelay {
-                seconds: U64(3_600),
-            },
-            2,
+        v.apply_rule_change(RuleChange::SetRuleDelay { seconds: U64(59) }, 2);
+    }
+
+    #[test]
+    fn turning_sponsored_execution_off_clears_the_wallet_s_code() {
+        let (mut v, _) = fixture(false, true);
+        context("owner.testnet", 2);
+        let first = *v
+            .wallets
+            .get(&84532)
+            .unwrap()
+            .active_operation
+            .as_ref()
+            .unwrap();
+        v.cancel_prepared(first);
+        let set = |v: &mut Vault, executor| {
+            v.apply_rule_change(
+                RuleChange::SetEvmExecutor {
+                    chain_id: 84532,
+                    executor,
+                },
+                2,
+            )
+        };
+        set(&mut v, Some(EXECUTOR));
+        drop(v.delegate_wallet(84532));
+        // Never signed: nothing to clear.
+        set(&mut v, None);
+        assert!(!v.is_clearing_delegation(84532));
+        set(&mut v, Some(EXECUTOR));
+        drop(v.delegate_wallet(84532));
+        let mut delegation = v.get_wallet_delegation(84532).unwrap();
+        delegation.signature = Some(MpcSignature {
+            big_r: vec![2; 33],
+            s: [1; 32],
+            recovery_id: 0,
+        });
+        crate::sponsored::store_delegation_for_tests(&delegation);
+        set(&mut v, None);
+        assert!(v.is_clearing_delegation(84532));
+        drop(v.delegate_wallet(84532));
+        let clearing = v.get_wallet_delegation(84532).unwrap();
+        assert_eq!(clearing.executor, [0; 20]);
+        assert_eq!(clearing.nonce, delegation.nonce + 1);
+        assert_eq!(
+            clearing.digest,
+            crate::sponsored::authorization_digest(84532, [0; 20], clearing.nonce)
         );
+        // Turned on again: no more clearing.
+        set(&mut v, Some(EXECUTOR));
+        assert!(!v.is_clearing_delegation(84532));
     }
 
     #[test]

@@ -1,9 +1,10 @@
 import { KeyPair, transactions, utils } from "near-api-js";
+import { hashMessage } from "viem";
 import { describe, expect, it } from "vitest";
 
 import {
   base58, bufferJson, bytesOf, describeNear, nearAppsWalletOf, nearRequestOf, nearTransactionOf, sameNearTransaction, sameSolanaMessage,
-  solanaMessageOfWire, solanaRequestOf, solanaWalletOf, toBase64,
+  solanaMessageOfWire, solanaRequestOf, solanaWalletOf, toBase64, withOtherSignatures,
 } from "./dapp-chains.js";
 import { immediateAnswer, nearAnswer, planOf, solanaAnswer, supportedNamespacesOf } from "./dapps.js";
 
@@ -56,7 +57,21 @@ describe("Solana and NEAR dApps", () => {
     expect(solanaRequestOf("solana_signAndSendTransaction", { transaction: wire(message()) }, SOLANA)).toEqual([wire(message())]);
     expect(solanaRequestOf("solana_signAllTransactions", { transactions: [wire(message()), wire(message())] }, SOLANA)).toHaveLength(2);
     expect(() => solanaRequestOf("solana_signTransaction", { transaction: wire(message(new Uint8Array(32).fill(5))) }, SOLANA)).toThrow("paid by another account");
-    expect(() => solanaRequestOf("solana_signTransaction", { transaction: wire(message(payer, 2)) }, SOLANA)).toThrow("other signers");
+    // One of several signers (vault version 15): signed as it is and returned, never sent from here.
+    const co = Uint8Array.from([2, ...new Uint8Array(64).fill(3), ...new Uint8Array(64), ...message(new Uint8Array(32).fill(8), 2)]);
+    co.set(payer, 1 + 128 + 4 + 32);
+    expect(solanaRequestOf("solana_signTransaction", { transaction: toBase64(co) }, SOLANA)).toHaveLength(1);
+    expect(() => solanaRequestOf("solana_signAndSendTransaction", { transaction: toBase64(co) }, SOLANA)).toThrow("other signers");
+    expect(() => solanaRequestOf("solana_signTransaction", { transaction: wire(message(new Uint8Array(32).fill(5), 2)) }, SOLANA)).toThrow("not signed by this account");
+    // The vault fills the account's slot; the co-signer's signature stays as the dApp sent it.
+    const fromVault = Uint8Array.from([2, ...new Uint8Array(64), ...new Uint8Array(64).fill(9), ...co.subarray(129)]);
+    const merged = withOtherSignatures(co, fromVault);
+    expect(Array.from(merged.subarray(1, 65))).toEqual(Array(64).fill(3));
+    expect(Array.from(merged.subarray(65, 129))).toEqual(Array(64).fill(9));
+    // With several signers the blockhash is the dApp's: a message with another one is not the one asked.
+    const other = Uint8Array.from(co.subarray(129));
+    other.set(new Uint8Array(32).fill(4), 4 + 96);
+    expect(sameSolanaMessage(co.subarray(129), other)).toBe(false);
     const signed = message();
     signed.set(new Uint8Array(32).fill(4), 100);
     expect(sameSolanaMessage(message(), signed)).toBe(true);
@@ -98,7 +113,7 @@ describe("Solana and NEAR dApps", () => {
       "To wrap.testnet",
       "  · calls near_deposit, attaching 1 NEAR",
       "  · sends 0.000000000000000000000005 NEAR",
-      "The owners sign it, it waits the account's rule delay, then it is signed from the account's NEAR address and sent.",
+      "The owners sign it, then it is signed from the account's NEAR address and sent.",
     ]);
   });
 
@@ -124,6 +139,18 @@ describe("EIP-712 from an EVM dApp", () => {
     expect((plan as { read: { title: string } }).read.title).toContain("CoW Swap: sell 1000000");
     expect(() => planOf({ method: "eth_signTypedData_v4", chainId: "eip155:8453", params: ["0x000000000000000000000000000000000000dEaD", order("0x0000000000000000000000000000000000000000")], from: address })).toThrow("another address");
     expect(() => planOf({ method: "eth_signTypedData_v4", chainId: "eip155:8453", params: [address, order("0x000000000000000000000000000000000000dEaD")], from: address })).toThrow("another address");
-    expect(planOf({ method: "personal_sign", chainId: "eip155:8453", params: ["0x00", address], from: address })).toBeNull();
+    expect(planOf({ method: "eth_sign", chainId: "eip155:8453", params: [address, `0x${"00".repeat(32)}`], from: address })).toBeNull();
+  });
+  it("reads personal_sign as the owners' wallets will show it, text or bytes", () => {
+    const hex = `0x${Buffer.from("Sign in to example.com\nNonce: 1").toString("hex")}`;
+    const plan = planOf({ method: "personal_sign", chainId: "eip155:8453", params: [hex, address.toLowerCase()], from: address });
+    expect(plan).toMatchObject({
+      chain: "personal",
+      chainId: 8453,
+      lines: ["Sign this message with the account's address (chain 8453):", "| Sign in to example.com", "| Nonce: 1"],
+      // viem's hashMessage of the same text.
+      digest: hashMessage("Sign in to example.com\nNonce: 1"),
+    });
+    expect(() => planOf({ method: "personal_sign", chainId: "eip155:8453", params: [hex, "0x000000000000000000000000000000000000dEaD"], from: address })).toThrow("another address");
   });
 });

@@ -39,7 +39,8 @@ const MAX_CALLS_TGAS: u64 = 250;
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
-const OWNER_METHODS: [&str; 16] = [
+const OWNER_METHODS: [&str; 17] = [
+    "submit_personal_messages",
     "submit_known_typed_data",
     "suspend_member",
     "revoke_typed_data",
@@ -125,6 +126,22 @@ fn read<T: BorshDeserialize>(key: &[u8]) -> Option<T> {
     })
 }
 
+/// Forgets a used action id whose action has expired (purge.rs). Ids used before version 15 carry
+/// no expiry and stay.
+pub(crate) fn purge_used(action_id: &[u8; 32], now: u64) -> bool {
+    let Some(value) = env::storage_read(&used_key(action_id)) else {
+        return false;
+    };
+    let Ok(expiry) = <[u8; 8]>::try_from(value.as_slice()) else {
+        return false;
+    };
+    if now <= u64::from_le_bytes(expiry) {
+        return false;
+    }
+    env::storage_remove(&used_key(action_id));
+    true
+}
+
 fn used_key(action_id: &[u8; 32]) -> Vec<u8> {
     [KEY_USED, action_id.as_slice()].concat()
 }
@@ -187,6 +204,23 @@ pub(crate) fn action_text(
                         .unwrap_or_else(|_| env::panic_str("ERR_ARGS"));
                     for message in &known.messages {
                         lines.push(crate::typed_roles::known_typed_data_text(message));
+                    }
+                    continue;
+                }
+                // A personal message is shown as its text (version 15).
+                if call.method == "submit_personal_messages" {
+                    #[derive(near_sdk::serde::Deserialize)]
+                    #[serde(crate = "near_sdk::serde")]
+                    struct Personal {
+                        messages: Vec<crate::owner_txs::PersonalMessage>,
+                    }
+                    let personal: Personal = near_sdk::serde_json::from_str(args)
+                        .unwrap_or_else(|_| env::panic_str("ERR_ARGS"));
+                    for message in &personal.messages {
+                        lines.push(crate::owner_txs::personal_message_text(
+                            message.chain_id,
+                            &message.message.0,
+                        ));
                     }
                     continue;
                 }
@@ -452,7 +486,8 @@ impl Vault {
                 "ERR_COSIGN_BY_A_PERSON"
             );
         }
-        env::storage_write(&used_key(&id), &[]);
+        // With its expiry, so that the id can be forgotten once it could not be used anyway.
+        env::storage_write(&used_key(&id), &expires_at_ns.0.to_le_bytes());
         env::log_str(&format!("OMNIROLES_OWNERS_ACTED:{action_id}"));
         match action {
             OwnerAction::Calls { calls } => {

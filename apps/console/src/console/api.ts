@@ -235,6 +235,9 @@ export const consoleApi = {
   /** What an EVM dApp asks the account to sign as EIP-712, as an owner action. */
   proposeTypedData: (accountId: string, body: { title?: string; typed_data: unknown }) =>
     call<Action>(`/accounts/${enc(accountId)}/typed-data`, { method: "POST", body: json(body), idempotent: true }),
+  /** What an EVM dApp asks with `personal_sign`, as an owner action (vault version 15). */
+  proposePersonalMessage: (accountId: string, body: { title?: string; message: string; chain_id?: number }) =>
+    call<Action>(`/accounts/${enc(accountId)}/personal-messages`, { method: "POST", body: json(body), idempotent: true }),
   typedData: (accountId: string) => call<{ data: OwnerTypedData[] }>(`/accounts/${enc(accountId)}/typed-data?limit=20`),
   /** What a NEAR dApp asks the account's NEAR address for apps to sign, as an owner action. */
   proposeNearTransactions: (accountId: string, body: { title?: string; transactions: NearTransactionInput[] }) =>

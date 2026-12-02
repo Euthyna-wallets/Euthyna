@@ -138,6 +138,45 @@ pub struct OwnerTypedData {
     pub signed_at_ns: Option<U64>,
 }
 
+/// A message for `personal_sign`.
+#[derive(Clone, Debug)]
+#[near(serializers = [borsh, json])]
+pub struct PersonalMessage {
+    pub chain_id: u64,
+    pub message: Base64VecU8,
+}
+
+const MAX_PERSONAL_MESSAGE: usize = 4096;
+
+/// The EIP-191 digest of a personal message.
+pub(crate) fn personal_message_digest(message: &[u8]) -> [u8; 32] {
+    let mut bytes = format!("\x19Ethereum Signed Message:\n{}", message.len()).into_bytes();
+    bytes.extend_from_slice(message);
+    env::keccak256_array(&bytes)
+}
+
+/// What an owner reads for a personal message: its text when it is printable, its bytes otherwise.
+pub fn personal_message_text(chain_id: u64, message: &[u8]) -> String {
+    match std::str::from_utf8(message) {
+        Ok(text)
+            if text
+                .chars()
+                .all(|c| c == '\n' || (!c.is_control() && c != '\u{feff}')) =>
+        {
+            // Each line is quoted, so that a message cannot pass for another line of the action.
+            let quoted: Vec<String> = text.split('\n').map(|line| format!("| {line}")).collect();
+            format!(
+                "Sign this message with the account's address (chain {chain_id}):\n{}",
+                quoted.join("\n")
+            )
+        }
+        _ => format!(
+            "Sign these bytes with the account's address (chain {chain_id}): 0x{}",
+            hex::encode(message)
+        ),
+    }
+}
+
 /// The EIP-712 digest of a domain separator and a struct hash.
 pub(crate) fn typed_data_digest(domain_separator: &[u8; 32], struct_hash: &[u8; 32]) -> [u8; 32] {
     let mut bytes = Vec::with_capacity(66);
@@ -196,6 +235,54 @@ fn compact_u16(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
         }
     }
     None
+}
+
+/// Where the account signs in a dApp's message (version 15): how many signatures the message
+/// takes, the account's position among its signers, and where its blockhash is. The account may be
+/// the only signer (the vault then writes a fresh blockhash) or one of several: the others signed
+/// this exact message, so it is signed as it is, and the account's signature goes in its own slot.
+pub(crate) struct SolanaSlot {
+    pub signers: usize,
+    pub index: usize,
+    pub blockhash_at: usize,
+}
+
+pub(crate) fn solana_slot(
+    message: &[u8],
+    account: &SolanaAddress,
+) -> Result<SolanaSlot, &'static str> {
+    if message.len() > MAX_SOLANA_MESSAGE {
+        return Err("ERR_SOLANA_TX_TOO_LARGE");
+    }
+    let mut at = 0;
+    match message.first() {
+        Some(0x80) => at = 1,
+        Some(byte) if byte & 0x80 != 0 => return Err("ERR_SOLANA_VERSION"),
+        Some(_) => {}
+        None => return Err("ERR_SOLANA_MESSAGE"),
+    }
+    let signers = usize::from(*message.get(at).ok_or("ERR_SOLANA_MESSAGE")?);
+    if signers == 0 || signers > 8 {
+        return Err("ERR_SOLANA_SIGNERS");
+    }
+    // The transaction, each signer's signature included, fits a packet.
+    if message.len() + 1 + 64 * signers > 1232 {
+        return Err("ERR_SOLANA_TX_TOO_LARGE");
+    }
+    at += 3;
+    let (count, len) = compact_u16(message, at).ok_or("ERR_SOLANA_MESSAGE")?;
+    at += len;
+    if count < signers || message.len() < at + 32 * count + 32 {
+        return Err("ERR_SOLANA_MESSAGE");
+    }
+    let index = (0..signers)
+        .find(|i| message[at + 32 * i..at + 32 * (i + 1)] == account[..])
+        .ok_or("ERR_SOLANA_NOT_A_SIGNER")?;
+    Ok(SolanaSlot {
+        signers,
+        index,
+        blockhash_at: at + 32 * count,
+    })
 }
 
 /// Where the blockhash of a message is, once its fee payer and only signer is the account's address.
@@ -409,11 +496,11 @@ impl Vault {
             .and_then(|w| w.address)
             .unwrap_or_else(|| env::panic_str("ERR_WALLET_NOT_DERIVED"));
         let now = env::block_timestamp();
-        let execute_after = now.saturating_add(self.rule_delay_ns);
+        let execute_after = now.saturating_add(self.transaction_delay_ns());
         let mut count: u64 = read(KEY_SOLANA_COUNT).unwrap_or(0);
         let mut sequences = Vec::with_capacity(messages.len());
         for message in messages {
-            solana_blockhash_at(&message.0, &payer).unwrap_or_else(|e| env::panic_str(e));
+            solana_slot(&message.0, &payer).unwrap_or_else(|e| env::panic_str(e));
             count = count.saturating_add(1);
             write(
                 &tx_key(KEY_SOLANA_TX, count),
@@ -450,7 +537,7 @@ impl Vault {
             "ERR_WALLET_NOT_DERIVED"
         );
         let now = env::block_timestamp();
-        let execute_after = now.saturating_add(self.rule_delay_ns);
+        let execute_after = now.saturating_add(self.transaction_delay_ns());
         let mut count: u64 = read(KEY_NEAR_COUNT).unwrap_or(0);
         let mut sequences = Vec::with_capacity(transactions.len());
         for request in transactions {
@@ -487,7 +574,7 @@ impl Vault {
             "ERR_TRANSACTION_COUNT"
         );
         let now = env::block_timestamp();
-        let execute_after = now.saturating_add(self.rule_delay_ns);
+        let execute_after = now.saturating_add(self.transaction_delay_ns());
         let mut count: u64 = read(KEY_TYPED_COUNT).unwrap_or(0);
         let mut sequences = Vec::with_capacity(messages.len());
         for request in messages {
@@ -508,6 +595,54 @@ impl Vault {
                     chain_id: request.chain_id,
                     domain_separator: request.domain_separator,
                     struct_hash: request.struct_hash,
+                    digest: Base64VecU8(digest.to_vec()),
+                    state: OwnerTxState::Scheduled,
+                    execute_after_ns: U64(execute_after),
+                    expires_at_ns: U64(execute_after.saturating_add(self.rule_expiration_ns)),
+                    signature: None,
+                    signed_at_ns: None,
+                },
+            );
+            env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_SCHEDULED:{count}"));
+            sequences.push(count);
+        }
+        write(KEY_TYPED_COUNT, &count);
+        sequences
+    }
+
+    /// Owners only: messages the account's EVM key signs as `personal_sign` does (EIP-191,
+    /// version 15): `keccak256("\x19Ethereum Signed Message:\n" ‖ length ‖ message)`. What a dApp
+    /// asks to sign in with (Sign-In with Ethereum). Kept with the EIP-712 messages: `struct_hash`
+    /// holds the message itself and `domain_separator` is empty.
+    pub fn submit_personal_messages(&mut self, messages: Vec<PersonalMessage>) -> Vec<u64> {
+        self.assert_owner();
+        require!(
+            !messages.is_empty() && messages.len() <= MAX_TRANSACTIONS,
+            "ERR_TRANSACTION_COUNT"
+        );
+        let now = env::block_timestamp();
+        let execute_after = now.saturating_add(self.transaction_delay_ns());
+        let mut count: u64 = read(KEY_TYPED_COUNT).unwrap_or(0);
+        let mut sequences = Vec::with_capacity(messages.len());
+        for request in messages {
+            let wallet = self
+                .wallets
+                .get(&request.chain_id)
+                .unwrap_or_else(|| env::panic_str("ERR_WALLET_NOT_FOUND"));
+            require!(wallet.address.is_some(), "ERR_WALLET_NOT_DERIVED");
+            require!(
+                !request.message.0.is_empty() && request.message.0.len() <= MAX_PERSONAL_MESSAGE,
+                "ERR_MESSAGE_SIZE"
+            );
+            let digest = personal_message_digest(&request.message.0);
+            count = count.saturating_add(1);
+            write(
+                &tx_key(KEY_TYPED, count),
+                &OwnerTypedData {
+                    sequence: count,
+                    chain_id: request.chain_id,
+                    domain_separator: Base64VecU8(Vec::new()),
+                    struct_hash: request.message,
                     digest: Base64VecU8(digest.to_vec()),
                     state: OwnerTxState::Scheduled,
                     execute_after_ns: U64(execute_after),
@@ -660,9 +795,13 @@ impl Vault {
         let payer = wallet
             .address
             .unwrap_or_else(|| env::panic_str("ERR_WALLET_NOT_DERIVED"));
-        let at = solana_blockhash_at(&tx.message.0, &payer).unwrap_or_else(|e| env::panic_str(e));
-        let blockhash: [u8; 32] = recent_blockhash.into();
-        tx.message.0[at..at + 32].copy_from_slice(&blockhash);
+        let slot = solana_slot(&tx.message.0, &payer).unwrap_or_else(|e| env::panic_str(e));
+        // The only signer: a fresh blockhash. One of several: the others signed this message, so
+        // it is signed as it is (its blockhash is the dApp's; a stale one only makes it expire).
+        if slot.signers == 1 {
+            let blockhash: [u8; 32] = recent_blockhash.into();
+            tx.message.0[slot.blockhash_at..slot.blockhash_at + 32].copy_from_slice(&blockhash);
+        }
         tx.state = OwnerTxState::Signing;
         tx.signed_at_ns = Some(U64(now));
         let message = tx.message.0.clone();
@@ -702,8 +841,19 @@ impl Vault {
         if !env::ed25519_verify(&signature, &tx.message.0, &payer) {
             return;
         }
-        let mut wire = vec![1];
-        wire.extend_from_slice(&signature);
+        // The account's signature in its slot; the other signers' slots are left empty for them.
+        let slot = match solana_slot(&tx.message.0, &payer) {
+            Ok(slot) => slot,
+            Err(_) => return,
+        };
+        let mut wire = vec![slot.signers as u8];
+        for index in 0..slot.signers {
+            if index == slot.index {
+                wire.extend_from_slice(&signature);
+            } else {
+                wire.extend_from_slice(&[0u8; 64]);
+            }
+        }
         wire.extend_from_slice(&tx.message.0);
         tx.signature = Some(Base64VecU8(signature.to_vec()));
         tx.signed_transaction = Some(Base64VecU8(wire));
@@ -1169,6 +1319,48 @@ mod tests {
         assert_eq!(
             validate_near(&req(vec![call(1, 20_000)])),
             Err("ERR_NEAR_ARGS")
+        );
+    }
+
+    #[test]
+    fn the_account_signs_in_its_own_slot_when_a_message_has_several_signers() {
+        let other = [8u8; 32];
+        let alone = solana_slot(&legacy(1, &[PAYER]), &PAYER).unwrap();
+        assert_eq!(
+            (alone.signers, alone.index, alone.blockhash_at),
+            (1, 0, 4 + 32)
+        );
+        let second = solana_slot(&legacy(2, &[other, PAYER, [7; 32]]), &PAYER).unwrap();
+        assert_eq!(
+            (second.signers, second.index, second.blockhash_at),
+            (2, 1, 4 + 96)
+        );
+        // An account that is in the message without signing it has nothing to sign.
+        assert!(matches!(
+            solana_slot(&legacy(1, &[other, PAYER]), &PAYER),
+            Err("ERR_SOLANA_NOT_A_SIGNER")
+        ));
+        assert!(matches!(
+            solana_slot(&legacy(9, &[PAYER; 9]), &PAYER),
+            Err("ERR_SOLANA_SIGNERS")
+        ));
+    }
+
+    #[test]
+    fn a_personal_message_hashes_as_viem_does_and_reads_quoted() {
+        let message =
+            b"example.com wants you to sign in with your Ethereum account:\n0xabc\n\nNonce: 1";
+        assert_eq!(
+            hex::encode(personal_message_digest(message)),
+            "86acfc27e1191c5a8f922becdddccafb4e7639c9c06d7c9c1643b3bb01669cb9"
+        );
+        assert_eq!(
+            personal_message_text(8453, b"hello\nAction 00, valid until 1 ns"),
+            "Sign this message with the account's address (chain 8453):\n| hello\n| Action 00, valid until 1 ns"
+        );
+        assert_eq!(
+            personal_message_text(1, &[0xff, 0x00]),
+            "Sign these bytes with the account's address (chain 1): 0xff00"
         );
     }
 }

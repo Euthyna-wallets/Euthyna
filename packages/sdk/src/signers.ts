@@ -10,7 +10,9 @@ import { keccak256, sha256 } from "viem";
  * checks every signature itself, and this module checks them the same way before relaying.
  *
  * A signer is a string: `ed25519:<base58>` (NEAR), `evm:0x<40 hex>`, `solana:<base58>`,
- * `passkey:<relying party id>:<base64url, SEC1 compressed P-256 key>`.
+ * `passkey:<relying party id>:<base64url, SEC1 compressed P-256 key>`, or, for a passkey a native
+ * Android app also uses, `passkey-android:<relying party id>:<key>:<base64url sha256 of the app's
+ * signing certificate>` (Android gives `android:apk-key-hash:<that hash>` as the origin).
  */
 
 export type SignerKind = "near" | "evm" | "solana" | "passkey";
@@ -19,7 +21,7 @@ export type ParsedSigner =
   | { kind: "near"; key: Uint8Array }
   | { kind: "evm"; address: Uint8Array }
   | { kind: "solana"; key: Uint8Array }
-  | { kind: "passkey"; key: Uint8Array; rpId: string };
+  | { kind: "passkey"; key: Uint8Array; rpId: string; android?: Uint8Array };
 
 /** One signer's signature, as the vault reads it (`signers::Approval`). Bytes are base64. */
 export interface Approval {
@@ -40,6 +42,7 @@ export type SignRequest =
 
 export const SOLANA_HEADER = "euthyna:vault-approval:v1";
 const TAGS = { near: 0, evm: 0x10, solana: 0x11, passkey: 0x12 } as const;
+const TAG_APP_PASSKEY = 0x13;
 const NEP413_TAG = 2_147_484_061;
 const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
@@ -125,16 +128,24 @@ export function parseSigner(text: string): ParsedSigner {
     if (key.length === 32) return kind === "ed25519" ? { kind: "near", key } : { kind: "solana", key };
   }
   if (kind === "evm" && /^0x[0-9a-fA-F]{40}$/.test(value)) return { kind: "evm", address: fromHex(value) };
-  if (kind === "passkey") {
-    const split = value.lastIndexOf(":");
-    const rpId = value.slice(0, split);
-    let key: Uint8Array | null = null;
-    try {
-      key = fromBase64(value.slice(split + 1));
-    } catch {
-      key = null;
+  if (kind === "passkey" || kind === "passkey-android") {
+    const decode = (text: string) => {
+      try {
+        return /^[A-Za-z0-9_-]+$/.test(text) ? fromBase64(text) : null;
+      } catch {
+        return null;
+      }
+    };
+    const last = value.lastIndexOf(":");
+    const android = kind === "passkey-android" ? decode(value.slice(last + 1)) : undefined;
+    const rest = kind === "passkey-android" ? value.slice(0, Math.max(last, 0)) : value;
+    const split = rest.lastIndexOf(":");
+    const rpId = rest.slice(0, split);
+    const key = decode(rest.slice(split + 1));
+    if (split > 0 && RP_ID.test(rpId) && key?.length === 33 && (key[0] === 2 || key[0] === 3)) {
+      if (kind === "passkey") return { kind: "passkey", key, rpId };
+      if (android?.length === 32) return { kind: "passkey", key, rpId, android };
     }
-    if (split > 0 && RP_ID.test(rpId) && key?.length === 33 && (key[0] === 2 || key[0] === 3)) return { kind: "passkey", key, rpId };
   }
   throw new Error(`not a signer: ${text.slice(0, 80)}`);
 }
@@ -149,7 +160,9 @@ export function formatSigner(signer: ParsedSigner): string {
     case "evm":
       return `evm:0x${toHex(signer.address)}`;
     case "passkey":
-      return `passkey:${signer.rpId}:${toBase64Url(signer.key)}`;
+      return signer.android
+        ? `passkey-android:${signer.rpId}:${toBase64Url(signer.key)}:${toBase64Url(signer.android)}`
+        : `passkey:${signer.rpId}:${toBase64Url(signer.key)}`;
   }
 }
 
@@ -163,7 +176,9 @@ export function signerBorsh(text: string): Uint8Array {
     signer.kind === "evm"
       ? concat(Uint8Array.of(TAGS.evm), signer.address)
       : signer.kind === "passkey"
-        ? concat(Uint8Array.of(TAGS.passkey), signer.key, utf8(signer.rpId))
+        ? signer.android
+          ? concat(Uint8Array.of(TAG_APP_PASSKEY), signer.key, signer.android, utf8(signer.rpId))
+          : concat(Uint8Array.of(TAGS.passkey), signer.key, utf8(signer.rpId))
         : concat(Uint8Array.of(TAGS[signer.kind]), signer.key);
   const length = new Uint8Array(4);
   new DataView(length.buffer).setUint32(0, body.length, true);
@@ -181,6 +196,17 @@ export function passkeySigner(rpId: string, publicKey: Uint8Array): string {
   const raw = publicKey.length === 91 ? publicKey.slice(26) : publicKey;
   const point = p256.Point.fromBytes(raw);
   return canonicalSigner(`passkey:${rpId}:${toBase64Url(point.toBytes(true))}`);
+}
+/**
+ * The same passkey when a native Android app signs with it too. `certificateSha256` is the SHA-256
+ * of the app's signing certificate (32 bytes, or its hex with or without colons, as `keytool` and
+ * the Play Console print it). The signer still signs on the web and on iOS.
+ */
+export function androidPasskeySigner(rpId: string, publicKey: Uint8Array, certificateSha256: Uint8Array | string): string {
+  const hash = typeof certificateSha256 === "string" ? fromHex(certificateSha256.replace(/[:\s]/g, "")) : certificateSha256;
+  if (hash.length !== 32) throw new Error("a certificate's SHA-256 is 32 bytes");
+  const web = parseSigner(passkeySigner(rpId, publicKey));
+  return formatSigner({ ...web, android: hash } as ParsedSigner);
 }
 
 // ---- What each wallet signs ----
@@ -314,7 +340,9 @@ export function verifyApproval(approval: Approval, challengeHex: string, vault: 
         if ((data[32]! & 0x01) === 0 || (data[32]! & 0x04) === 0) return false;
         const client = JSON.parse(new TextDecoder().decode(clientJson)) as { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown };
         if (client.type !== "webauthn.get" || client.challenge !== toBase64Url(challenge)) return false;
-        if (typeof client.origin !== "string" || !originOn(client.origin, signer.rpId) || client.crossOrigin === true) return false;
+        if (typeof client.origin !== "string" || client.crossOrigin === true) return false;
+        const fromApp = signer.android !== undefined && client.origin === `android:apk-key-hash:${toBase64Url(signer.android)}`;
+        if (!fromApp && !originOn(client.origin, signer.rpId)) return false;
         const signed = concat(data, hexBytes(sha256(clientJson)));
         return p256.verify(signature, signed, signer.key, { lowS: true });
       }
