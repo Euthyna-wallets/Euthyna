@@ -356,11 +356,13 @@ Object.assign(steps, {
     const WETH = "0x4200000000000000000000000000000000000006";
     const COW = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
     await step("an agent with an evm-signatures role (owners, rule delay)", async () => {
-      if (!state.typedAgentId) {
+      // Its API key is needed for the relay: an agent made before it was kept is made again.
+      if (!state.typedAgentId || !state.typedAgentApiKey) {
         const key = KeyPair.fromRandom("ed25519");
-        const created = await api<{ id: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: "e2e-signer", public_key: key.getPublicKey().toString(), role: ROLE } });
+        const created = await api<{ id: string; agent_key: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: `e2e-signer-${Date.now() % 100_000}`, public_key: key.getPublicKey().toString(), role: ROLE } });
         state.typedAgentId = created.id;
         state.typedAgentKey = key.toString();
+        state.typedAgentApiKey = created.agent_key;
         save();
       }
       const agent = await until("agent", () => api<{ data: Array<{ id: string; status: string; address: string | null }> }>(`/accounts/${state.accountId}/agents`), (now) => now.data.some((item) => item.id === state.typedAgentId && item.status === "active" && item.address), 300);
@@ -384,12 +386,11 @@ Object.assign(steps, {
       return `agent ${state.typedAgentAccount} in ${ROLE}`;
     });
     await step("the agent has a CoW order signed by the vault, within its role; another token and an over-budget order refused", async () => {
-      const { Account, Connection, KeyPair: Pair, keyStores, transactions } = await import("near-api-js");
+      const { Connection, KeyPair: Pair, keyStores } = await import("near-api-js");
+      const { relayedCall } = await import("@euthyna/sdk");
       const keyStore = new keyStores.InMemoryKeyStore();
-      await keyStore.setKey("testnet", String(state.typedAgentAccount), Pair.fromString(String(state.typedAgentKey) as never));
       const connection = Connection.fromConfig({ networkId: "testnet", provider: { type: "JsonRpcProvider", args: { url: NEAR_RPC } }, signer: { type: "InMemorySigner", keyStore } });
       const provider = connection.provider as unknown as { sendJsonRpc<T>(method: string, params: unknown): Promise<T> };
-      const agent = new Account(connection, String(state.typedAgentAccount));
       const account = await api<{ wallets: Array<{ network: string; address: string | null }> }>(`/accounts/${state.accountId}`);
       const evm = account.wallets.find((wallet) => wallet.network === BASE && wallet.address)!.address!;
       const validTo = Math.floor(Date.now() / 1000) + 1_800;
@@ -411,7 +412,20 @@ Object.assign(steps, {
       const over = await ask({ intent: vaultTypedIntent({ ...typed, message: { ...message, sellAmount: "6000000" } }), reference: "over" });
       check(!over.allowed, "over budget allowed");
       const reference = `e2e-cow-${Date.now()}`;
-      const outcome = await (agent as unknown as { signAndSendTransaction(o: unknown): Promise<unknown> }).signAndSendTransaction({ receiverId: String(state.vault), actions: [transactions.functionCall("sign_typed_data", { role: ROLE, request: { intent, reference } }, 150n * 10n ** 12n, 0n)] }) as { receipts_outcome: Array<{ outcome: { logs: string[] } }> };
+      const balance = async () => BigInt((await provider.sendJsonRpc<{ amount: string }>("query", { request_type: "view_account", finality: "final", account_id: state.typedAgentAccount })).amount);
+      const before = await balance();
+      // Through Euthyna's relay (NEP-366): the relayer pays the gas, the agent's NEAR does not move.
+      const outcome = await relayedCall({
+        rpcUrl: NEAR_RPC,
+        senderId: String(state.typedAgentAccount),
+        keyPair: Pair.fromString(String(state.typedAgentKey) as never),
+        receiverId: String(state.vault),
+        methodName: "sign_typed_data",
+        args: { role: ROLE, request: { intent, reference } },
+        gas: 150n * 10n ** 12n,
+        relay: async (signedDelegate) => (await request<{ outcome: import("@euthyna/sdk").RelayOutcome }>(`${API}/v1/agent/relay`, { method: "POST", headers: { "x-api-key": String(state.typedAgentApiKey), "content-type": "application/json" }, body: JSON.stringify({ signedDelegate }) })).outcome,
+      });
+      check(outcome, "the relay did not send it");
       const logged = outcome.receipts_outcome.flatMap((receipt) => receipt.outcome.logs).map((log) => /^OMNIROLES_TYPED_DATA_OPERATION:([0-9a-f]{64})$/.exec(log)?.[1]).find(Boolean);
       check(logged, "no operation logged");
       const opId = Array.from(Buffer.from(logged, "hex"));
@@ -422,7 +436,9 @@ Object.assign(steps, {
       check(signer.toLowerCase() === evm.toLowerCase(), `recovered ${signer}, not ${evm}`);
       const s = BigInt(`0x${Buffer.from(sig.s).toString("hex")}`);
       check(s <= 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0n, "high s");
-      return `CoW order signed by the vault for ${signer} (low s); other token: ${other.reason}; over budget: ${over.reason}`;
+      const after = await balance();
+      check(after === before, `the agent paid gas: ${before - after} yocto`);
+      return `CoW order signed by the vault for ${signer} (low s), relayed (the agent's NEAR unchanged); other token: ${other.reason}; over budget: ${over.reason}`;
     });
   },
   async payees() {
@@ -479,6 +495,49 @@ Object.assign(steps, {
       return `queued until ${waiting.pending!.execute_after}, then cancelled (${JSON.stringify(after.pending)}); owners unchanged`;
     });
   },
+  async revoke() {
+    await step("one owner suspends the signing agent: its CoW orders get a cancellation the vault signs (version 13)", async () => {
+      check(state.typedAgentId && state.typedAgentAccount, "run agentTyped first");
+      const rpc = async <T>(method: string, params: unknown): Promise<T> => {
+        const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+        return ((await response.json()) as { result: T }).result;
+      };
+      const view = async <T>(method: string, args: unknown): Promise<T> => {
+        const r = await rpc<{ result: number[] }>("query", { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") });
+        return JSON.parse(Buffer.from(r.result).toString()) as T;
+      };
+      const live = await view<unknown[]>("get_live_typed_data", { member: state.typedAgentAccount });
+      check(live.length > 0, "no live signature to revoke: run agentTyped first");
+      const before = (await view<unknown[]>("list_typed_cancellations", {})).length;
+      const proposed = await api<{ id: string; summary: string; threshold: number }>(`/accounts/${state.accountId}/agents/${state.typedAgentId}/suspension`, { method: "PUT", json: {} });
+      check(proposed.threshold === 1, `threshold ${proposed.threshold}`);
+      check(/revoke its signatures/.test(proposed.summary), proposed.summary);
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `suspension ${done.status} ${done.failure ?? ""}`);
+      type Cancellation = { intent: { CowCancellation: { chain_id: number; order_uids: number[][] } }; signature: { r: number[]; s: number[]; v: number } | null };
+      const list = await until("cancellation", () => view<Cancellation[]>("list_typed_cancellations", {}), (now) => now.length > before && Boolean(now.at(-1)!.signature), 180);
+      const last = list.at(-1)!;
+      const { chain_id, order_uids } = last.intent.CowCancellation;
+      const sig = last.signature!;
+      const signer = await recoverTypedDataAddress({
+        domain: { name: "Gnosis Protocol", version: "v2", chainId: chain_id, verifyingContract: "0x9008D19f58AAbD9eD0D60971565AA8510560ab41" },
+        types: { OrderCancellations: [{ name: "orderUids", type: "bytes[]" }] },
+        primaryType: "OrderCancellations",
+        message: { orderUids: order_uids.map((uid) => `0x${Buffer.from(uid).toString("hex")}` as `0x${string}`) },
+        signature: `0x${Buffer.from([...sig.r, ...sig.s, sig.v]).toString("hex")}`,
+      });
+      const account = await api<{ wallets: Array<{ network: string; address: string | null }> }>(`/accounts/${state.accountId}`);
+      const evm = account.wallets.find((wallet) => wallet.network === BASE && wallet.address)!.address!;
+      check(signer.toLowerCase() === evm.toLowerCase(), `cancellation signed by ${signer}, not ${evm}`);
+      const after = await view<unknown[]>("get_live_typed_data", { member: state.typedAgentAccount });
+      check(after.length === 0, `${after.length} signatures still live`);
+      // The agent is out of its role: the next run of agentTyped makes a new one.
+      state.typedAgentId = undefined;
+      state.typedAgentApiKey = undefined;
+      save();
+      return `one owner, at once: ${order_uids.length} order(s) cancelled on chain ${chain_id}, signed by the account (${evm})`;
+    });
+  },
   async upgrade() {
     await step("move the vault to the latest published version (owner action, rule delay)", async () => {
       const versions = await api<{ data: Array<{ number: number; code_hash: string }> }>("/vault-versions");
@@ -486,8 +545,8 @@ Object.assign(steps, {
       const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/version`, { method: "PUT", json: { code_hash: latest.code_hash } });
       const done = await signAction(proposed.id);
       check(done.status === "executed", `upgrade ${done.status} ${done.failure ?? ""}`);
-      const account = await api<{ code_hash: string }>(`/accounts/${state.accountId}`);
-      check(account.code_hash === latest.code_hash, `code ${account.code_hash}`);
+      // The account view reads final blocks: the new code shows a few seconds after the upgrade.
+      await until("code", () => api<{ code_hash: string }>(`/accounts/${state.accountId}`), (account) => account.code_hash === latest.code_hash, 120);
       const unknown = await api(`/accounts/${state.accountId}/version`, { method: "PUT", json: { code_hash: "11111111111111111111111111111111" } }).then(() => "accepted", (error: HttpError) => `${error.status}`);
       check(unknown === "400", `an unpublished hash: ${unknown}`);
       return `${proposed.summary}; vault runs version ${latest.number}; an unpublished hash is refused`;
