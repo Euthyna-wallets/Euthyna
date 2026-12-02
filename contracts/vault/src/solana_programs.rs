@@ -744,6 +744,20 @@ impl Vault {
     }
 }
 
+/// Forgets a program call that ended (purge.rs).
+pub(crate) fn purge_one(op_id: &OperationId, now: u64) -> bool {
+    let Some(op) = read::<SolanaProgramOperation>(&key(KEY_OPERATION, op_id)) else {
+        return false;
+    };
+    if op.state == OperationState::PossiblySigned
+        || !crate::purge::old_enough(op.signed_at_ns.0, now)
+    {
+        return false;
+    }
+    env::storage_remove(&key(KEY_OPERATION, op_id));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

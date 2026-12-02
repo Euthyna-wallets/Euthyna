@@ -22,6 +22,9 @@ use near_sdk::json_types::{U64, U128};
 const KEY_EXECUTOR: &[u8] = b"spx:";
 const KEY_OPERATION: &[u8] = b"spo:";
 const KEY_DELEGATION: &[u8] = b"spd:";
+/// Chains whose wallet was delegated and whose executor the owners removed: the wallet still
+/// signs one EIP-7702 authorization to the zero address, which clears its code (version 15).
+const KEY_CLEARING: &[u8] = b"spc:";
 /// Room between a sponsored operation's deadline and the release of its budget without a proof.
 const RELEASE_MARGIN_NS: u64 = 10 * 60 * 1_000_000_000;
 
@@ -60,6 +63,15 @@ pub struct WalletDelegation {
 fn chain_key(prefix: &[u8], chain_id: u64) -> Vec<u8> {
     [prefix, &chain_id.to_le_bytes()].concat()
 }
+#[cfg(test)]
+pub(crate) fn store_delegation_for_tests(delegation: &WalletDelegation) {
+    write(&chain_key(KEY_DELEGATION, delegation.chain_id), delegation);
+}
+
+/// Forgets the sponsored record of a purged operation.
+pub(crate) fn forget(op_id: &OperationId) {
+    env::storage_remove(&op_key(op_id));
+}
 fn op_key(op_id: &OperationId) -> Vec<u8> {
     [KEY_OPERATION, op_id.as_slice()].concat()
 }
@@ -96,8 +108,17 @@ pub(crate) fn set_executor(chain_id: u64, executor: Option<EvmAddress>) {
         }
     }
     // A delegation to another executor (or to none) is no longer the one to submit.
-    if delegation_of(chain_id).is_some_and(|delegation| Some(delegation.executor) != executor) {
+    if let Some(delegation) = delegation_of(chain_id)
+        && Some(delegation.executor) != executor
+    {
         env::storage_remove(&chain_key(KEY_DELEGATION, chain_id));
+        // Turned off after the wallet signed a delegation: its code is cleared too.
+        if executor.is_none() && delegation.signature.is_some() && delegation.executor != [0; 20] {
+            env::storage_write(&chain_key(KEY_CLEARING, chain_id), &[]);
+        }
+    }
+    if executor.is_some() {
+        env::storage_remove(&chain_key(KEY_CLEARING, chain_id));
     }
     env::log_str(&format!(
         "OMNIROLES_EVM_EXECUTOR:{chain_id}:{}",
@@ -504,6 +525,12 @@ impl Vault {
         delegation_of(chain_id)
     }
 
+    /// Whether the owners turned sponsored execution off on a wallet that was delegated: its code
+    /// is being cleared by an authorization to the zero address (`delegate_wallet`).
+    pub fn is_clearing_delegation(&self, chain_id: u64) -> bool {
+        env::storage_has_key(&chain_key(KEY_CLEARING, chain_id))
+    }
+
     /// `prepare` for a call that spends a token (a swap): the wallet approves the call's target for
     /// `approval.amount` of `approval.token`, runs the call, and revokes the approval, all under one
     /// signature and one transaction the relayer pays. The approve must be allowed by the same role
@@ -574,7 +601,15 @@ impl Vault {
     /// executor. It takes the wallet's next nonce, so no transaction of the wallet may be waiting.
     pub fn delegate_wallet(&mut self, chain_id: u64) -> Promise {
         self.assert_not_paused();
-        let executor = executor_of(chain_id).expect("ERR_NO_EVM_EXECUTOR");
+        // No executor, after one was used: the authorization names the zero address, which clears
+        // the wallet's code (EIP-7702).
+        let executor = executor_of(chain_id).unwrap_or_else(|| {
+            require!(
+                env::storage_has_key(&chain_key(KEY_CLEARING, chain_id)),
+                "ERR_NO_EVM_EXECUTOR"
+            );
+            [0; 20]
+        });
         let wallet = self
             .wallets
             .get_mut(&chain_id)

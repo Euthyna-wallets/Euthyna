@@ -4,8 +4,10 @@ import { hashTypedData, sha256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 
-import { checkSignRequest, describeOwnerAction, ownerChallenge, ownerVetoChallenge, recoveryChallenge, type MultisigAction } from "./owner-actions.js";
+import { checkSignRequest, describeOwnerAction, ownerActionText, ownerChallenge, personalMessage, personalMessageText, ownerVetoChallenge, recoveryChallenge, type MultisigAction } from "./owner-actions.js";
 import {
+  androidPasskeySigner,
+  canonicalSigner,
   eip712Approval,
   eip712Digest,
   evmSignature,
@@ -115,6 +117,42 @@ describe("approvals, checked as the vault checks them", () => {
     expect(request).toMatchObject({ kind: "webauthn", rp_id: "euthyna.xyz", challenge: toBase64Url(fromHex(challenge)) });
     expect(() => checkSignRequest(passkey, vault, fromHex(challenge), request)).not.toThrow();
     expect(() => checkSignRequest(passkey, vault, fromHex("5b".repeat(32)), request)).toThrow(/do not sign/);
+  });
+
+  it("a passkey a native Android app uses signs under the app's certificate, and on the web", () => {
+    const certificate = "AB:".repeat(31) + "AB";
+    const signer = androidPasskeySigner("euthyna.xyz", p256.getPublicKey(seed(4), false), certificate);
+    const hash = toBase64Url(new Uint8Array(32).fill(0xab));
+    expect(signer).toBe(`passkey-android:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk:${hash}`);
+    expect(canonicalSigner(signer)).toBe(signer);
+    // Tag 0x13, the key, the certificate's hash, the relying party.
+    const borsh = signerBorsh(signer);
+    expect(borsh[4]).toBe(0x13);
+    expect(borsh.length).toBe(4 + 1 + 33 + 32 + "euthyna.xyz".length);
+    expect(() => canonicalSigner(`${signer.slice(0, -2)}`)).toThrow(/not a signer/);
+    const assertion = (origin: string) => {
+      const authenticatorData = new Uint8Array([...fromHex(sha256(new TextEncoder().encode("euthyna.xyz"))), 0x05, 0, 0, 0, 9]);
+      const clientDataJSON = new TextEncoder().encode(JSON.stringify({ type: "webauthn.get", challenge: toBase64Url(fromHex(challenge)), origin, androidPackageName: "io.euthyna.app" }));
+      const signed = new Uint8Array([...authenticatorData, ...fromHex(sha256(clientDataJSON))]);
+      return passkeyApproval(signer, { authenticatorData, clientDataJSON, signature: p256.sign(signed, seed(4), { format: "der", lowS: false }) });
+    };
+    expect(verifyApproval(assertion(`android:apk-key-hash:${hash}`), challenge, vault)).toBe(true);
+    expect(verifyApproval(assertion("https://euthyna.xyz"), challenge, vault)).toBe(true);
+    expect(verifyApproval(assertion(`android:apk-key-hash:${toBase64Url(new Uint8Array(32).fill(0xac))}`), challenge, vault)).toBe(false);
+    // The web-only signer of the same key refuses the app's origin.
+    expect(verifyApproval({ ...assertion(`android:apk-key-hash:${hash}`), public_key: passkey }, challenge, vault)).toBe(false);
+  });
+
+  it("a personal message reads as the vault writes it, each line quoted", () => {
+    // The vectors of contracts/vault/src/owner_txs.rs.
+    expect(personalMessageText(personalMessage(8453, "hello\nAction 00, valid until 1 ns"))).toBe("Sign this message with the account's address (chain 8453):\n| hello\n| Action 00, valid until 1 ns");
+    expect(personalMessageText(personalMessage(1, Uint8Array.of(0xff, 0x00)))).toBe("Sign these bytes with the account's address (chain 1): 0xff00");
+    // A control character or a byte order mark is shown as bytes, as Rust's `is_control` decides.
+    expect(personalMessageText(personalMessage(1, "a\rb"))).toBe("Sign these bytes with the account's address (chain 1): 0x610d62");
+    expect(personalMessageText(personalMessage(1, "\ufeffa"))).toBe("Sign these bytes with the account's address (chain 1): 0xefbbbf61");
+    const args = Buffer.from(JSON.stringify({ messages: [personalMessage(8453, "hello")] })).toString("base64");
+    const text = ownerActionText({ vault, action_id: "00".repeat(32), expires_at_ns: "1", action: { Calls: { calls: [{ method: "submit_personal_messages", args, gas_tgas: 100 }] } } });
+    expect(text.split("\n").slice(1, 3)).toEqual(["Sign this message with the account's address (chain 8453):", "| hello"]);
   });
 
   it("refuses a request for another vault or challenge, for every kind", () => {

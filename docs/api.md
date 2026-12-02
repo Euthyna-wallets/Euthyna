@@ -219,8 +219,10 @@ from vault version `EDCzXT3XuiwYw6sBChcPaeCiqREgiod1586726QigPdJ` (published on
 an older vault answers `vault_outdated` until its owners move it to that version.
 
 - Solana: `POST /v1/accounts/{id}/solana-transactions` takes the transactions as wallets get
-  them (base64). The account's Solana address must be the fee payer and the only signer.
-  After the rule delay, the worker (`apps/api/src/owner-transactions.ts`) calls
+  them (base64). The account's Solana address must be the fee payer and the only signer, or
+  from vault version 15 one of at most 8 signers (signed as it is, its signature in its slot; the
+  others add theirs). From version 15 the owners' transactions and signatures wait nothing: the
+  rule delay is for administration only. Then the worker (`apps/api/src/owner-transactions.ts`) calls
   `start_owner_solana_transaction(sequence, recent_blockhash)` with a fresh blockhash; the vault
   writes it into the message and MPC signs it, once. The worker sends it while the blockhash is
   valid. The dApp gets the signature (`solana_signAndSendTransaction`) or the signed transaction
@@ -228,7 +230,7 @@ an older vault answers `vault_outdated` until its owners move it to that version
 - NEAR: the account's NEAR address for apps is an implicit account whose key MPC derives
   (`request_near_wallet`, path `omniroles/near`, ed25519 domain), listed among the wallets with the
   label `apps`. `POST /v1/accounts/{id}/near-transactions` takes a receiver and actions, function
-  calls and transfers only. After the rule delay the vault writes the transaction itself: its
+  calls and transfers only. The vault then writes the transaction itself: its
   address, a nonce chosen once (block height × 10⁶, above every key nonce), a recent block hash.
   The worker sends it; one not seen three minutes later is signed again with a newer block hash
   and the same nonce, so at most one lands (checked on testnet: the second is refused,
@@ -238,10 +240,13 @@ an older vault answers `vault_outdated` until its owners move it to that version
   and refuses a message without a chain id, a permit for another owner, an approval or order
   running more than 31 days, a CoW order paying another address. The vault takes the domain
   separator and struct hash and computes the digest itself (`0x1901` prefix), so it never signs a
-  transaction's hash; MPC signs it with the account's EVM key after the rule delay
+  transaction's hash; MPC signs it with the account's EVM key
   (`submit_typed_data`, `start_owner_typed_data`). The dApp gets `r ‖ s ‖ v`.
-- `near_signIn` (it adds a key to the account) and plain message signatures (`personal_sign`,
-  `eth_sign`) are refused.
+- `personal_sign` (EIP-191, vault version 15): `POST /v1/accounts/{id}/personal-messages` takes
+  the message (text, or `0x` hex for bytes). The owners' wallets show the message itself, each
+  line quoted (`submit_personal_messages`); the vault hashes it with the EIP-191 prefix, so it can
+  be neither a transaction nor an EIP-712 message. The signature is read with the typed data.
+- `near_signIn` (it adds a key to the account) and `eth_sign` (a bare hash) are refused.
 
 ### EIP-712 signatures an agent asks for itself
 

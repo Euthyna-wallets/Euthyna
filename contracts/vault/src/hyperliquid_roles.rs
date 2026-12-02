@@ -558,6 +558,23 @@ impl Vault {
     }
 }
 
+/// Forgets a signed or failed action (purge.rs).
+pub(crate) fn purge_one(op_id: &OperationId, now: u64) -> bool {
+    let Some(op) = read::<HyperliquidOperation>(&key(KEY_OPERATION, op_id)) else {
+        return false;
+    };
+    let ended = op.signature.is_some() || env::storage_has_key(&key(KEY_FAILED, op_id));
+    if !ended
+        || crate::holds::held(op_id).is_some()
+        || !crate::purge::old_enough(op.created_at_ns.0, now)
+    {
+        return false;
+    }
+    env::storage_remove(&key(KEY_OPERATION, op_id));
+    env::storage_remove(&key(KEY_FAILED, op_id));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

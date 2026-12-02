@@ -2,9 +2,9 @@
  * WalletConnect: the account's own wallets connect to dApps, on EVM chains, Solana and NEAR
  * (dapp-chains.ts). Euthyna is the wallet (Reown WalletKit,
  * https://docs.reown.com/walletkit/web/usage); a dApp's transaction becomes an owner action the
- * owners sign, which waits the account's rule delay, then the vault has it signed and Euthyna sends
- * it; the dApp gets the transaction's hash, or the signed transaction. Messages are not signed: the
- * vault has no way to sign one yet, and a signature asked blind can give a dApp the account's funds.
+ * owners sign, then the vault has it signed and Euthyna sends it; the dApp gets the transaction's
+ * hash, or the signed transaction. EIP-712 messages are read first; a `personal_sign` message is
+ * shown as its text in the owners' wallets (vault version 15); a bare hash (`eth_sign`) is refused.
  *
  * WalletKit lives once for the whole console (sessions survive page changes) and is loaded only
  * when a person first connects a dApp, or when sessions already exist in this browser.
@@ -19,10 +19,12 @@ import { SignDialog } from "./SignDialog.js";
 import type { SignerKind } from "./identity.js";
 import { REOWN_PROJECT_ID } from "./wallet-discovery.js";
 import { readTypedData } from "@euthyna/sdk/typed-data";
+import { personalMessage, personalMessageText } from "@euthyna/sdk/roles";
+import { hashMessage, hexToBytes, toBytes } from "viem";
 import {
   askedChains, base58, bufferJson, describeNear, fromBase64, NEAR_ACCOUNT_METHODS, NEAR_REFUSED_METHODS, NEAR_SEND_METHODS, nearAppsWalletOf, nearRequestOf,
   sameNearTransaction, sameSolanaMessage, SOLANA_ACCOUNT_METHODS, SOLANA_REFUSED_METHODS, SOLANA_SEND_METHODS, solanaMessageOfWire,
-  solanaRequestOf, solanaWalletOf, type NearTransactionInput,
+  solanaRequestOf, solanaWalletOf, toBase64, withOtherSignatures, type NearTransactionInput,
 } from "./dapp-chains.js";
 import { Button, ErrorLine, Field } from "./ui.js";
 
@@ -127,7 +129,7 @@ export function describeRequest(method: string, transaction: ReturnType<typeof t
     `To ${transaction.to} on ${transaction.network}`,
     value > 0n ? `Sends ${Number(value) / 1e18} of the chain's coin` : "Sends no coin",
     bytes ? `Calls ${transaction.data!.slice(0, 10)} (${bytes} bytes of data)` : "No data",
-    "The owners sign it, it waits the account's rule delay, then it is sent.",
+    "The owners sign it, then it is sent.",
   ];
 }
 
@@ -479,6 +481,7 @@ type Step = "review" | "signing" | "waiting" | "sent" | "failed";
 type Plan =
   | { chain: "evm"; transaction: ReturnType<typeof transactionOf> }
   | { chain: "typed"; typedData: unknown; read: ReturnType<typeof readTypedData> }
+  | { chain: "personal"; message: string; chainId: number; digest: string; lines: string[] }
   | { chain: "solana"; wires: string[] }
   | { chain: "near"; transactions: NearTransactionInput[] };
 
@@ -490,6 +493,16 @@ export function planOf(request: { method: string; chainId: string; params: unkno
     if (typeof address !== "string" || address.toLowerCase() !== (request.from ?? "").toLowerCase()) throw new Error("The dApp asks another address than this account's to sign");
     return { chain: "typed", typedData, read: readTypedData(typedData, request.from ?? "", new Date()) };
   }
+  if (request.method === "personal_sign") {
+    // [message, address]: hex is bytes, as wallets read it; anything else is the text itself.
+    const [message, address] = (Array.isArray(request.params) ? request.params : []) as [unknown, unknown];
+    if (typeof address !== "string" || address.toLowerCase() !== (request.from ?? "").toLowerCase()) throw new Error("The dApp asks another address than this account's to sign");
+    if (typeof message !== "string" || !message) throw new Error("The dApp sent no message");
+    const bytes = /^0x([0-9a-fA-F]{2})+$/.test(message) ? hexToBytes(message as `0x${string}`) : toBytes(message);
+    if (bytes.length > 4096) throw new Error("The message is longer than the account signs (4096 bytes)");
+    const chainId = Number(request.chainId.split(":")[1]);
+    return { chain: "personal", message, chainId, digest: hashMessage({ raw: bytes }), lines: personalMessageText(personalMessage(chainId, bytes)).split("\n") };
+  }
   if (SOLANA_SEND_METHODS.includes(request.method)) return { chain: "solana", wires: solanaRequestOf(request.method, request.params, request.from ?? "") };
   if (NEAR_SEND_METHODS.includes(request.method)) return { chain: "near", transactions: nearRequestOf(request.method, request.params, request.from ?? "") };
   return null;
@@ -498,10 +511,11 @@ export function planOf(request: { method: string; chainId: string; params: unkno
 function linesOf(plan: Plan): string[] {
   if (plan.chain === "evm") return describeRequest("eth_sendTransaction", plan.transaction);
   if (plan.chain === "near") return describeNear(plan.transactions);
-  if (plan.chain === "typed") return [plan.read.title, ...plan.read.details, "The owners sign it, it waits the account's rule delay, then the account's EVM address signs it."];
+  if (plan.chain === "typed") return [plan.read.title, ...plan.read.details, "The owners sign it, then the account's EVM address signs it."];
+  if (plan.chain === "personal") return [...plan.lines, "The owners' wallets show this message; then the account's EVM address signs it."];
   return [
     ...plan.wires.map((wire, index) => `${plan.wires.length > 1 ? `${index + 1}. ` : ""}A Solana transaction of ${solanaMessageOfWire(fromBase64(wire)).length} bytes, paid by this account`),
-    "The owners sign it as the dApp built it; after the account's rule delay it is signed with a fresh blockhash and sent.",
+    "The owners sign it as the dApp built it; it is then signed (with a fresh blockhash when the account signs alone) and sent, or returned to the dApp when others sign too.",
   ];
 }
 
@@ -537,7 +551,7 @@ function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] })
     plan = null;
   }
   const signing = !plan && !invalid;
-  const lines = invalid ? [invalid] : plan ? linesOf(plan) : [`The dApp asks to sign a plain message (${request.method}). Euthyna signs EIP-712 messages it can read, never plain ones: it will be refused.`];
+  const lines = invalid ? [invalid] : plan ? linesOf(plan) : [`The dApp asks to sign a bare hash (${request.method}), which could be anything, a transaction included: it will be refused.`];
 
   async function propose() {
     if (!plan || !request.accountId) return;
@@ -550,6 +564,9 @@ function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] })
       } else if (plan.chain === "typed") {
         baseline.current = (await consoleApi.typedData(request.accountId)).data[0]?.sequence ?? 0;
         made = await consoleApi.proposeTypedData(request.accountId, { title, typed_data: plan.typedData });
+      } else if (plan.chain === "personal") {
+        baseline.current = (await consoleApi.typedData(request.accountId)).data[0]?.sequence ?? 0;
+        made = await consoleApi.proposePersonalMessage(request.accountId, { title, message: plan.message, chain_id: plan.chainId });
       } else if (plan.chain === "solana") {
         baseline.current = (await consoleApi.solanaTransactions(request.accountId)).data[0]?.sequence ?? 0;
         made = await consoleApi.proposeSolanaTransactions(request.accountId, { title, transactions: plan.wires.map((transaction) => ({ transaction })) });
@@ -577,12 +594,13 @@ function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] })
       const list = (await consoleApi.solanaTransactions(accountId)).data.filter((item) => item.sequence > baseline.current).sort((a, b) => a.sequence - b.sequence);
       const mine = asked.map((message) => list.find((item) => sameSolanaMessage(message, fromBase64(item.message))));
       if (mine.some((item) => !item || item.state !== "signed" || !item.signature || !item.signed_transaction)) return "waiting";
-      const done = mine.map((item) => ({ signature: item!.signature!, signed_transaction: item!.signed_transaction! }));
+      const done = mine.map((item, index) => ({ signature: item!.signature!, signed_transaction: toBase64(withOtherSignatures(fromBase64(current.wires[index]!), fromBase64(item!.signed_transaction!))) }));
       return { result: solanaAnswer(request.method, done), shown: done.map((item) => item.signature).join(", ") };
     }
-    if (current.chain === "typed") {
+    if (current.chain === "typed" || current.chain === "personal") {
       const list = (await consoleApi.typedData(accountId)).data;
-      const mine = list.find((item) => item.sequence > baseline.current && item.digest === current.read.digest);
+      const digest = current.chain === "typed" ? current.read.digest : current.digest;
+      const mine = list.find((item) => item.sequence > baseline.current && item.digest.toLowerCase() === digest.toLowerCase());
       if (!mine || mine.state !== "signed" || !mine.signature) return "waiting";
       return { result: mine.signature, shown: mine.signature };
     }
@@ -647,7 +665,7 @@ function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] })
         <div className="kl-dialog-head">
           <span className="kl-row" style={{ gap: 12 }}>
             <DappLogo name={request.dapp} icon={request.icon} size={36} />
-            <h2 id="dapp-request-title">{plan?.chain === "typed" ? `${request.dapp} asks to sign a message` : plan ? `${request.dapp} asks to send ${plan.chain === "evm" ? "a transaction" : plan.chain === "solana" ? (plan.wires.length > 1 ? "Solana transactions" : "a Solana transaction") : (plan.transactions.length > 1 ? "NEAR transactions" : "a NEAR transaction")}` : `${request.dapp} asks for a signature`}</h2>
+            <h2 id="dapp-request-title">{plan?.chain === "typed" || plan?.chain === "personal" ? `${request.dapp} asks to sign a message` : plan ? `${request.dapp} asks to send ${plan.chain === "evm" ? "a transaction" : plan.chain === "solana" ? (plan.wires.length > 1 ? "Solana transactions" : "a Solana transaction") : plan.chain === "near" ? (plan.transactions.length > 1 ? "NEAR transactions" : "a NEAR transaction") : ""}` : `${request.dapp} asks for a signature`}</h2>
           </span>
         </div>
         <div className="kl-card-body">

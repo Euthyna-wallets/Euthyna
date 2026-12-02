@@ -10,6 +10,7 @@ pub mod near_calls;
 pub mod near_tokens;
 pub mod owner_txs;
 pub mod owners;
+pub mod purge;
 pub mod recovery;
 pub mod signers;
 pub mod solana;
@@ -947,7 +948,19 @@ impl Vault {
     /// Each one waits for the veto window, then is signed in submission order.
     pub fn submit_transactions(&mut self, transactions: Vec<DaoTransaction>) -> Vec<OperationId> {
         self.assert_owner();
-        self.queue_owner_transactions(transactions, self.rule_delay_ns)
+        self.queue_owner_transactions(transactions, self.transaction_delay_ns())
+    }
+
+    /// What the owners' own transactions and signatures wait (version 15): nothing on a vault that
+    /// is its own multisig. The delay is the owners' security parameter for administration (owners,
+    /// roles, budgets, code), not for the payments they sign themselves. A vault owned by a DAO
+    /// keeps the rule delay, which is its council's veto window.
+    pub(crate) fn transaction_delay_ns(&self) -> u64 {
+        if self.owner_id == env::current_account_id() {
+            0
+        } else {
+            self.rule_delay_ns
+        }
     }
 
     /// The owners' EVM transactions, started by the worker once `delay_ns` has passed (the rule
@@ -1815,12 +1828,9 @@ impl Vault {
             RuleChange::SetOwnerDelay { seconds } => owners::store_delay(seconds.0),
             RuleChange::SetRecovery { recovery } => recovery::store_settings(recovery),
             RuleChange::SetRuleDelay { seconds } => {
-                let minimum = if self.settlement_config.mainnet {
-                    86_400
-                } else {
-                    60
-                };
-                require!(seconds.0 >= minimum, "ERR_RULE_DELAY_TOO_SHORT");
+                // The owners' own security parameter (version 15): a minute at least, so that a
+                // change can always be seen and vetoed before it applies.
+                require!(seconds.0 >= 60, "ERR_RULE_DELAY_TOO_SHORT");
                 let delay_ns = seconds.0.saturating_mul(1_000_000_000);
                 require!(self.rule_expiration_ns > delay_ns, "ERR_RULE_EXPIRATION");
                 self.rule_delay_ns = delay_ns;
@@ -1851,6 +1861,9 @@ impl Vault {
             RuleChange::SetTypedDataAppData { role, app_data } => {
                 typed_roles::set_app_data(&role, app_data);
             }
+            RuleChange::SetTypedDataMinPrices { role, prices } => {
+                typed_roles::set_min_prices(&role, prices);
+            }
             // The registration call is made by `execute_rule_change`.
             RuleChange::NearStorageDeposit { .. } => {}
 
@@ -1873,6 +1886,10 @@ impl Vault {
                 near_calls::set_permissions(&role, Vec::new());
                 solana_programs::set_permissions(&role, Vec::new());
                 hyperliquid_roles::set_permission(&role, None);
+                // A role made again under the same name starts without what the former one signed.
+                typed_roles::set_permission(&role, None);
+                typed_roles::set_app_data(&role, Vec::new());
+                typed_roles::set_min_prices(&role, Vec::new());
                 set_agent_cosigners(&role, false);
             }
             RuleChange::GrantMembership {
@@ -1996,6 +2013,7 @@ impl Vault {
             | RuleChange::SetHyperliquidPermission { role, .. }
             | RuleChange::SetTypedDataPermission { role, .. }
             | RuleChange::SetTypedDataAppData { role, .. }
+            | RuleChange::SetTypedDataMinPrices { role, .. }
             | RuleChange::SetBankPermission { role, .. } => Self::validate_role_name(role),
             _ => {}
         }
@@ -2091,6 +2109,16 @@ impl Vault {
             RuleChange::SetTypedDataAppData { role, app_data } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 require!(app_data.len() <= 16, "ERR_TYPED_APP_DATA");
+            }
+            RuleChange::SetTypedDataMinPrices { role, prices } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+                require!(
+                    prices.len() <= 32
+                        && prices
+                            .iter()
+                            .all(|price| price.min_buy.0 > 0 && price.per_sell.0 > 0),
+                    "ERR_TYPED_MIN_PRICE"
+                );
             }
             RuleChange::NearStorageDeposit { token } => {
                 require!(token != &env::current_account_id(), "ERR_NEAR_SELF");

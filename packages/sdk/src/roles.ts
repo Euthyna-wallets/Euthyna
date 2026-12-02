@@ -10,8 +10,8 @@
  * Browser-safe: depends on viem only.
  */
 import { returnsToAccount } from "./protocols.js";
-import { knownTypedDataText, type KnownTypedData } from "./owner-actions.js";
-export { knownTypedDataText, type KnownTypedData };
+import { knownTypedDataText, personalMessage, personalMessageText, type KnownTypedData, type PersonalMessage } from "./owner-actions.js";
+export { knownTypedDataText, personalMessage, personalMessageText, type KnownTypedData, type PersonalMessage };
 import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "./solana.js";
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, parseUnits, sha256, toBytes, toFunctionSelector, toHex, type AbiFunction, type AbiParameter, type Hex } from "viem";
 
@@ -84,6 +84,8 @@ export type RuleChange =
   | { SetTypedDataPermission: { role: string; permission: TypedDataPermission | null } }
   /** The CoW `appData` hashes a role's orders may carry (vault version 14); empty: any. */
   | { SetTypedDataAppData: { role: string; app_data: number[][] } }
+  /** The least a role's CoW orders must buy per pair (vault version 15); with any, only these pairs trade. Empty: no floor. */
+  | { SetTypedDataMinPrices: { role: string; prices: Array<{ sell_token: number[]; buy_token: number[]; min_buy: string; per_sell: string }> } }
   /** Whether agents holding the role's co-signer role may co-sign its operations (never their own). */
   | { SetAgentCoSigners: { role: string; allowed: boolean } }
   /** Register the vault on a NEP-141 token (NEP-145), so it can hold it. */
@@ -824,6 +826,11 @@ export type RoleBlock =
       maxDurationDays: number;
       /** CoW orders may carry only these `appData` hashes (vault version 14); none: any. */
       cowAppData?: Hex[];
+      /**
+       * A floor on CoW prices (vault version 15): an order selling `sellToken` for `buyToken` buys at
+       * least `minBuy` for every `perSell` sold, in the tokens' base units. With any, only these pairs trade.
+       */
+      cowMinPrices?: Array<{ sellToken: Hex; buyToken: Hex; minBuy: string; perSell: string }>;
     }
   | {
       kind: "hyperliquid";
@@ -939,6 +946,7 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   let hyperliquid: HyperliquidPermission | null = null;
   let typedData: TypedDataPermission | null = null;
   let typedAppData: number[][] | null = null;
+  let typedMinPrices: Array<{ sell_token: number[]; buy_token: number[]; min_buy: string; per_sell: string }> | null = null;
   let bank: BankPermission | null = null;
   const toPermission = (sheet: Sheet): Permission => ({
     chain_id: profile.chainId,
@@ -1014,6 +1022,16 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
         typedAppData = block.cowAppData.map((hash) => {
           if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error("an appData hash is 32 bytes, hex");
           return bytes(hash);
+        });
+      }
+      if (block.cowMinPrices) {
+        if (block.cowMinPrices.length > 32) throw new Error("at most 32 price floors");
+        typedMinPrices = block.cowMinPrices.map((price) => {
+          const amount = (text: string) => {
+            if (!/^[1-9][0-9]{0,38}$/.test(text) || BigInt(text) >= 1n << 128n) throw new Error("a price floor's amounts are positive whole numbers of base units");
+            return text;
+          };
+          return { sell_token: bytes(getAddress(price.sellToken)), buy_token: bytes(getAddress(price.buyToken)), min_buy: amount(price.minBuy), per_sell: amount(price.perSell) };
         });
       }
       return;
@@ -1166,6 +1184,8 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   if (typedData || draft.clearTypedData) changes.push({ SetTypedDataPermission: { role: draft.name, permission: typedData } });
   // Version 14: only a role that lists appData hashes carries it.
   if (typedAppData) changes.push({ SetTypedDataAppData: { role: draft.name, app_data: typedAppData } });
+  // Version 15: only a role that sets price floors carries it.
+  if (typedMinPrices) changes.push({ SetTypedDataMinPrices: { role: draft.name, prices: typedMinPrices } });
   // Only roles that pay bank payees carry it: the right names the role, so it follows SetRole.
   if (bank || draft.clearBankPayout) changes.push({ SetBankPermission: { role: draft.name, permission: bank } });
   if (draft.agentCoSigners !== undefined) changes.push({ SetAgentCoSigners: { role: draft.name, allowed: draft.agentCoSigners } });
@@ -1330,6 +1350,8 @@ export type VaultCall =
   | { method: "veto_rule_change"; queueId: number[] }
   /** EIP-712 messages of a known type: the vault writes them and the owners read them in words (version 14). */
   | { method: "submit_known_typed_data"; messages: KnownTypedData[] }
+  /** Messages the account's EVM key signs as `personal_sign` does (EIP-191), read as text by the owners (version 15). */
+  | { method: "submit_personal_messages"; messages: PersonalMessage[] }
   /** EIP-712 messages signed by the account's EVM key after the rule delay (hashes in base64). */
   | { method: "submit_typed_data"; messages: TypedDataDraft[] }
   /** The account's NEAR address for dApps: an implicit account whose key NEAR MPC derives. */
@@ -1388,7 +1410,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
             ? { op_id: call.opId }
             : call.method === "veto_rule_change"
             ? { queue_id: call.queueId }
-            : call.method === "submit_known_typed_data"
+            : call.method === "submit_known_typed_data" || call.method === "submit_personal_messages"
             ? { messages: call.messages }
             : call.method === "submit_typed_data"
             ? { messages: call.messages.map((message) => ({ chain_id: message.chainId, domain_separator: message.domainSeparator, struct_hash: message.structHash })) }
@@ -1403,7 +1425,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
       deposit: "0",
       gas: call.method === "request_wallet" || call.method === "request_solana_wallet" || call.method === "request_near_wallet"
         ? WALLET_GAS
-        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
+        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
     };
   });
   return {
@@ -1835,6 +1857,7 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "co_sign_held" || action.method_name === "co_sign") return { method: action.method_name, opId: args.op_id as number[] };
     if (action.method_name === "veto_rule_change") return { method: "veto_rule_change", queueId: args.queue_id as number[] };
     if (action.method_name === "submit_known_typed_data") return { method: "submit_known_typed_data", messages: args.messages as KnownTypedData[] };
+    if (action.method_name === "submit_personal_messages") return { method: "submit_personal_messages", messages: args.messages as PersonalMessage[] };
     if (action.method_name === "submit_typed_data") {
       const messages = (args.messages as Array<{ chain_id: number; domain_separator: string; struct_hash: string }>).map((message) => ({ chainId: Number(message.chain_id), domainSeparator: String(message.domain_separator), structHash: String(message.struct_hash) }));
       return { method: "submit_typed_data", messages };
@@ -2290,6 +2313,14 @@ export function describeChange(change: RuleChange, context: DescribeContext): { 
     if (!app_data.length) return { title: `Let role ${role}'s CoW orders carry any appData`, details: [] };
     return { title: `Let role ${role}'s CoW orders carry only ${app_data.length} appData hash${app_data.length > 1 ? "es" : ""}`, details: app_data.map((hash) => hexOf(hash)) };
   }
+  if ("SetTypedDataMinPrices" in change) {
+    const { role, prices } = change.SetTypedDataMinPrices;
+    if (!prices.length) return { title: `Remove the price floors of role ${role}'s CoW orders`, details: [] };
+    return {
+      title: `Bound role ${role}'s CoW orders to ${prices.length} pair${prices.length > 1 ? "s" : ""} with a price floor`,
+      details: prices.map((price) => `Selling ${hexOf(price.sell_token)} buys at least ${price.min_buy} of ${hexOf(price.buy_token)} per ${price.per_sell} sold (base units).`),
+    };
+  }
   if ("SetHyperliquidPermission" in change) {
     const { role, permission } = change.SetHyperliquidPermission;
     if (!permission) return { title: `Remove role ${role}'s Hyperliquid rights`, details: [] };
@@ -2320,10 +2351,11 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "co_sign_held") return { title: `Co-sign the held operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough: it then starts once its role's delay has passed."] };
   if (call.method === "co_sign") return { title: `Co-sign the operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough."] };
   if (call.method === "veto_rule_change") return { title: `Veto the rule change ${hexOf(call.queueId)}`, details: ["It will not apply."] };
-  if (call.method === "submit_known_typed_data") return { title: `Sign ${call.messages.length} EIP-712 message${call.messages.length > 1 ? "s" : ""} after the rule delay`, details: call.messages.map(knownTypedDataText) };
+  if (call.method === "submit_personal_messages") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (personal_sign) with the account's EVM address`, details: call.messages.map(personalMessageText) };
+  if (call.method === "submit_known_typed_data") return { title: `Sign ${call.messages.length} EIP-712 message${call.messages.length > 1 ? "s" : ""}`, details: call.messages.map(knownTypedDataText) };
   if (call.method === "revoke_typed_data") return { title: `Revoke the signatures ${call.member} may still use`, details: ["Its CoW orders get a cancellation signed by the account; its Permit2 approvals are listed for a lockdown. One owner is enough."] };
   if (call.method === "suspend_member") return { title: `Suspend ${call.member} in ${call.role}`, details: ["At once: one owner is enough. Giving the role back needs the owners and the rule delay."] };
-  if (call.method === "submit_typed_data") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (EIP-712) with the account's EVM address`, details: [...call.messages.map((message) => `digest of domain ${base64Hex(message.domainSeparator).slice(0, 18)}… and struct ${base64Hex(message.structHash).slice(0, 18)}…`), "Signed after the veto window, outside any role."] };
+  if (call.method === "submit_typed_data") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (EIP-712) with the account's EVM address`, details: [...call.messages.map((message) => `digest of domain ${base64Hex(message.domainSeparator).slice(0, 18)}… and struct ${base64Hex(message.structHash).slice(0, 18)}…`), "Signed once the owners approved, outside any role."] };
   if (call.method === "request_near_wallet") return { title: "Create the account's NEAR address for apps", details: ["An implicit account whose key NEAR MPC derives; nobody holds it."] };
   if (call.method === "submit_solana_transactions") return describeSolanaTransactions(call.messages);
   if (call.method === "submit_near_transactions") return describeNearTransactions(call.transactions);
@@ -2351,7 +2383,7 @@ export function describeNearTransactions(transactions: NearTransactionDraft[]): 
   ]);
   return {
     title: `Send ${transactions.length === 1 ? "a transaction" : `${transactions.length} transactions`} from the account's NEAR address`,
-    details: [...details, "Signed after the veto window, outside any role."],
+    details: [...details, "Signed once the owners approved, outside any role."],
   };
 }
 
@@ -2413,7 +2445,7 @@ export function describeSolanaTransactions(messages: string[]): { title: string;
         const programs = solanaMessagePrograms(bytes);
         return `${messages.length > 1 ? `${index + 1}. ` : ""}${programs ? `calls ${programs.join(", ")}` : "a message that cannot be read"} (${bytes.length} bytes)`;
       }),
-      "Signed after the veto window, outside any role, as the app built it, with a fresh blockhash.",
+      "Signed once the owners approved, outside any role, as the app built it, with a fresh blockhash.",
     ],
   };
 }
@@ -2450,7 +2482,7 @@ export function describeDaoTransactions(transactions: DaoTransactionDraft[], con
   });
   return {
     title: `Send ${transactions.length === 1 ? "a transaction" : `${transactions.length} transactions`} from the company wallet`,
-    details: [...details, "Signed after the veto window, in this order, outside any role."],
+    details: [...details, "Signed once the owners approved, in this order, outside any role."],
   };
 }
 

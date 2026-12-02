@@ -291,6 +291,8 @@ class MemoryCreation {
 
 const drafted: Array<{ vault: string; transactions: unknown[] }> = [];
 const outdatedVaults = new Set<string>();
+/** Vaults at version 15 (personal messages, several Solana signers). */
+const version15Vaults = new Set<string>();
 
 async function setup() {
   const keys = new MemoryKeys();
@@ -311,6 +313,7 @@ async function setup() {
       return { drafts: transactions.map((transaction) => ({ chainId: transaction.chainId, to: transaction.to as `0x${string}`, value: transaction.value ?? "0", data: (transaction.data ?? "0x") as `0x${string}`, gasLimit: "60000", maxFeePerGas: "2000000000", maxPriorityFeePerGas: "1000000" })), title: "Call 0x1111…1111 on Base Sepolia", details: [] };
     },
     ownerTransactionsSupported: async (vault: string) => !outdatedVaults.has(vault),
+    vaultView: async <T,>(vault: string, method: string) => (method === "get_typed_data_min_prices" && version15Vaults.has(vault) ? [] : null) as T | null,
     vaultVersions: async () => vaultVersionsView([
       { code_hash: "54n3Tt1xQbW3mRrW2y7zQ5Y8pX7c9Vd4eF2gH3jK4mN", size: 851_000, notes: "", published_at_ns: "1764500000000000000" },
       { code_hash: "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E", size: 1_148_180, notes: "audit fixes", published_at_ns: "1764586800000000000" },
@@ -423,7 +426,14 @@ describe("public API v1", () => {
     const other = await send("sol-000002", { transactions: [{ transaction: wire(message(new Uint8Array(32).fill(5))) }] });
     expect(other.status).toBe(400);
     expect(((await other.json()) as { error: { message: string } }).error.message).toContain("fee payer");
-    expect((await send("sol-000003", { transactions: [{ transaction: wire(message(new Uint8Array(32).fill(7), 2)) }] })).status).toBe(400);
+    // Several signers: the account must be one of them, and the vault at version 15.
+    const several = (payer: number) => Buffer.from([2, ...new Uint8Array(128), ...message(new Uint8Array(32).fill(payer), 2)]).toString("base64");
+    const outdated = await send("sol-000003", { transactions: [{ transaction: several(7) }] });
+    expect(outdated.status).toBe(409);
+    expect(((await outdated.json()) as { error: { code: string } }).error.code).toBe("vault_outdated");
+    const stranger = await send("sol-000005", { transactions: [{ transaction: several(5) }] });
+    expect(stranger.status).toBe(400);
+    expect(((await stranger.json()) as { error: { message: string } }).error.message).toContain("one of its signers");
     expect((await send("sol-000004", { transactions: [{ transaction: "AAAA" }] })).status).toBe(400);
   });
 
@@ -487,6 +497,38 @@ describe("public API v1", () => {
       expect((await send("712-000003", { typed_data: order("0x0000000000000000000000000000000000000000") })).status).toBe(409);
     } finally {
       outdatedVaults.clear();
+    }
+  });
+
+  it("proposes a dApp's personal_sign message on a vault at version 15, and several Solana signers", async () => {
+    const { call, admin, actions } = await setup();
+    const send = (idem: string, body: unknown, account = "a1") => call(`/accounts/${account}/personal-messages`, { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const old = await send("191-000001", { message: "Sign in to example.com" });
+    expect(old.status).toBe(409);
+    expect(((await old.json()) as { error: { code: string } }).error.code).toBe("vault_outdated");
+    version15Vaults.add("a1-vault.testnet");
+    try {
+      const made = await send("191-000002", { message: "Sign in to example.com\nNonce: 1", title: "Example" });
+      expect(made.status).toBe(202);
+      expect(actions.created.at(-1)).toMatchObject({
+        kind: "account.personal_message",
+        summary: "Example: Sign a message with the account's address (Sign in to example.com…)",
+        calls: [{ method: "submit_personal_messages", messages: [{ chain_id: 84532, message: Buffer.from("Sign in to example.com\nNonce: 1").toString("base64") }] }],
+      });
+      // Hex is bytes, as wallets read `personal_sign`.
+      expect((await send("191-000003", { message: "0x6869" })).status).toBe(202);
+      expect(actions.created.at(-1)).toMatchObject({ calls: [{ messages: [{ message: Buffer.from("hi").toString("base64") }] }] });
+      expect((await send("191-000004", { message: "hi", chain_id: 1 })).status).toBe(400);
+      expect((await send("191-000005", { message: "x".repeat(4097) })).status).toBe(400);
+      expect((await send("191-000006", { message: "" })).status).toBe(400);
+      // A Solana transaction the account co-signs.
+      const key = (byte: number) => new Uint8Array(32).fill(byte);
+      const message = Uint8Array.from([2, 0, 1, 4, ...key(5), ...key(7), ...key(8), ...new Uint8Array(32), ...key(9), 1, 3, 2, 0, 2, 12, 2, 0, 0, 0, 0xe8, 0x03, 0, 0, 0, 0, 0, 0]);
+      const co = await call("/accounts/a1/solana-transactions", { method: "POST", key: admin, body: JSON.stringify({ transactions: [{ transaction: Buffer.from([2, ...new Uint8Array(128), ...message]).toString("base64") }] }), headers: { "idempotency-key": "sol-000010" } });
+      expect(co.status).toBe(202);
+      expect(actions.created.at(-1)).toMatchObject({ calls: [{ method: "submit_solana_transactions", messages: [Buffer.from(message).toString("base64")] }] });
+    } finally {
+      version15Vaults.clear();
     }
   });
 

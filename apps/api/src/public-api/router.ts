@@ -12,7 +12,7 @@ import { createAccountSchema, creationRequestSchema, NEAR_APPS_LABEL, walletCall
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
-import { describeNearTransactions, describeSolanaTransactions, type DaoTransactionDraft } from "@euthyna/sdk/roles";
+import { describeNearTransactions, describeSolanaTransactions, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
 import { knownTypedData, readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
 import { heldOperationView, liveSignatureView, type HeldOnChain, type TypedOperationOnChain } from "./holds.js";
@@ -147,7 +147,7 @@ const signerSchema = z.string().max(400).refine((value) => {
   } catch {
     return false;
   }
-}, "ed25519:<base58>, evm:0x<40 hex>, solana:<base58> or passkey:<rp id>:<base64url key>").transform((value) => canonicalSigner(value));
+}, "ed25519:<base58>, evm:0x<40 hex>, solana:<base58>, passkey:<rp id>:<base64url key> or passkey-android:<rp id>:<key>:<base64url sha256 of the app certificate>").transform((value) => canonicalSigner(value));
 /** A signature as the wallet returned it; a passkey's comes with its authenticator data and client data. */
 const signedSchema = {
   signature: z.string().min(1).max(400),
@@ -203,13 +203,19 @@ export function solanaPayerProblem(message: Uint8Array, address: string): string
   let at = 0;
   if (message[0] === 0x80) at = 1;
   else if ((message[0] ?? 0) & 0x80) return "an unsupported message version";
-  if (message[at] !== 1) return "it must have one signer, the account's Solana address";
+  // The account signs alone (the vault then writes a fresh blockhash) or among at most 8 signers
+  // (vault version 15: the message is signed as it is, and the others add their signatures).
+  const signers = message[at] ?? 0;
+  if (signers < 1 || signers > 8) return "it must have 1 to 8 signers, the account's Solana address among them";
+  if (message.length + 1 + 64 * signers > 1232) return "too large";
   at += 3;
   const count = compactU16(message, at);
-  if (!count || count[0] === 0 || message.length < at + count[1] + 32 * count[0] + 32) return "not a Solana message";
+  if (!count || count[0] < signers || message.length < at + count[1] + 32 * count[0] + 32) return "not a Solana message";
   at += count[1];
-  if (base58Encode(Array.from(message.subarray(at, at + 32))) !== address) return "its fee payer must be the account's Solana address";
-  return null;
+  for (let index = 0; index < signers; index += 1) {
+    if (base58Encode(Array.from(message.subarray(at + 32 * index, at + 32 * index + 32))) === address) return null;
+  }
+  return signers === 1 ? "its fee payer must be the account's Solana address" : "the account's Solana address must be one of its signers";
 }
 
 const limit = (value: string | undefined) => {
@@ -379,6 +385,9 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   /** Vault version 14: known EIP-712 messages, owners' co-signatures and vetoes. */
   const supportsKnownTypedData = async (vault: string) =>
     Boolean(deps.vaultView) && (await deps.vaultView!<unknown>(vault, "get_typed_data_app_data", { role: "-" })) !== null;
+  /** Vault version 15: personal messages, several Solana signers, price floors. */
+  const supportsVersion15 = async (vault: string) =>
+    Boolean(deps.vaultView) && (await deps.vaultView!<unknown>(vault, "get_typed_data_min_prices", { role: "-" })) !== null;
   const vaultView = () => {
     if (!deps.vaultView) throw new ApiError(503, "unavailable", "This server reads no vault");
     return deps.vaultView;
@@ -590,6 +599,12 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
         if (problem) throw new ApiError(400, "invalid_request", `transactions[${index}]: ${problem}`);
         return Buffer.from(message!).toString("base64");
       });
+      // One signer among several: vault version 15.
+      const several = messages.some((message) => {
+        const bytes = Buffer.from(message, "base64");
+        return bytes[bytes[0] === 0x80 ? 1 : 0]! > 1;
+      });
+      if (several && !(await supportsVersion15(account.vault))) throw new ApiError(409, "vault_outdated", "A transaction with several signers needs vault version 15: move the account to the latest version first");
       const { title, details } = describeSolanaTransactions(messages);
       return { kind: "account.solana_transactions", summary: (body.title ? `${body.title}: ${title}` : `${title} (${details[0]})`).slice(0, 200), calls: [{ method: "submit_solana_transactions", messages }] };
     }));
@@ -678,6 +693,30 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       };
     }));
   app.get("/accounts/:account_id/typed-data", right("read"), (context) => ownerTransactionList(context, "typed-data"));
+
+  // What an EVM dApp asks with `personal_sign` (EIP-191): the owners read the message itself, the
+  // vault hashes it and signs it with the account's EVM key (version 15). Hex is bytes, as wallets read it.
+  app.post("/accounts/:account_id/personal-messages", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const body = parse(raw, z.strictObject({
+        message: z.string().min(1).max(8_194),
+        chain_id: z.number().int().positive().optional(),
+        title: z.string().trim().min(1).max(120).optional(),
+      }));
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      const evm = account.wallets.filter((wallet) => wallet.network.startsWith("eip155:") && wallet.address && wallet.chain_id);
+      if (!evm.length) throw new ApiError(409, "wallet_missing", "The account has no EVM address yet");
+      if (!(await supportsVersion15(account.vault))) throw new ApiError(409, "vault_outdated", "This needs vault version 15: move the account to the latest version first");
+      const chainId = body.chain_id ?? evm[0]!.chain_id!;
+      if (!evm.some((wallet) => wallet.chain_id === chainId)) throw new ApiError(400, "invalid_request", "chain_id: the account has no address on this chain");
+      const bytes = /^0x([0-9a-fA-F]{2})+$/.test(body.message) ? Buffer.from(body.message.slice(2), "hex") : Buffer.from(body.message, "utf8");
+      if (bytes.length > 4_096) throw new ApiError(400, "invalid_request", "message: at most 4096 bytes");
+      const message = personalMessage(chainId, bytes);
+      const first = personalMessageText(message).split("\n")[1]?.slice(2, 80);
+      const summary = `${body.title ? `${body.title}: ` : ""}Sign a message with the account's address${first ? ` (${first}…)` : ""}`;
+      return { kind: "account.personal_message", summary: summary.slice(0, 200), calls: [{ method: "submit_personal_messages", messages: [message] }] };
+    }));
 
   // Moves the account's vault to a published version: an owner action like any rule change, behind
   // the rule delay (and the owners' delay while agents decide alone). The vault checks the hash itself.

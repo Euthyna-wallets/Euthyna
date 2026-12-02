@@ -522,6 +522,12 @@ pub enum RuleChange {
         role: String,
         app_data: Vec<[u8; 32]>,
     },
+    /// The worst price a role's CoW orders may accept, per pair (version 15); empty: any price,
+    /// and any pair the role's permission allows.
+    SetTypedDataMinPrices {
+        role: String,
+        prices: Vec<crate::typed_roles::CowMinPrice>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

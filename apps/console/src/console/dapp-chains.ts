@@ -86,26 +86,35 @@ function compactU16(bytes: Uint8Array, at: number): [number, number] | null {
   return null;
 }
 
-/** Where a message's blockhash is, and its fee payer; throws what the vault would refuse. */
-export function solanaMessageParts(message: Uint8Array): { payer: string; blockhashAt: number } {
+/** Where a message's blockhash is, its fee payer and its signers (at most 8); throws what the vault would refuse. */
+export function solanaMessageParts(message: Uint8Array): { payer: string; blockhashAt: number; signers: string[] } {
   let at = message[0] === 0x80 ? 1 : 0;
   if (!at && (message[0] ?? 0) & 0x80) throw new Error("The dApp's Solana transaction has a version the account does not sign");
-  if (message[at] !== 1) throw new Error("The dApp's Solana transaction needs other signers than the account");
+  const signers = message[at] ?? 0;
+  if (signers < 1 || signers > 8) throw new Error("The dApp's Solana transaction has more signers than the account signs with");
   at += 3;
   const count = compactU16(message, at);
-  if (!count || !count[0] || message.length < at + count[1] + 32 * count[0] + 32) throw new Error("The dApp sent a Solana transaction that cannot be read");
+  if (!count || count[0] < signers || message.length < at + count[1] + 32 * count[0] + 32) throw new Error("The dApp sent a Solana transaction that cannot be read");
   at += count[1];
-  return { payer: base58(message.subarray(at, at + 32)), blockhashAt: at + 32 * count[0] };
+  const keys = Array.from({ length: signers }, (_, index) => base58(message.subarray(at + 32 * index, at + 32 * index + 32)));
+  return { payer: keys[0]!, blockhashAt: at + 32 * count[0], signers: keys };
 }
 
-/** The transactions of a Solana request, as base64 wires, each paid and signed by `address` alone. */
+/**
+ * The transactions of a Solana request, as base64 wires. `address` pays and signs alone, or (vault
+ * version 15) is one of several signers of a transaction the dApp sends itself.
+ */
 export function solanaRequestOf(method: string, params: unknown, address: string): string[] {
   const p = (params ?? {}) as { transaction?: unknown; transactions?: unknown };
   const wires = method === "solana_signAllTransactions" ? p.transactions : [p.transaction];
   if (!Array.isArray(wires) || !wires.length || wires.length > 10 || !wires.every((wire) => typeof wire === "string")) throw new Error("The dApp sent no transaction");
   return (wires as string[]).map((wire) => {
     const message = solanaMessageOfWire(fromBase64(wire));
-    if (solanaMessageParts(message).payer !== address) throw new Error("The dApp's transaction is paid by another account than this one");
+    const { signers } = solanaMessageParts(message);
+    if (signers.length === 1 && signers[0] !== address) throw new Error("The dApp's transaction is paid by another account than this one");
+    if (!signers.includes(address)) throw new Error("The dApp's transaction is not signed by this account");
+    // With other signers the account only adds its signature: the dApp gathers the rest and sends.
+    if (signers.length > 1 && method === "solana_signAndSendTransaction") throw new Error("The dApp's transaction has other signers: the account can sign it, not send it");
     return wire;
   });
 }
@@ -117,11 +126,28 @@ export function solanaMessageOfWire(wire: Uint8Array): Uint8Array {
   return wire.subarray(count[1] + 64 * count[0]);
 }
 
-/** Whether a message the vault signed is the one asked, but for the blockhash it wrote in. */
+/** Whether a message the vault signed is the one asked, but for the blockhash it wrote in (only when the account signs alone). */
 export function sameSolanaMessage(asked: Uint8Array, signed: Uint8Array): boolean {
   if (asked.length !== signed.length) return false;
-  const { blockhashAt } = solanaMessageParts(asked);
-  return asked.every((byte, index) => (index >= blockhashAt && index < blockhashAt + 32) || byte === signed[index]);
+  const { blockhashAt, signers } = solanaMessageParts(asked);
+  return asked.every((byte, index) => (signers.length === 1 && index >= blockhashAt && index < blockhashAt + 32) || byte === signed[index]);
+}
+
+/**
+ * The vault's signed transaction with the signatures the dApp's wire already carried: the vault
+ * fills only the account's slot, and the other signers' stay as the dApp sent them.
+ */
+export function withOtherSignatures(askedWire: Uint8Array, signedWire: Uint8Array): Uint8Array {
+  const asked = compactU16(askedWire, 0);
+  const signed = compactU16(signedWire, 0);
+  if (!asked || !signed || asked[0] !== signed[0] || signed[0] < 2) return signedWire;
+  const out = Uint8Array.from(signedWire);
+  for (let index = 0; index < signed[0]; index += 1) {
+    const mine = out.subarray(signed[1] + 64 * index, signed[1] + 64 * index + 64);
+    if (mine.some((byte) => byte !== 0)) continue;
+    out.set(askedWire.subarray(asked[1] + 64 * index, asked[1] + 64 * index + 64), signed[1] + 64 * index);
+  }
+  return out;
 }
 
 // ---- NEAR ----
@@ -214,7 +240,7 @@ export function describeNear(transactions: NearTransactionInput[]): string[] {
         ? `  · sends ${near(action.deposit)}`
         : `  · calls ${action.method_name}${BigInt(action.deposit) > 0n ? `, attaching ${near(action.deposit)}` : ""}`),
     ]),
-    "The owners sign it, it waits the account's rule delay, then it is signed from the account's NEAR address and sent.",
+    "The owners sign it, then it is signed from the account's NEAR address and sent.",
   ];
 }
 

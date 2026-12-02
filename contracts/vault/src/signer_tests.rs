@@ -371,6 +371,71 @@ fn a_passkey_needs_its_assertion_its_origin_a_verified_user_and_a_low_s() {
 }
 
 #[test]
+fn a_passkey_declared_for_an_android_app_signs_from_that_app_and_from_the_web() {
+    let wallet = Wallet::passkey(6);
+    let Wallet::Passkey(key) = &wallet else {
+        unreachable!()
+    };
+    let Signer::Passkey { key: public, rp_id } = wallet.signer() else {
+        unreachable!()
+    };
+    let android = [0x5a; 32];
+    let signer = Signer::AppPasskey {
+        key: public,
+        rp_id,
+        android,
+    };
+    // Its text form and its bytes round-trip.
+    assert_eq!(Signer::parse(&signer.to_string()), Some(signer.clone()));
+    assert!(
+        signer
+            .to_string()
+            .starts_with("passkey-android:euthyna.xyz:")
+    );
+    let fresh = || {
+        let v = vault(&[&wallet], 1);
+        crate::owners::store_owners(&Owners {
+            owners: vec![signer.clone()],
+            threshold: 1,
+        });
+        v
+    };
+    let v = fresh();
+    let c = challenge(&v, ID, 50, &unpause());
+    let from = |origin: &str| {
+        let (data, client) = assertion(c, origin, 0x05);
+        let mut approval = wallet.approve(c, Spoil::None);
+        approval.public_key = signer.clone();
+        approval.signature.0 = passkey_sign(key, &data, &client);
+        approval.authenticator_data = Some(Base64VecU8(data));
+        approval.client_data_json = Some(Base64VecU8(client));
+        approval
+    };
+    let app = format!("android:apk-key-hash:{}", URL_SAFE_NO_PAD.encode(android));
+    let other = format!(
+        "android:apk-key-hash:{}",
+        URL_SAFE_NO_PAD.encode([0x11; 32])
+    );
+    for origin in [app.as_str(), ORIGIN] {
+        let mut v = fresh();
+        context("relayer.testnet", 10);
+        assert!(
+            v.owner_act(ID.into(), U64(50), unpause(), vec![from(origin)])
+                .is_some()
+        );
+    }
+    let mut v = fresh();
+    context("relayer.testnet", 10);
+    let approval = from(&other);
+    panics(
+        std::panic::AssertUnwindSafe(move || {
+            v.owner_act(ID.into(), U64(50), unpause(), vec![approval]);
+        }),
+        "ERR_ORIGIN",
+    );
+}
+
+#[test]
 fn two_of_three_mixed_kinds_passkey_and_phantom() {
     let (passkey, phantom, metamask) =
         (Wallet::passkey(4), Wallet::phantom(2), Wallet::metamask(3));

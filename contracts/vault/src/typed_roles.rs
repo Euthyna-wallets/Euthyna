@@ -23,6 +23,8 @@ const KEY_LIVE: &[u8] = b"td:l:";
 const KEY_FAILED: &[u8] = b"td:f:";
 /// The CoW `appData` hashes a role's orders may carry (version 14). Absent: any.
 const KEY_APP_DATA: &[u8] = b"td:a:";
+/// The worst price a role's CoW orders may accept, per pair (version 15). Absent: any.
+const KEY_MIN_PRICES: &[u8] = b"td:m:";
 /// The latest cancellations the vault signed (newest last, at most 32): the worker sends them to CoW.
 const KEY_CANCELLATIONS: &[u8] = b"td:c";
 /// Signatures one agent may hold unexpired at once.
@@ -409,6 +411,49 @@ pub(crate) fn set_permission(role: &str, permission: Option<TypedDataPermission>
         Some(p) => write(&k, &p),
     }
 }
+/// A CoW order selling `sell_token` for `buy_token` must buy at least `min_buy` for every
+/// `per_sell` sold, both in the tokens' base units.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub struct CowMinPrice {
+    pub sell_token: [u8; 20],
+    pub buy_token: [u8; 20],
+    pub min_buy: U128,
+    pub per_sell: U128,
+}
+
+/// `a * b` as (high, low) 128-bit halves.
+fn mul_wide(a: u128, b: u128) -> (u128, u128) {
+    const MASK: u128 = u64::MAX as u128;
+    let (a1, a0) = (a >> 64, a & MASK);
+    let (b1, b0) = (b >> 64, b & MASK);
+    let low = a0 * b0;
+    let mid1 = a1 * b0;
+    let mid2 = a0 * b1;
+    let high = a1 * b1;
+    let carry = ((low >> 64) + (mid1 & MASK) + (mid2 & MASK)) >> 64;
+    (
+        high + (mid1 >> 64) + (mid2 >> 64) + carry,
+        low.wrapping_add(mid1 << 64).wrapping_add(mid2 << 64),
+    )
+}
+
+/// Whether an order of `sell` for `buy` is at least as good as the price.
+pub(crate) fn price_met(price: &CowMinPrice, sell: u128, buy: u128) -> bool {
+    mul_wide(buy, price.per_sell.0) >= mul_wide(sell, price.min_buy.0)
+}
+
+pub(crate) fn min_prices_of(role: &str) -> Vec<CowMinPrice> {
+    read(&key(KEY_MIN_PRICES, role.as_bytes())).unwrap_or_default()
+}
+pub(crate) fn set_min_prices(role: &str, prices: Vec<CowMinPrice>) {
+    let k = key(KEY_MIN_PRICES, role.as_bytes());
+    if prices.is_empty() {
+        env::storage_remove(&k);
+    } else {
+        write(&k, &prices);
+    }
+}
 pub(crate) fn app_data_of(role: &str) -> Vec<[u8; 32]> {
     read(&key(KEY_APP_DATA, role.as_bytes())).unwrap_or_default()
 }
@@ -681,6 +726,11 @@ trait ExtTypedSelf {
 impl Vault {
     pub fn get_typed_data_permission(&self, role: String) -> Option<TypedDataPermission> {
         permission_of(&role)
+    }
+
+    /// The worst prices the role's CoW orders may accept; empty: any.
+    pub fn get_typed_data_min_prices(&self, role: String) -> Vec<CowMinPrice> {
+        min_prices_of(&role)
     }
 
     /// The CoW `appData` hashes the role's orders may carry; empty: any.
@@ -1099,10 +1149,31 @@ impl Vault {
         let permission = permission_of(role).ok_or("TargetAddressNotAllowed")?;
         self.company_evm_address().ok_or("ERR_WALLET_NOT_DERIVED")?;
         let charges = admit(&permission, &request.intent, now / 1_000_000_000)?;
-        if let TypedIntent::CowOrder { app_data, .. } = &request.intent {
+        if let TypedIntent::CowOrder {
+            app_data,
+            sell_token,
+            buy_token,
+            sell_amount,
+            fee_amount,
+            buy_amount,
+            ..
+        } = &request.intent
+        {
             let allowed = app_data_of(role);
             if !allowed.is_empty() && !allowed.contains(app_data) {
                 return Err("ERR_TYPED_APP_DATA");
+            }
+            let prices = min_prices_of(role);
+            if !prices.is_empty() {
+                let price = prices
+                    .iter()
+                    .find(|price| &price.sell_token == sell_token && &price.buy_token == buy_token)
+                    .ok_or("ERR_TYPED_PAIR")?;
+                // What leaves the account is the amount sold and its fee.
+                let sold = sell_amount.0.saturating_add(fee_amount.0);
+                if !price_met(price, sold, buy_amount.0) {
+                    return Err("ERR_TYPED_PRICE");
+                }
             }
         }
         for (allowance, amount) in &charges {
@@ -1122,6 +1193,24 @@ impl Vault {
             crate::owner_txs::typed_data_digest(&domain, &structure),
         ))
     }
+}
+
+/// Forgets a signed or failed operation that can no longer be used (purge.rs).
+pub(crate) fn purge_one(op_id: &OperationId, now: u64) -> bool {
+    let Some(op) = read::<TypedDataOperation>(&key(KEY_OPERATION, op_id)) else {
+        return false;
+    };
+    let ended = op.signature.is_some() || env::storage_has_key(&key(KEY_FAILED, op_id));
+    let until_ns = valid_until(&op.intent).saturating_mul(1_000_000_000);
+    if !ended
+        || crate::holds::held(op_id).is_some()
+        || !crate::purge::old_enough(op.created_at_ns.0.max(until_ns), now)
+    {
+        return false;
+    }
+    env::storage_remove(&key(KEY_OPERATION, op_id));
+    env::storage_remove(&key(KEY_FAILED, op_id));
+    true
 }
 
 #[cfg(test)]
@@ -1568,6 +1657,95 @@ mod tests {
                 v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("x"))
                     .allowed
             );
+        }
+
+        #[test]
+        fn a_role_may_set_the_worst_price_its_cow_orders_accept() {
+            // 1,000,000 sold for 300,000,000,000,000 bought (the test order).
+            let price = |min_buy: u128| CowMinPrice {
+                sell_token: addr(USDC),
+                buy_token: addr(WETH),
+                min_buy: U128(min_buy),
+                per_sell: U128(1_000_000),
+            };
+            assert!(price_met(
+                &price(300_000_000_000_000),
+                1_000_000,
+                300_000_000_000_000
+            ));
+            assert!(!price_met(
+                &price(300_000_000_000_001),
+                1_000_000,
+                300_000_000_000_000
+            ));
+            // No overflow at the largest amounts.
+            let largest = CowMinPrice {
+                per_sell: U128(u128::MAX),
+                ..price(u128::MAX)
+            };
+            assert!(price_met(&largest, u128::MAX, u128::MAX));
+            assert!(!price_met(&largest, u128::MAX, u128::MAX - 1));
+            assert_eq!(mul_wide(u128::MAX, u128::MAX), (u128::MAX - 1, 1));
+            let mut v = vault();
+            context("owner.testnet");
+            v.apply_rule_change(
+                RuleChange::SetTypedDataMinPrices {
+                    role: "swaps".into(),
+                    prices: vec![price(400_000_000_000_000)],
+                },
+                1,
+            );
+            context(AGENT);
+            let check = v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("p"));
+            assert_eq!(check.reason.as_deref(), Some("ERR_TYPED_PRICE"));
+            context("owner.testnet");
+            v.apply_rule_change(
+                RuleChange::SetTypedDataMinPrices {
+                    role: "swaps".into(),
+                    prices: vec![price(300_000_000_000_000)],
+                },
+                1,
+            );
+            context(AGENT);
+            assert!(
+                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("p"))
+                    .allowed
+            );
+        }
+
+        #[test]
+        fn an_ended_operation_is_forgotten_after_thirty_days_and_its_reference_stays_used() {
+            let mut v = vault();
+            context(AGENT);
+            let _ = v.sign_typed_data("swaps".into(), request("old"));
+            let op = last_op(&v);
+            let mut stored = operation(&op);
+            stored.signature = Some(TypedSignature {
+                r: [1; 32],
+                s: [2; 32],
+                v: 27,
+            });
+            store(&stored);
+            let at = |seconds: u64| {
+                testing_env!(
+                    VMContextBuilder::new()
+                        .current_account_id("vault.testnet".parse().unwrap())
+                        .predecessor_account_id(AGENT.parse().unwrap())
+                        .block_timestamp((NOW_S + seconds) * 1_000_000_000)
+                        .prepaid_gas(Gas::from_tgas(300))
+                        .build()
+                )
+            };
+            at(29 * 86_400);
+            assert_eq!(v.purge(crate::purge::PurgeKind::TypedData, vec![op]), 0);
+            // Thirty days after the order's own end (valid 600 s).
+            at(600 + 30 * 86_400);
+            assert_eq!(v.purge(crate::purge::PurgeKind::TypedData, vec![op]), 1);
+            assert!(v.get_typed_data_operation(op).is_none());
+            let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = v.sign_typed_data("swaps".into(), request("old"));
+            }));
+            assert!(again.is_err(), "the reference stays used");
         }
 
         #[test]

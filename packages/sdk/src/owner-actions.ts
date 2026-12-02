@@ -1,5 +1,5 @@
 import { sha256 } from "viem";
-import { canonicalSigner, eip712Approval, signerBorsh, solanaApprovalMessage, toBase64Url, parseSigner, type SignRequest } from "./signers.js";
+import { canonicalSigner, eip712Approval, signerBorsh, solanaApprovalMessage, toBase64, toBase64Url, toHex, parseSigner, type SignRequest } from "./signers.js";
 
 /** An EIP-712 message of a known type, as the vault takes it (version 14, typed_roles.rs). */
 export type KnownTypedData =
@@ -23,6 +23,30 @@ export function knownTypedDataText(message: KnownTypedData): string {
   return `Sign an EIP-2612 permit on chain ${m.chain_id}: ${hex0x(m.spender)} may spend ${BigInt(m.value)} of token ${hex0x(m.token)} (${m.name} version ${m.version}) until ${BigInt(m.deadline)}; nonce ${BigInt(m.nonce)}`;
 }
 
+/** A message for `personal_sign` (EIP-191), as the vault takes it (version 15): its bytes in base64. */
+export type PersonalMessage = { chain_id: number; message: string };
+
+/** A `personal_sign` message from its text, or from its bytes. */
+export function personalMessage(chainId: number, message: string | Uint8Array): PersonalMessage {
+  const bytes = typeof message === "string" ? new TextEncoder().encode(message) : message;
+  return { chain_id: chainId, message: toBase64(bytes) };
+}
+
+/** What an owner reads for a personal message: exactly the vault's (`personal_message_text`), each line quoted. */
+export function personalMessageText(message: PersonalMessage): string {
+  const bytes = fromBase64(message.message);
+  let text: string | null;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    text = null;
+  }
+  // As Rust's `char::is_control` (Cc), a line feed apart; a byte order mark is refused as text too.
+  if (text !== null && !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\ufeff]/.test(text)) {
+    return `Sign this message with the account's address (chain ${message.chain_id}):\n${text.split("\n").map((line) => `| ${line}`).join("\n")}`;
+  }
+  return `Sign these bytes with the account's address (chain ${message.chain_id}): 0x${toHex(bytes)}`;
+}
 
 export * from "./signers.js";
 
@@ -212,6 +236,12 @@ export function ownerActionText(input: OwnerActionInClear): string {
       if (call.method === "submit_known_typed_data") {
         const known = JSON.parse(args) as { messages: KnownTypedData[] };
         for (const message of known.messages) lines.push(knownTypedDataText(message));
+        continue;
+      }
+      // A personal message reads as its text (version 15).
+      if (call.method === "submit_personal_messages") {
+        const personal = JSON.parse(args) as { messages: PersonalMessage[] };
+        for (const message of personal.messages) lines.push(personalMessageText(message));
         continue;
       }
       lines.push(`${call.method} ${args}`);

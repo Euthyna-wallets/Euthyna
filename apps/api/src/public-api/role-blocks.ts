@@ -140,6 +140,8 @@ const block = z.discriminatedUnion("kind", [
     maxDurationDays: z.number().positive().max(31),
     /** CoW orders may carry only these appData hashes (vault version 14); absent: any. */
     cowAppData: z.array(z.string().regex(/^0x[0-9a-fA-F]{64}$/)).max(16).optional(),
+    /** A floor on CoW prices per pair, in base units (vault version 15); with any, only these pairs trade. */
+    cowMinPrices: z.array(z.strictObject({ sellToken: evmAddress, buyToken: evmAddress, minBuy: z.string().regex(/^[1-9][0-9]{0,38}$/), perSell: z.string().regex(/^[1-9][0-9]{0,38}$/) })).max(32).optional(),
   }),
   z.strictObject({
     kind: z.literal("hyperliquid"),
