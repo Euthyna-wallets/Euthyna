@@ -638,7 +638,17 @@ export class OperationWorker {
     const receipt = await this.base.receipt(hash);
     if (!receipt) {
       if (!record.txHash) {
-        await this.base.broadcastRaw(operation.signed_transaction);
+        try {
+          await this.base.broadcastRaw(operation.signed_transaction);
+        } catch (error) {
+          // A transaction no node takes (one signed by a vault from before the RLP fix, an r or s
+          // with a leading zero byte: "failed to decode") would hold its nonce, and the wallet,
+          // for ever. Once the cancellation delay has passed, its nonce is replaced instead.
+          if (!/decode|invalid|rlp|malformed/i.test(String(error))) throw error;
+          console.warn(JSON.stringify({ event: "worker.unbroadcastable", opId: record.opId, message: String(error).slice(0, 160) }));
+          await this.requestCancellation(record, operation, opBytes(record.opId));
+          return;
+        }
         await this.store.update(record, {
           state: "Broadcast",
           txHash: hash,

@@ -431,6 +431,15 @@ describe("OperationWorker", () => {
     expect(test.store.released).toEqual(["Cancelled"]);
   });
 
+  it("replaces the nonce of a signed transaction no node can decode, once the cancellation delay passed", async () => {
+    const test = harness();
+    test.base.broadcastRaw = () => Promise.reject(new Error("failed to decode signed transaction"));
+    test.near.timestampNs = 20_000_000_000n;
+    await test.createWorker().tick();
+    expect(test.near.cancellations).toBe(1);
+    expect(test.store.operation).toMatchObject({ state: "CancellationRequested" });
+  });
+
   it("warns without blocking when the agent NEAR gas balance is low", async () => {
     const test = harness();
     test.near.gasBalanceYocto = "10000000000000000000000";

@@ -142,7 +142,10 @@ export async function signAction(id: string, settle: "executed" | "queued" = "ex
     const payload = action.payloads.find((item) => item.owner_id === ownerSigner);
     check(payload, `no payload for ${ownerSigner} in ${JSON.stringify(action.payloads.map((item) => item.owner_id))}`);
     const { owner_id: _owner, ...request } = payload;
-    await api(`/actions/${id}/signatures`, { method: "POST", json: { owner_id: ownerSigner, ...(await sign(request as SignRequest)) } });
+    // A 502 from the edge while the API relays (a slow NEAR RPC): the action's own status says what happened.
+    await api(`/actions/${id}/signatures`, { method: "POST", json: { owner_id: ownerSigner, ...(await sign(request as SignRequest)) } }).catch((error: unknown) => {
+      if (!(error instanceof HttpError && error.status >= 502)) throw error;
+    });
   }
   return until(`action ${id}`, () => api<Action>(`/actions/${id}`), (now) => now.status === "failed" || now.status === "expired" || (settle === "queued" ? now.status !== "awaiting_signatures" : now.status === "executed" && (!now.rule_change || now.rule_change.state === "executed")), 240);
 }
@@ -578,16 +581,19 @@ Object.assign(steps, {
       check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
       await until(`role ${name}`, () => api<Record<string, unknown>>(`/accounts/${state.accountId}/roles/${name}`).catch(() => ({})), settled, 300);
     };
+    // Each charges its budget (A-05), so each is above the role's delay threshold of 0: held.
     const protocolBlocks = [
-      { kind: "near-call", contract: "wrap.testnet", method: "ft_metadata", conditions: [], maxDeposit: "0", maxGasTgas: 10 },
-      { kind: "solana-program", program: MEMO, discriminator: "0x653265", accounts: [], data: [] },
-      { kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "1", maxNotionalUsd: "100", maxLeverage: 1, allowCancel: true },
+      { kind: "near-call", contract: "wrap.testnet", method: "ft_metadata", conditions: [], maxDeposit: "0", maxGasTgas: 10, budget: { amount: "100", periodDays: 1 }, chargeFrom: { arg: ["amount"] } },
+      // Memo data "e2e" then eight ASCII digits, read as the u64 charged (a valid UTF-8 memo).
+      { kind: "solana-program", program: MEMO, discriminator: "0x653265", dataLen: 11, accounts: [], data: [], budget: { amount: "10000000000000000000", periodDays: 1 }, chargeOffset: 3 },
+      { kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "1", maxNotionalUsd: "100", maxLeverage: 1, allowCancel: true, budget: { amount: "1000", periodDays: 1 } },
     ];
 
     await step("a role for NEAR calls, Solana programs and Hyperliquid, every operation held 60 s; the agent in it", async () => {
       check(state.typedAgentId && state.typedAgentApiKey, "run agentTyped first");
       const role = await api<{ delay: unknown; members: Array<{ account: string }> }>(`/accounts/${state.accountId}/roles/${PROTOCOLS}`).catch(() => null);
-      if (!role?.delay) await roleBlocks(PROTOCOLS, { blocks: protocolBlocks, delay: { above: "0", seconds: 60 } }, (now) => Boolean(now.delay));
+      const hasNearCall = Boolean((role as { near_calls?: unknown[] } | null)?.near_calls?.length);
+      if (!role?.delay || !hasNearCall) await roleBlocks(PROTOCOLS, { blocks: protocolBlocks, delay: { above: "0", seconds: 60 } }, (now) => Boolean(now.delay) && Boolean((now as { near_calls?: unknown[] }).near_calls?.length));
       const members = await api<{ members: Array<{ account: string }> }>(`/accounts/${state.accountId}/roles/${PROTOCOLS}`);
       if (!members.members.some((member) => member.account === state.typedAgentAccount)) {
         const grant = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.typedAgentId}/memberships/${PROTOCOLS}`, { method: "PUT", json: {} });
@@ -600,7 +606,7 @@ Object.assign(steps, {
 
     await step("SDK: a NEAR call is held, listed, released by Euthyna, then runs", async () => {
       const agent = await client(PROTOCOLS);
-      const result = await agent.nearCall({ contract: "wrap.testnet", method: "ft_metadata", args: {}, gasTgas: 10, reference: `e2e-call-${Date.now()}` }) as Record<string, unknown>;
+      const result = await agent.nearCall({ contract: "wrap.testnet", method: "ft_metadata", args: { amount: "5" }, gasTgas: 10, reference: `e2e-call-${Date.now()}` }) as Record<string, unknown>;
       check(result.outcome === "held" && (result.waitingFor as string[]).includes("delay"), `not held: ${JSON.stringify(result).slice(0, 200)}`);
       const listed = await until("listed", () => api<{ data: Array<{ id: string; kind: string }> }>(`/accounts/${state.accountId}/held-operations`), (page) => page.data.some((item) => item.id === result.opId && item.kind === "near_call"), 60);
       check(listed, "not listed");
@@ -612,7 +618,7 @@ Object.assign(steps, {
 
     await step("SDK: a Solana Memo instruction is held, then signed with a fresh blockhash by the account's Solana key", async () => {
       const agent = await client(PROTOCOLS);
-      const instruction = { program: Array.from(base58Decode(MEMO)), accounts: [], data: Buffer.from("e2e").toString("base64") };
+      const instruction = { program: Array.from(base58Decode(MEMO)), accounts: [], data: Buffer.from("e2e00000005").toString("base64") };
       const result = await agent.solanaProgram({ instructions: [instruction], reference: `e2e-memo-${Date.now()}` }) as Record<string, unknown>;
       check(result.outcome === "held", `not held: ${JSON.stringify(result).slice(0, 200)}`);
       await released(String(result.opId));
