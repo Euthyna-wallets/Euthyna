@@ -16,9 +16,11 @@ import { createSiweMessage } from "viem/siwe";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodeFunctionData, erc20Abi } from "viem";
 import { KeyPair } from "near-api-js";
+import { base58Decode } from "@euthyna/sdk/solana";
 
 const APP = process.env.E2E_APP ?? "https://app.euthyna.io";
 const API = process.env.E2E_API ?? "https://api.euthyna.io";
+const NEAR_RPC = process.env.E2E_NEAR_RPC ?? "https://rpc.testnet.near.org";
 const STATE = process.env.E2E_STATE ?? join(homedir(), ".euthyna-e2e.json");
 
 type State = {
@@ -264,6 +266,60 @@ Object.assign(steps, {
       }, (now) => now !== null, 180);
       check(receipt!.status === "0x1", `receipt status ${receipt!.status}`);
       return `${proposed.summary}; ${operation.reference} sent ${operation.transaction} from ${receipt!.from}, status ok`;
+    });
+  },
+  async dapps() {
+    type Wallet = { network: string; address: string | null; label: string | null };
+    const nearApps = async () => (await api<{ data: Wallet[] }>(`/accounts/${state.accountId}/wallets`)).data.find((wallet) => wallet.network.startsWith("near:") && wallet.label === "apps" && wallet.address);
+    await step("the account's NEAR address for dApps (owner action, MPC key)", async () => {
+      let wallet = await nearApps();
+      if (!wallet) {
+        const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/wallets`, { method: "POST", json: { network: "near" } });
+        const done = await signAction(proposed.id);
+        check(done.status === "executed", `wallet ${done.status} ${done.failure ?? ""}`);
+        wallet = await until("NEAR address", nearApps, (now) => Boolean(now), 180);
+      }
+      return `NEAR address for dApps ${wallet!.address}`;
+    });
+    await step("a NEAR dApp's transaction: owners sign, rule delay, the vault signs, Euthyna sends it", async () => {
+      const wallet = await nearApps();
+      check(wallet, "no NEAR address for dApps");
+      const near = async (method: string, params: unknown) => ((await (await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) })).json()) as { result?: { amount?: string; status?: unknown }; error?: unknown });
+      const funded = await near("query", { request_type: "view_account", finality: "final", account_id: wallet.address });
+      check(funded.result?.amount && BigInt(funded.result.amount) > 10n ** 22n, `fund ${wallet.address} with a little NEAR first (it pays its gas)`);
+      const before = (await api<{ data: Array<{ sequence: number }> }>(`/accounts/${state.accountId}/near-transactions`)).data[0]?.sequence ?? 0;
+      const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/near-transactions`, { method: "POST", json: { title: "E2E dApp", transactions: [{ receiver_id: state.vault, actions: [{ type: "Transfer", deposit: "1" }] }] } });
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      type Kept = { sequence: number; state: string; hash: string | null };
+      const list = await until("signed NEAR transaction", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/near-transactions`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 600);
+      const tx = list.data.find((item) => item.sequence > before)!;
+      const status = await until("NEAR transaction landed", () => near("tx", { tx_hash: tx.hash, sender_account_id: wallet.address, wait_until: "NONE" }), (now) => Boolean(now.result?.status), 180);
+      check(JSON.stringify(status.result!.status).includes("SuccessValue"), `status ${JSON.stringify(status.result!.status)}`);
+      return `${proposed.summary}; transaction ${tx.hash} from ${wallet.address}, executed`;
+    });
+    await step("a Solana dApp's transaction: owners sign, rule delay, the vault signs it with a fresh blockhash", async () => {
+      const account = await api<{ wallets: Wallet[] }>(`/accounts/${state.accountId}`);
+      const solana = account.wallets.find((wallet) => wallet.network.startsWith("solana:") && wallet.address);
+      check(solana, "no Solana address");
+      const payer = base58Decode(solana.address!);
+      const data = new Uint8Array(12);
+      new DataView(data.buffer).setUint32(0, 2, true);
+      new DataView(data.buffer).setBigUint64(4, 1000n, true);
+      // A System transfer of 1000 lamports to itself, with a stale blockhash as a dApp's would be by then.
+      const message = Uint8Array.from([1, 0, 1, 2, ...payer, ...new Uint8Array(32), ...new Uint8Array(32).fill(1), 1, 1, 2, 0, 0, 12, ...data]);
+      const wire = Buffer.from([1, ...new Uint8Array(64), ...message]).toString("base64");
+      const before = (await api<{ data: Array<{ sequence: number }> }>(`/accounts/${state.accountId}/solana-transactions`)).data[0]?.sequence ?? 0;
+      const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/solana-transactions`, { method: "POST", json: { title: "E2E dApp", transactions: [{ transaction: wire }] } });
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      type Kept = { sequence: number; state: string; signature: string | null; message: string };
+      const list = await until("signed Solana transaction", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/solana-transactions`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 600);
+      const tx = list.data.find((item) => item.sequence > before)!;
+      const signed = Buffer.from(tx.message, "base64");
+      check(!signed.subarray(100, 132).equals(Buffer.alloc(32, 1)), "the blockhash was not refreshed");
+      check(signed.subarray(132).equals(Buffer.from(message.subarray(132))), "the instructions changed");
+      return `${proposed.summary}; signed ${tx.signature}, fresh blockhash, instructions unchanged`;
     });
   },
   async payees() {

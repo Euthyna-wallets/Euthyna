@@ -101,8 +101,12 @@ describe("owners' Solana and NEAR transactions", () => {
     } };
     const owner = new OwnerTransactions(counted as never, (async () => undefined) as never, () => undefined, () => NOW);
     expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
-    // Not read again for an hour.
+    // Not read again for a while...
     expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
     expect(reads).toBe(2);
+    // ...unless a rule ran on it: an upgrade brings the methods.
+    owner.forget("old.testnet");
+    await owner.follow("old.testnet");
+    expect(reads).toBe(4);
   });
 });
