@@ -338,5 +338,17 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
     "changes": ["Owners co-sign held and EVM operations (one person)", "Hard revocation: invalidateOrder, Permit2 lockdown", "Known EIP-712 written by the vault, in words (F4)", "appData per role", "Owners veto queued rule changes", "Refunds of expired holds and failed MPC signatures"],
     "upgrade_check": { "vault": "e2e-2026-12-01t22-24.euthyna-accounts.testnet", "from": "AsuBB2xpuHhAyjRTadgxGR9g5K4SqGyUGsBwhXePtrPU" }
+  },
+  "vault_v15": {
+    "observed_at": "2026-12-02T23:10:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "86kQkbibScqEajp64YJ95nh8uEDhTeZ3JKr57FdPfUZx",
+    "version": 15,
+    "wasm_size": 1413959,
+    "sha256_hex": "697acbbaf706a63912df1d4d2c0d47d04873250fe8628090e8b0d2c4baa67a93",
+    "source_commit": "f8c6f6c7d9912eaefe453a386e2d4c64ff5cfeb7",
+    "publish_tx": "4dDg4YruiHGRYhzHAstGNaZfcSh1B2Hjn6PWQrRzgWAm",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
+    "changes": ["The rule delay is for administration only: owners' transactions and signatures start at once", "personal_sign (EIP-191), read as text by the owners", "Passkeys of native Android apps (apk-key-hash origin)", "EIP-7702 off: an authorization to the zero address clears the wallet's code", "Solana: the account as one of up to 8 signers", "CoW price floors per role", "purge: ended operations forgotten after 30 days", "Removing a role clears its EIP-712 rights"]
   }
 }
