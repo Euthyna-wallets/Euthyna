@@ -359,6 +359,15 @@ Object.assign(steps, {
     const WETH = "0x4200000000000000000000000000000000000006";
     const COW = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
     await step("an agent with an evm-signatures role (owners, rule delay)", async () => {
+      // An agent a suspension took out of the role (a failed run of revoke) is made again.
+      if (state.typedAgentAccount) {
+        const current = await api<{ members: Array<{ account: string; active: boolean }> }>(`/accounts/${state.accountId}/roles/${ROLE}`).catch(() => ({ members: [] }));
+        if (current.members.some((member) => member.account === state.typedAgentAccount && !member.active)) {
+          state.typedAgentId = undefined;
+          state.typedAgentApiKey = undefined;
+          save();
+        }
+      }
       // Its API key is needed for the relay: an agent made before it was kept is made again.
       if (!state.typedAgentId || !state.typedAgentApiKey) {
         const key = KeyPair.fromRandom("ed25519");
@@ -770,7 +779,7 @@ Object.assign(steps, {
       type DaoOp = { op_id: number[]; state: string; request: { target: number[]; calldata: number[] } };
       const settlement = "9008d19f58aabd9ed0d60971565aa8510560ab41";
       const hard = await until("invalidateOrder from the account", () => view<DaoOp[]>("list_dao_transactions", { before: null, limit: 10 }), (now) => now.some((op) => Buffer.from(op.request.target).toString("hex") === settlement && Buffer.from(op.request.calldata).toString("hex").startsWith("15337bc0") && op.state !== "Scheduled"), 600);
-      const invalidate = hard.find((op) => Buffer.from(op.request.target).toString("hex") === settlement)!;
+      const invalidate = hard.find((op) => Buffer.from(op.request.target).toString("hex") === settlement && op.state !== "Scheduled")!;
       // The agent is out of its role: the next run of agentTyped makes a new one.
       state.typedAgentId = undefined;
       state.typedAgentApiKey = undefined;
