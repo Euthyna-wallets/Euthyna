@@ -6,6 +6,7 @@ mod foreign;
 pub mod hyperliquid_roles;
 pub mod near_calls;
 pub mod near_tokens;
+pub mod owner_txs;
 pub mod owners;
 pub mod recovery;
 pub mod signers;

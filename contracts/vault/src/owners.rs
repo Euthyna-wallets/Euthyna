@@ -39,13 +39,16 @@ const MAX_CALLS_TGAS: u64 = 250;
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
-const OWNER_METHODS: [&str; 6] = [
+const OWNER_METHODS: [&str; 9] = [
     "queue_rule_change",
     "request_wallet",
     "request_solana_wallet",
+    "request_near_wallet",
     "pause",
     "unpause",
     "submit_transactions",
+    "submit_solana_transactions",
+    "submit_near_transactions",
 ];
 
 /// The owners and how many of them must sign.

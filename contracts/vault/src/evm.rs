@@ -90,7 +90,10 @@ pub(crate) fn signed_transaction(
 
 /// A big-endian integer as RLP takes it: no leading zero byte.
 fn scalar(bytes: &[u8]) -> Vec<u8> {
-    let start = bytes.iter().position(|byte| *byte != 0).unwrap_or(bytes.len());
+    let start = bytes
+        .iter()
+        .position(|byte| *byte != 0)
+        .unwrap_or(bytes.len());
     bytes[start..].to_vec()
 }
 
@@ -148,7 +151,9 @@ mod tests {
             nonce: 0,
             to,
             value: U128(0),
-            input: hex_bytes("095ea7b300000000000000000000000094cc0aac535ccdb3c01d6787d6413c739ae12bc400000000000000000000000000000000000000000000000000000000000f4240"),
+            input: hex_bytes(
+                "095ea7b300000000000000000000000094cc0aac535ccdb3c01d6787d6413c739ae12bc400000000000000000000000000000000000000000000000000000000000f4240",
+            ),
             gas_limit: U128(73_112),
             max_fee_per_gas: U128(50_000_000),
             max_priority_fee_per_gas: U128(1_000_000),
@@ -156,7 +161,10 @@ mod tests {
     }
 
     fn hex_bytes(hex: &str) -> Vec<u8> {
-        (0..hex.len()).step_by(2).map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap()).collect()
+        (0..hex.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&hex[index..index + 2], 16).unwrap())
+            .collect()
     }
 
     fn signature(r: &str, s: &str) -> MpcSignature {
@@ -164,7 +172,11 @@ mod tests {
         big_r.extend(hex_bytes(r));
         let mut scalar = [0u8; 32];
         scalar.copy_from_slice(&hex_bytes(s));
-        MpcSignature { big_r, s: scalar, recovery_id: 1 }
+        MpcSignature {
+            big_r,
+            s: scalar,
+            recovery_id: 1,
+        }
     }
 
     #[test]
