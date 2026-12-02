@@ -8,7 +8,7 @@ import { hashSecret, newSecret, type IntegratorKeyStore, type IntegratorKeyView,
 import { resolveNetwork } from "./networks.js";
 import { operationStatus, operationView, type OperationDirectory, type OperationView } from "./operations.js";
 import type { RoleDirectory, RoleView } from "./roles.js";
-import { publicApi, vaultVersionsView } from "./router.js";
+import { publicApi, vaultVersionsView, type EvmTransactionInput } from "./router.js";
 
 class MemoryKeys implements IntegratorKeyStore {
   rows: (IntegratorKeyView & { secretHash: string; revokedAt: Date | null })[] = [];
@@ -293,7 +293,7 @@ async function setup() {
     creation,
     actions,
     webhooks: new MemoryWebhooks(),
-    transactionDrafts: async (vault: string, transactions: Array<{ chainId: number; to: string; value?: string; data?: string }>) => {
+    transactionDrafts: async (vault: string, transactions: EvmTransactionInput[]) => {
       drafted.push({ vault, transactions });
       return { drafts: transactions.map((transaction) => ({ chainId: transaction.chainId, to: transaction.to as `0x${string}`, value: transaction.value ?? "0", data: (transaction.data ?? "0x") as `0x${string}`, gasLimit: "60000", maxFeePerGas: "2000000000", maxPriorityFeePerGas: "1000000" })), title: "Call 0x1111…1111 on Base Sepolia", details: [] };
     },
