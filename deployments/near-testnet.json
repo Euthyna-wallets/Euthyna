@@ -325,5 +325,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
     "changes": ["Agent hourly quota on every path (A-13)", "Co-signature, delay and velocity on every path: held operations (A-14)", "revoke_typed_data: CoW cancellations signed by the vault, one owner (A-15)"],
     "upgrade_check": { "vault": "e2e-2026-12-01t22-24.euthyna-accounts.testnet", "from": "BDqbtGcb4y1zqhQr1GpDoBPeMMMJMQr3XpMqa6Pv6fFi" }
+  },
+  "vault_v14": {
+    "observed_at": "2026-12-02T21:00:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "8AiatpZjBkTfUM8pr7yDHrDFxJTuVpy8UDoJp6Wwujg7",
+    "version": 14,
+    "wasm_size": 1381331,
+    "sha256_hex": "6a7f0e2c44fa2a550453da669cf6c4cd46a42eb7fbafc0b61866368c26445724",
+    "source_commit": "1d75a118b8cd056969bbad70eca688c21612b5f0",
+    "publish_tx": "8rSBwejeX9HNt5X86FLuSfZr3kC66cxeLs9iFDZk7PkM",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
+    "changes": ["Owners co-sign held and EVM operations (one person)", "Hard revocation: invalidateOrder, Permit2 lockdown", "Known EIP-712 written by the vault, in words (F4)", "appData per role", "Owners veto queued rule changes", "Refunds of expired holds and failed MPC signatures"],
+    "upgrade_check": { "vault": "e2e-2026-12-01t22-24.euthyna-accounts.testnet", "from": "AsuBB2xpuHhAyjRTadgxGR9g5K4SqGyUGsBwhXePtrPU" }
   }
 }
