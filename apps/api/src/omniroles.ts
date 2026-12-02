@@ -74,6 +74,7 @@ import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, kecc
 import { chainClient, estimateCalls, GasEstimateError, rpcUrls, type GasCall } from "./evm-gas.js";
 import type { NearClient } from "./near.js";
 import { inBackground } from "./rpc-limiter.js";
+import { withTimeout } from "./rpc-pool.js";
 import type { NoticeReason } from "./vault-notices.js";
 import { NEAR_ACCOUNT_ID, NEAR_PROVIDER_ID, nearUserEmail } from "./near-auth.js";
 import { heldRoles, type VaultView } from "./public-api/roles.js";
@@ -270,6 +271,8 @@ const AWAITED: Record<string, (value: unknown) => boolean> = {
 const WAKE_FOLLOW_MS = 30_000;
 const DUE_MARGIN_MS = 3_000;
 const ERROR_RECHECK_MS = 30_000;
+/** The longest one vault's pass may take (several relayed transactions): past it the job moves on and reads it again. */
+const VAULT_PASS_TIMEOUT_MS = 180_000;
 const BROKEN_RECHECK_MS = 15 * 60_000;
 const STORAGE_CHECK_EVERY_MS = 30 * 60_000;
 const BUSY_RECHECK_NS = 20_000_000_000n;
@@ -2232,7 +2235,8 @@ export class OmniRolesService {
             const treasury = due[index++]!;
             const readAt = Date.now();
             try {
-              const { nextDueMs } = await this.activateDue(treasury.organizationId, treasury);
+              // One vault that never answers must not hold the others, nor the next pass.
+              const { nextDueMs } = await withTimeout(this.activateDue(treasury.organizationId, treasury), VAULT_PASS_TIMEOUT_MS, () => new Error(`no end after ${VAULT_PASS_TIMEOUT_MS / 1_000} s`));
               // A little after the window ends: the chain's clock decides, not ours.
               const idleAt = Date.now() + (this.noticesOn() ? NOTIFIED_IDLE_RECHECK_MS : IDLE_RECHECK_MS);
               let next = nextDueMs === null ? idleAt : Math.min(nextDueMs + DUE_MARGIN_MS, idleAt);
