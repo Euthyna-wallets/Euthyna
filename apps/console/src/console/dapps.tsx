@@ -375,7 +375,7 @@ function DappDialogs() {
               <h2 id="dapp-proposal-title">{`Connect ${proposal.name}?`}</h2>
             </span>
           </div>
-          <div className="kl-stack">
+          <div className="kl-card-body">
             <span className="kl-small kl-code">{hostOf(proposal.url)}</span>
             <span className="kl-small kl-muted">It will see this account's EVM address and may ask to send transactions; the owners sign each one. Only the networks where the account has a wallet can send.</span>
             <ErrorLine error={error} />
