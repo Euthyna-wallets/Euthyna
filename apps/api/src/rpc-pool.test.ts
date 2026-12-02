@@ -2,7 +2,7 @@ import { KeyPair } from "near-api-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NearClient } from "./near.js";
-import { isRateRefusal, PooledJsonRpcProvider, RpcPool } from "./rpc-pool.js";
+import { isRateRefusal, PooledJsonRpcProvider, RpcPool, RpcTimeout } from "./rpc-pool.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -70,6 +70,26 @@ describe("RPC pool", () => {
       return answer({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "Server error", data: "Account foo.testnet does not exist while viewing" } });
     }));
     await expect(new PooledJsonRpcProvider(new RpcPool(["https://paid.example/key", "https://a.example"])).sendJsonRpc("query", {})).rejects.toThrow();
+    expect(urls).toEqual(["https://paid.example/key"]);
+  });
+
+  it("gives up on an endpoint that never answers: a read goes to the next one, a send fails without being resent", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      urls.push(url);
+      // The paid endpoint accepts the connection and never answers.
+      if (url === "https://paid.example/key") return new Promise<Response>(() => undefined);
+      return Promise.resolve(answer({ jsonrpc: "2.0", id: 1, result: { ok: true } }));
+    }));
+    const pool = new RpcPool(["https://paid.example/key", "https://a.example"]);
+    const provider = new PooledJsonRpcProvider(pool, { read: 30, send: 30 });
+    await expect(provider.sendJsonRpc("query", {})).resolves.toEqual({ ok: true });
+    expect(urls).toEqual(["https://paid.example/key", "https://a.example"]);
+    expect(pool.resting("https://paid.example/key")).toBe(true);
+
+    urls.length = 0;
+    const fresh = new PooledJsonRpcProvider(new RpcPool(["https://paid.example/key", "https://a.example"]), { read: 30, send: 30 });
+    await expect(fresh.sendJsonRpc("send_tx", ["AAAA"])).rejects.toBeInstanceOf(RpcTimeout);
     expect(urls).toEqual(["https://paid.example/key"]);
   });
 });

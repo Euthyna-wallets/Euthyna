@@ -11,6 +11,33 @@ import { rpcUsage } from "./rpc-usage.js";
 import { KeyPair, keyStores, Near, providers, type Account } from "near-api-js";
 
 const RATE_REST_FIRST_MS = 30_000;
+/**
+ * How long one call may take. near-api-js sets no timeout, and an endpoint that accepts a
+ * connection and never answers held the whole background job on 2 December (no rule applied, no
+ * owner transaction started, until a restart). A read that times out goes to the next endpoint; a
+ * send is not resent (it may have been accepted) and fails for its caller, which knows its hash.
+ */
+export const READ_TIMEOUT_MS = 20_000;
+export const SEND_TIMEOUT_MS = 90_000;
+const isSend = (method: string) => method.startsWith("broadcast_tx") || method === "send_tx";
+
+export class RpcTimeout extends Error {
+  constructor(method: string, ms: number) {
+    super(`NEAR RPC: ${method} gave no answer in ${ms / 1_000} s`);
+  }
+}
+
+/** `work`, or a rejection after `ms`. The call itself is left to end on its own. */
+export function withTimeout<T>(work: Promise<T>, ms: number, onTimeout: () => Error): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(onTimeout()), ms);
+    timer.unref?.();
+  });
+  // The late answer of a call given up on must not become an unhandled rejection.
+  work.catch(() => undefined);
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 const REST_MAX_MS = 10 * 60_000;
 
 export type RestReason = "rate" | "quota" | "down";
@@ -85,7 +112,7 @@ export class RpcPool {
 export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
   private readonly byUrl = new Map<string, providers.JsonRpcProvider>();
 
-  constructor(private readonly pool: RpcPool) {
+  constructor(private readonly pool: RpcPool, private readonly timeouts: { read: number; send: number } = { read: READ_TIMEOUT_MS, send: SEND_TIMEOUT_MS }) {
     super({ url: pool.urls[0]! });
   }
 
@@ -106,10 +133,16 @@ export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
       tried.add(url);
       rpcUsage.record(this.pool.urls.indexOf(url), method, params);
       try {
-        const result = await this.on(url).sendJsonRpc<T>(method, params);
+        const ms = isSend(method) ? this.timeouts.send : this.timeouts.read;
+        const result = await withTimeout(this.on(url).sendJsonRpc<T>(method, params), ms, () => new RpcTimeout(method, ms));
         this.pool.ok(url);
         return result;
       } catch (error) {
+        if (error instanceof RpcTimeout) {
+          this.pool.rest(url, "down");
+          if (isSend(method)) throw error;
+          continue;
+        }
         const cause = (error as { cause?: unknown }).cause;
         const text = `${String((error as Error).message ?? error)} ${JSON.stringify(cause ?? "")}`;
         const reason = isRateRefusal(typeof cause === "number" ? cause : undefined, text) ?? (isDown(method, text) ? "down" : null);
