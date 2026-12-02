@@ -126,12 +126,59 @@ describe("owners' Solana and NEAR transactions", () => {
     expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
     // Right after an upgrade the next pass must see the new methods: nothing is remembered.
     await owner.follow("old.testnet");
-    expect(reads).toBe(6);
+    // Five lists a pass: Solana, NEAR, typed data, held operations, CoW cancellations.
+    expect(reads).toBe(10);
   });
 
   it("does not hide an RPC failure as an old version", async () => {
     const near = { viewFunction: async () => { throw new Error("socket hang up"); }, callFunction: async () => "hash", proxyRpc: async () => undefined };
     const owner = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW);
     await expect(owner.follow("v.testnet")).rejects.toThrow("socket hang up");
+  });
+});
+
+describe("agents' held operations and CoW cancellations (vault version 13)", () => {
+  const hold = (fields: Record<string, unknown>) => ({
+    op_id: [1, 2],
+    kind: "TypedData",
+    needs_cosign: false,
+    cosigned_by: null,
+    release_after_ns: ns(NOW - 1),
+    expires_at_ns: ns(NOW + 3_600_000),
+    ...fields,
+  });
+
+  it("releases a due operation, waits for a co-signature or the delay, drops an expired one", async () => {
+    const run = fixture({ list_held_operations: [
+      hold({}),
+      hold({ op_id: [3], needs_cosign: true }),
+      hold({ op_id: [4], release_after_ns: ns(NOW + 60_000) }),
+      hold({ op_id: [5], expires_at_ns: ns(NOW - 1) }),
+      hold({ op_id: [6], kind: "Solana", needs_cosign: true, cosigned_by: "alice.testnet" }),
+    ] });
+    const { nextDueNs } = await run.owner.follow("v.testnet");
+    expect(run.calls).toEqual([
+      { method: "release_held", args: { op_id: [1, 2], recent_blockhash: null } },
+      { method: "drop_expired_hold", args: { op_id: [5] } },
+      { method: "release_held", args: { op_id: [6], recent_blockhash: "Fresh111" } },
+    ]);
+    expect(nextDueNs).toContain(BigInt(ns(NOW + 60_000)));
+  });
+
+  it("sends a signed cancellation to CoW's orderbook once", async () => {
+    const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const views = { list_typed_cancellations: [
+      { op_id: [9], intent: { CowCancellation: { chain_id: 8453, order_uids: [[0xab, 0xcd]] } }, signature: { r: [1], s: [2], v: 27 } },
+      { op_id: [8], intent: { CowCancellation: { chain_id: 8453, order_uids: [[1]] } }, signature: null },
+    ] };
+    const near = {
+      viewFunction: async <T>(_vault: string, method: string) => ((views as Record<string, unknown>)[method] ?? (method.startsWith("list_") ? [] : undefined)) as T,
+      callFunction: async () => "hash",
+      proxyRpc: async <T>() => ({}) as T,
+    };
+    const owner = new OwnerTransactions(near, async <T>() => ({}) as T, () => undefined, () => NOW, async (url, body) => { sent.push({ url, body }); return 200; });
+    await owner.follow("v.testnet");
+    await owner.follow("v.testnet");
+    expect(sent).toEqual([{ url: "https://api.cow.fi/base/api/v1/orders", body: { orderUids: ["0xabcd"], signature: "0x01021b", signingScheme: "eip712" } }]);
   });
 });

@@ -452,7 +452,7 @@ impl Vault {
         role: String,
         request: SolanaTransferRequest,
         token_2022_decimals: Option<u8>,
-    ) -> Promise {
+    ) -> PromiseOrValue<()> {
         self.assert_not_paused();
         let member = env::predecessor_account_id();
         let now = env::block_timestamp();
@@ -491,7 +491,7 @@ impl Vault {
             "ERR_REFERENCE_ALREADY_USED"
         );
 
-        let op_id = self.next_operation_id(&member, 0);
+        let op_id = self.next_agent_operation_id(&member, 0);
         self.references.insert(reference_key, op_id);
         let program = match (token_2022_decimals, &request.asset) {
             (Some(decimals), SolanaAsset::Spl { .. }) => TokenProgram::Token2022 { decimals },
@@ -499,10 +499,11 @@ impl Vault {
         };
         let message = transfer_message_with(from, &request, program);
         require!(message.len() <= 1232 - 65, "ERR_SOLANA_TX_TOO_LARGE");
+        let gate = self.gate(&role, crate::holds::VELOCITY_SOLANA, Some(amount), now);
         store(&SolanaOperation {
             op_id,
-            member,
-            role,
+            member: member.clone(),
+            role: role.clone(),
             consumption: AllowanceConsumption {
                 key: allowance,
                 amount: U128(amount),
@@ -519,19 +520,17 @@ impl Vault {
             "OMNIROLES_SOLANA_OPERATION:{}",
             hex::encode(op_id)
         ));
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path: SOLANA_PATH.to_owned(),
-                payload_v2: MpcPayload::Eddsa(hex::encode(&message)),
-                domain_id: SOLANA_DOMAIN_ID,
-            })
-            .then(
-                ext_solana_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_solana_signature(op_id),
-            )
+        if self.hold_if_gated(
+            crate::holds::HeldKind::Solana,
+            op_id,
+            &role,
+            &member,
+            gate,
+            now,
+        ) {
+            return PromiseOrValue::Value(());
+        }
+        PromiseOrValue::Promise(self.start_solana(op_id, None))
     }
 
     #[private]
@@ -610,6 +609,8 @@ impl Vault {
     /// it). So `SOLANA_EXPIRED_AFTER_NS` after signing, a transaction that has not landed never
     /// will, and the role is freed then rather than after the settlement timeout.
     pub fn release_solana_unconfirmed(&mut self, op_id: OperationId) {
+        // A held operation has not started: nothing to release (holds.rs).
+        require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);
         require!(
             op.state == OperationState::PossiblySigned,
@@ -720,6 +721,41 @@ impl Vault {
         budget.balance = U128(budget.balance.0.saturating_sub(op.consumption.amount.0));
         op.state = terminal;
         store(&op);
+    }
+}
+
+impl Vault {
+    /// MPC signs the operation's message; a held one first gets a fresh `blockhash`.
+    pub(crate) fn start_solana(
+        &mut self,
+        op_id: OperationId,
+        blockhash: Option<[u8; 32]>,
+    ) -> Promise {
+        let mut op = operation(&op_id);
+        if let Some(blockhash) = blockhash {
+            let from = wallet()
+                .and_then(|w| w.address)
+                .expect("ERR_WALLET_NOT_DERIVED");
+            let at = crate::owner_txs::solana_blockhash_at(&op.message, &from)
+                .unwrap_or_else(|e| env::panic_str(e));
+            op.message[at..at + 32].copy_from_slice(&blockhash);
+            // Counted from its start: a held operation is not "unconfirmed" while it waited.
+            op.signed_at_ns = U64(env::block_timestamp());
+            store(&op);
+        }
+        ext_mpc::ext(self.mpc_contract_id.clone())
+            .with_attached_deposit(MPC_SIGN_DEPOSIT)
+            .with_static_gas(MPC_SIGN_GAS)
+            .sign(MpcSignRequest {
+                path: SOLANA_PATH.to_owned(),
+                payload_v2: MpcPayload::Eddsa(hex::encode(&op.message)),
+                domain_id: SOLANA_DOMAIN_ID,
+            })
+            .then(
+                ext_solana_self::ext(env::current_account_id())
+                    .with_static_gas(MPC_CALLBACK_GAS)
+                    .on_solana_signature(op_id),
+            )
     }
 }
 

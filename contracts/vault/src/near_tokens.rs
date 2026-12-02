@@ -188,7 +188,11 @@ impl Vault {
     }
 
     /// Agent: checked, charged to the budget, then `ft_transfer` from the vault.
-    pub fn execute_near(&mut self, role: String, request: NearTransferRequest) -> Promise {
+    pub fn execute_near(
+        &mut self,
+        role: String,
+        request: NearTransferRequest,
+    ) -> PromiseOrValue<()> {
         self.assert_not_paused();
         require!(
             env::prepaid_gas()
@@ -230,12 +234,13 @@ impl Vault {
             "ERR_REFERENCE_ALREADY_USED"
         );
 
-        let op_id = self.next_operation_id(&member, 0);
+        let op_id = self.next_agent_operation_id(&member, 0);
         self.references.insert(reference_key, op_id);
+        let gate = self.gate(&role, crate::holds::VELOCITY_NEAR, Some(amount), now);
         store(&NearOperation {
             op_id,
-            member,
-            role,
+            member: member.clone(),
+            role: role.clone(),
             consumption: AllowanceConsumption {
                 key: allowance,
                 amount: U128(amount),
@@ -246,15 +251,17 @@ impl Vault {
             created_at_ns: U64(now),
         });
         env::log_str(&format!("OMNIROLES_NEAR_OPERATION:{}", hex::encode(op_id)));
-        ext_ft::ext(request.token)
-            .with_attached_deposit(NearToken::from_yoctonear(1))
-            .with_static_gas(FT_TRANSFER_GAS)
-            .ft_transfer(request.receiver_id, request.amount, request.memo)
-            .then(
-                ext_near_self::ext(env::current_account_id())
-                    .with_static_gas(FT_CALLBACK_GAS)
-                    .on_near_transfer(op_id),
-            )
+        if self.hold_if_gated(
+            crate::holds::HeldKind::NearTransfer,
+            op_id,
+            &role,
+            &member,
+            gate,
+            now,
+        ) {
+            return PromiseOrValue::Value(());
+        }
+        PromiseOrValue::Promise(self.start_near_transfer(op_id))
     }
 
     /// Success spends the budget; failure releases it. The reference stays used.
@@ -275,6 +282,8 @@ impl Vault {
     /// Anyone, after the unconfirmed timeout, for an operation whose callback
     /// never ran: frees the role and the membership, keeps the budget spent.
     pub fn release_near_unconfirmed(&mut self, op_id: OperationId) {
+        // A held operation has not started: nothing to release (holds.rs).
+        require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);
         require!(op.state == NearOperationState::Pending, "ERR_NOT_PENDING");
         require!(
@@ -407,6 +416,25 @@ impl Vault {
         op.state = terminal;
         store(&op);
         env::log_str(&format!("OMNIROLES_NEAR_{label}:{}", hex::encode(op.op_id)));
+    }
+}
+
+impl Vault {
+    pub(crate) fn start_near_transfer(&mut self, op_id: OperationId) -> Promise {
+        let mut op = operation(&op_id);
+        // Counted from its start: a held operation is not "unconfirmed" while it waited.
+        op.created_at_ns = U64(env::block_timestamp());
+        store(&op);
+        let request = op.request;
+        ext_ft::ext(request.token)
+            .with_attached_deposit(NearToken::from_yoctonear(1))
+            .with_static_gas(FT_TRANSFER_GAS)
+            .ft_transfer(request.receiver_id, request.amount, request.memo)
+            .then(
+                ext_near_self::ext(env::current_account_id())
+                    .with_static_gas(FT_CALLBACK_GAS)
+                    .on_near_transfer(op_id),
+            )
     }
 }
 

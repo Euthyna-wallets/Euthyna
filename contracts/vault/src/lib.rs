@@ -1,8 +1,10 @@
 #![allow(clippy::too_many_arguments)]
+pub mod agent_quota;
 pub mod bank;
 mod conditions;
 mod evm;
 mod foreign;
+pub mod holds;
 pub mod hyperliquid_roles;
 pub mod near_calls;
 pub mod near_tokens;
@@ -709,7 +711,7 @@ impl Vault {
 
         let nonce = wallet.next_nonce;
         let (transaction, tx_digest) = evm::build_transaction(&role_state.config, nonce, &request);
-        let op_id = self.next_operation_id(&member, request.chain_id);
+        let op_id = self.next_agent_operation_id(&member, request.chain_id);
         let expires_at_ns = now.saturating_add(self.operation_ttl_ns);
         // A chain the members turned to sponsored execution: MPC signs the wallet's EIP-712 Execute
         // of the same call instead of a transaction (same checks, the relayer pays the gas).
@@ -2274,6 +2276,16 @@ impl Vault {
             s,
             recovery_id,
         })
+    }
+
+    /// An operation an agent opens: counted against its hourly quota (`agent_quota`), then numbered.
+    pub(crate) fn next_agent_operation_id(
+        &mut self,
+        member: &AccountId,
+        chain_id: u64,
+    ) -> OperationId {
+        agent_quota::take(member, env::block_timestamp());
+        self.next_operation_id(member, chain_id)
     }
 
     fn next_operation_id(&mut self, member: &AccountId, chain_id: u64) -> OperationId {

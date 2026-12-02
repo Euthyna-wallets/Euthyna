@@ -39,8 +39,9 @@ const MAX_CALLS_TGAS: u64 = 250;
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
-const OWNER_METHODS: [&str; 11] = [
+const OWNER_METHODS: [&str; 12] = [
     "suspend_member",
+    "revoke_typed_data",
     "submit_typed_data",
     "queue_rule_change",
     "request_wallet",
@@ -665,12 +666,18 @@ fn veto_challenge(queue_id: &QueueId, expires_at_ns: u64) -> [u8; 32] {
     )
 }
 
+/// What one owner may do alone: take powers away (suspend an agent, revoke its signatures).
+const ONE_OWNER_METHODS: [&str; 2] = ["suspend_member", "revoke_typed_data"];
+
 /// How many owners an action needs: one owner suspends a member at once (a suspension only takes
 /// powers away; giving them back needs the threshold and the rule delay), the threshold otherwise.
 pub(crate) fn required_approvals(action: &OwnerAction, threshold: u32) -> u32 {
     match action {
         OwnerAction::Calls { calls }
-            if !calls.is_empty() && calls.iter().all(|call| call.method == "suspend_member") =>
+            if !calls.is_empty()
+                && calls
+                    .iter()
+                    .all(|call| ONE_OWNER_METHODS.contains(&call.method.as_str())) =>
         {
             1
         }
@@ -697,6 +704,10 @@ mod tests {
         };
         assert_eq!(required_approvals(&suspend, 3), 1);
         assert_eq!(required_approvals(&mixed, 3), 3);
+        let revoke = OwnerAction::Calls {
+            calls: vec![call("suspend_member"), call("revoke_typed_data")],
+        };
+        assert_eq!(required_approvals(&revoke, 3), 1);
         assert_eq!(
             required_approvals(&OwnerAction::Calls { calls: vec![] }, 2),
             2

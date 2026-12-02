@@ -247,9 +247,10 @@ function requireAgent(auth: AuthGateway, limiter: RateLimiter) {
       throw new HTTPException(429, { message: "rate limit exceeded" });
     }
     // In the background: an agent low on NEAR for gas is topped up before it is stuck.
-    const gas = identity.nearAccountId ? agentGas?.check(identity.nearAccountId) : undefined;
+    const heavy = context.req.path === "/v1/agent/gas";
+    const gas = identity.nearAccountId ? agentGas?.check(identity.nearAccountId, heavy) : undefined;
     // Asked before a call the agent makes on chain without this server (sealed orders): wait for it.
-    if (context.req.path === "/v1/agent/gas") await gas;
+    if (heavy) await gas;
     context.set("agent", identity);
     await next();
   };
