@@ -798,6 +798,67 @@ paths:
         5XX:
           $ref: '#/components/responses/Error'
 
+  /v1/accounts/{account_id}/transactions:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Owners]
+      operationId: proposeTransactions
+      summary: Send EVM transactions from the account's wallet
+      description: |
+        What a dApp asks of the account's wallet (WalletConnect `eth_sendTransaction`),
+        as an owner action: Euthyna estimates the gas from the account's own wallet,
+        the owners sign, the transactions wait the account's rule delay (the veto
+        window), then the vault has them signed in order and Euthyna sends them.
+        They then appear in `GET /v1/operations?account_id=…` with their hash.
+        The account must have a wallet on each network (`wallet_missing`), and a
+        transaction that would revert is refused before anyone signs (`would_revert`).
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transactions]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                  description: Shown before the transactions' description, e.g. the dApp's name.
+                transactions:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [network, to]
+                    properties:
+                      network:
+                        type: string
+                        description: CAIP-2, `eip155:<chain id>`.
+                        example: eip155:84532
+                      to:
+                        type: string
+                        pattern: '^0x[0-9a-fA-F]{40}$'
+                      value:
+                        type: string
+                        description: Wei, decimal or `0x` hex.
+                      data:
+                        type: string
+                        description: Calldata, `0x` hex.
+                      gas:
+                        type: string
+                        description: A gas limit to use instead of the estimate.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/version:
     parameters:
       - $ref: '#/components/parameters/AccountId'

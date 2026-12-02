@@ -277,6 +277,8 @@ class MemoryCreation {
   }
 }
 
+const drafted: Array<{ vault: string; transactions: unknown[] }> = [];
+
 async function setup() {
   const keys = new MemoryKeys();
   const creation = new MemoryCreation();
@@ -291,6 +293,10 @@ async function setup() {
     creation,
     actions,
     webhooks: new MemoryWebhooks(),
+    transactionDrafts: async (vault: string, transactions: Array<{ chainId: number; to: string; value?: string; data?: string }>) => {
+      drafted.push({ vault, transactions });
+      return { drafts: transactions.map((transaction) => ({ chainId: transaction.chainId, to: transaction.to as `0x${string}`, value: transaction.value ?? "0", data: (transaction.data ?? "0x") as `0x${string}`, gasLimit: "60000", maxFeePerGas: "2000000000", maxPriorityFeePerGas: "1000000" })), title: "Call 0x1111…1111 on Base Sepolia", details: [] };
+    },
     vaultVersions: async () => vaultVersionsView([
       { code_hash: "54n3Tt1xQbW3mRrW2y7zQ5Y8pX7c9Vd4eF2gH3jK4mN", size: 851_000, notes: "", published_at_ns: "1764500000000000000" },
       { code_hash: "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E", size: 1_148_180, notes: "audit fixes", published_at_ns: "1764586800000000000" },
@@ -366,6 +372,21 @@ describe("public API v1", () => {
     expect(all.data.find((entry) => entry.id === "jito")!.chains).toEqual(["solana:mainnet"]);
     expect((await call("/protocols?network=mainnet", { key: reader })).status).toBe(400);
     expect((await call("/protocols")).status).toBe(401);
+  });
+
+  it("proposes a dApp's EVM transaction from the account's wallet, for the owners to sign", async () => {
+    const { call, admin, reader, actions } = await setup();
+    drafted.length = 0;
+    const send = (key: string, idem: string, body: unknown) => call("/accounts/a1/transactions", { method: "POST", key, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const transaction = { network: "eip155:84532", to: "0x1111111111111111111111111111111111111111", value: "0x10", data: "0xa9059cbb" };
+    expect((await send(reader, "tx-000001", { transactions: [transaction] })).status).toBe(403);
+    expect((await send(admin, "tx-000002", { transactions: [{ ...transaction, network: "solana:x" }] })).status).toBe(400);
+    expect((await send(admin, "tx-000003", { transactions: [{ ...transaction, data: "0xabc" }] })).status).toBe(400);
+    const made = await send(admin, "tx-000004", { transactions: [transaction], title: "Uniswap" });
+    expect(made.status).toBe(202);
+    expect(drafted.at(-1)).toMatchObject({ transactions: [{ chainId: 84532, to: transaction.to, value: "16", data: "0xa9059cbb" }] });
+    expect(actions.created.at(-1)).toMatchObject({ kind: "account.transactions", summary: "Uniswap: Call 0x1111…1111 on Base Sepolia", calls: [{ method: "submit_transactions", transactions: [{ chainId: 84532, value: "16" }] }] });
+    expect((await call("/accounts/zz/transactions", { method: "POST", key: admin, body: JSON.stringify({ transactions: [transaction] }), headers: { "idempotency-key": "tx-000005" } })).status).toBe(404);
   });
 
   it("reads an account's wallets and its rule changes", async () => {

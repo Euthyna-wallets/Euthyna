@@ -34,7 +34,9 @@ import { loadEnv } from "./env.js";
 import { NearClient } from "./near.js";
 import { RegistryService } from "./registry-db.js";
 import { PaymentService } from "./payments.js";
-import { OmniRolesService } from "./omniroles.js";
+import { OmniRolesError, OmniRolesService } from "./omniroles.js";
+import { ApiError } from "./public-api/errors.js";
+import { BASE_SEPOLIA, describeDaoTransactions } from "@euthyna/sdk/roles";
 import { vaultNotices } from "./vault-notices.js";
 import { TtlCache } from "./ttl-cache.js";
 import { chequeChain, finalTransaction, NearChequeRelayer, storageRegistered } from "./market/near-market.js";
@@ -350,6 +352,15 @@ const app = createApp({
           return { vault: account.vault, evm: at(CHAINS.base![publicApiNetwork]), solana: at(CHAINS.solana![publicApiNetwork]) };
         },
       }) } : {}),
+    async transactionDrafts(vault, transactions) {
+      try {
+        const drafts = await omniroles.draftTransactions(vault, transactions);
+        return { drafts, ...describeDaoTransactions(drafts, { profile: BASE_SEPOLIA }) };
+      } catch (error) {
+        if (error instanceof OmniRolesError) throw new ApiError(error.status, error.code, error.message);
+        throw error;
+      }
+    },
     vaultVersions: cachedVaultVersions(() => near.viewFunction<Array<{ code_hash: string; size: number; notes: string; published_at_ns: string }>>(env.NOMOS_ID, "versions")),
     limiter: new QuotaRateLimiter(quota, "integrator", 600, 60_000),
   },

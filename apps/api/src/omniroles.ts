@@ -1503,6 +1503,18 @@ export class OmniRolesService {
     input: { title?: string | undefined; transactions: Array<{ chainId: number; to: string; value?: string | undefined; data?: string | undefined; gas?: string | undefined }> },
   ) {
     const treasury = await this.requireTreasury(organizationId);
+    const drafts = await this.draftTransactions(treasury.vaultAccountId, input.transactions);
+    const title = input.title?.trim() || describeDaoTransactions(drafts, { profile: PROFILE }).title;
+    return this.proposal(treasury, title, [{ method: "submit_transactions", transactions: drafts }], await this.labels(organizationId));
+  }
+
+  /**
+   * The owners' EVM transactions as the vault takes them (`submit_transactions`): gas estimated
+   * from the account's own wallet on each chain, calls of one chain together and in order.
+   */
+  async draftTransactions(vaultAccountId: string, transactions: Array<{ chainId: number; to: string; value?: string | undefined; data?: string | undefined; gas?: string | undefined }>): Promise<DaoTransactionDraft[]> {
+    const input = { transactions };
+    const treasury = { vaultAccountId };
     if (input.transactions.length === 0 || input.transactions.length > 10) {
       throw new OmniRolesError(400, "invalid_transactions", "between 1 and 10 transactions per proposal");
     }
@@ -1549,8 +1561,7 @@ export class OmniRolesService {
         };
       });
     }
-    const title = input.title?.trim() || describeDaoTransactions(drafts, { profile: PROFILE }).title;
-    return this.proposal(treasury, title, [{ method: "submit_transactions", transactions: drafts }], await this.labels(organizationId));
+    return drafts;
   }
 
   async suppliers(organizationId: string) {

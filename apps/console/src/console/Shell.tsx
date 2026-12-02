@@ -3,6 +3,7 @@
  * zones (Work: what happens every day; Authority: what owners decide, rarely and signed), then
  * Developers and Settings. Visual reference: the Klaros Console design system.
  */
+import { DappsProvider } from "./dapps.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
@@ -85,6 +86,7 @@ export function Shell() {
   return (
     <WalletProvider>
       <AccountProvider organizationId={ready && active ? active.id : ""}>
+      <DappsProvider>
       <div className="kl kl-shell">
         <aside className="kl-side">
           <div className="kl-brand">
@@ -134,6 +136,7 @@ export function Shell() {
           )}
         </div>
       </div>
+      </DappsProvider>
       </AccountProvider>
     </WalletProvider>
   );
