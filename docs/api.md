@@ -213,8 +213,10 @@ refused.
 ### Owners' Solana and NEAR transactions (WalletConnect)
 
 Solana and NEAR dApps connect to the account too (`apps/console/src/console/dapp-chains.ts`),
-from vault versions with `submit_solana_transactions` and `submit_near_transactions`
-(`contracts/vault/src/owner_txs.rs`); an older vault answers `vault_outdated`.
+from vault version `EDCzXT3XuiwYw6sBChcPaeCiqREgiod1586726QigPdJ` (published on
+`euthyna-accounts.testnet`, 2026-12-02, reproducible build of `b1db0b5`), which has
+`submit_solana_transactions` and `submit_near_transactions` (`contracts/vault/src/owner_txs.rs`);
+an older vault answers `vault_outdated` until its owners move it to that version.
 
 - Solana: `POST /v1/accounts/{id}/solana-transactions` takes the transactions as wallets get
   them (base64). The account's Solana address must be the fee payer and the only signer.
