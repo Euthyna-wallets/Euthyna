@@ -312,5 +312,18 @@
     "publish_tx": "9NeFCkuWdGPE9MNC8dekpxHqV4EYeSVYE1ShPLUMdeps",
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
     "changes": ["Agents sign Permit2 approvals and CoW orders under their role: sign_typed_data, check_typed_data, SetTypedDataPermission (#345)", "Owner EIP-712 signatures are low-s (#345)"]
+  },
+  "vault_audit_fixes": {
+    "observed_at": "2026-12-02T19:00:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "AsuBB2xpuHhAyjRTadgxGR9g5K4SqGyUGsBwhXePtrPU",
+    "version": 13,
+    "wasm_size": 1321874,
+    "sha256_hex": "92c337bb2d0b1a40bb47b66eda82f1ebce41b484a14c1a9d86f1b4972f55a7f3",
+    "source_commit": "81ebffc909a2c089d712afccab7324c0ed24af6e",
+    "publish_tx": "7KPcodkkZRMQGNF58i4fyYpEuiu24xHohfBrnzD5dvSC",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
+    "changes": ["Agent hourly quota on every path (A-13)", "Co-signature, delay and velocity on every path: held operations (A-14)", "revoke_typed_data: CoW cancellations signed by the vault, one owner (A-15)"],
+    "upgrade_check": { "vault": "e2e-2026-12-01t22-24.euthyna-accounts.testnet", "from": "BDqbtGcb4y1zqhQr1GpDoBPeMMMJMQr3XpMqa6Pv6fFi" }
   }
 }
