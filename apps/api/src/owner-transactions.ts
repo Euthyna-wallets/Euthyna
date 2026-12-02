@@ -36,7 +36,6 @@ const NEAR_RESIGN_AFTER_MS = 3 * 60_000;
 const NEAR_MAX_SIGNATURES = 5;
 const START_GAS = "100000000000000";
 const FOLLOW_NS = 10_000_000_000n;
-const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
 /** The vault lets a typed data be signed again a minute after; the worker waits two. */
 const TYPED_RESIGN_AFTER_MS = 2 * 60_000;
 
@@ -46,8 +45,6 @@ export class OwnerTransactions {
   /** NEAR transactions seen on chain, and how many times each was signed: by vault and sequence. */
   private readonly landed = new Set<string>();
   private readonly signatures = new Map<string, number>();
-  /** Vaults from before these methods, until when they are read again (an upgrade adds them: `forget`). */
-  private readonly unsupported = new Map<string, number>();
 
   constructor(
     private readonly near: OwnerTransactionsNear,
@@ -56,25 +53,25 @@ export class OwnerTransactions {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
-  /** The vault's code may have changed (a rule ran, an upgrade among them): read it again. */
-  forget(vault: string): void {
-    for (const key of [...this.unsupported.keys()]) if (key.startsWith(`${vault} `)) this.unsupported.delete(key);
-  }
+  /** Kept for callers: nothing is remembered about a vault's version any more. */
+  forget(_vault: string): void {}
 
   async follow(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
     const [solana, near, typed] = await Promise.all([this.followSolana(vault), this.followNear(vault), this.followTypedData(vault)]);
     return { hashes: [...solana.hashes, ...near.hashes, ...typed.hashes], nextDueNs: [...solana.nextDueNs, ...near.nextDueNs, ...typed.nextDueNs] };
   }
 
-  /** A version without this method has none: it is not read again for a while (per method). */
+  /**
+   * A version without this method has none. Not remembered: right after an upgrade the final blocks
+   * still show the old code for a few seconds, and remembering that held a message signed after the
+   * upgrade for the whole wait (e2e, 2 December). Three empty reads a pass cost less.
+   */
   private async list<T>(vault: string, method: string): Promise<T[]> {
-    const key = `${vault} ${method}`;
-    if ((this.unsupported.get(key) ?? 0) > this.now()) return [];
     try {
       return (await this.near.viewFunction<T[] | null>(vault, method, { limit: 20 })) ?? [];
     } catch (error) {
-      if (/MethodNotFound|MethodResolveError/.test(String(error))) this.unsupported.set(key, this.now() + UNSUPPORTED_RECHECK_MS);
-      return [];
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return [];
+      throw error;
     }
   }
 

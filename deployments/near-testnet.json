@@ -287,5 +287,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest); the same run rebuilt CRXyDD3F byte for byte",
     "changes": ["owners' Solana and NEAR transactions (#337)", "EVM r and s without leading zero bytes (#333)"],
     "upgrade_check": { "vault": "e2e-2026-12-01t22-24.euthyna-accounts.testnet", "from": "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E" }
+  },
+  "vault_typed_data": {
+    "observed_at": "2026-12-02T14:15:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "EAxdhNLs9Ht9Zphde24auKKdekoBxUhFQMxPaMv8LGiw",
+    "version": 11,
+    "wasm_size": 1227874,
+    "sha256_hex": "c3b50fb85e33f10d6ded7897deab5ac95d394cfaa5c5d1ac53bdf0aa51a2c0a4",
+    "source_commit": "654392314cd8e2de1604bd96699a4aa737566eeb",
+    "publish_tx": "DVarBKC6GpWm9kmT7zQJi5LCKxrCHfUfk8ESLfDpWGbW",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
+    "changes": ["EIP-712 messages signed by the vault (#342)", "suspend_member among the owner methods, one owner enough (#342)"],
+    "upgrade_check": { "vault": "e2e-2026-12-01t22-24.euthyna-accounts.testnet", "from": "EDCzXT3XuiwYw6sBChcPaeCiqREgiod1586726QigPdJ" }
   }
 }
