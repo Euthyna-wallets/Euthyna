@@ -247,6 +247,11 @@ export type MultisigAction =
   | { SetRecovery: { recovery: RecoverySettings | null } }
   | "CancelRecovery"
   | { SetOwnersWithAgents: { owners: VaultOwners; agents: { agents: string[]; agents_alone: boolean } } };
+/** As the vault counts: one owner suspends members at once, the threshold decides the rest. */
+export function requiredApprovals(action: MultisigAction, threshold: number): number {
+  if (typeof action === "object" && "Calls" in action && action.Calls.calls.length > 0 && action.Calls.calls.every((call) => call.method === "suspend_member")) return 1;
+  return threshold;
+}
 export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
 export type RecoverySettings = { guardians: Guardian[]; threshold: number; delay_seconds: string };
 export type MultisigProposal = {
@@ -698,6 +703,14 @@ export class OwnerActions {
     return { message: text ?? multisigMessage(summary, vault, multisig.action_id), text };
   }
 
+  /** Whether the vault's owners may call `suspend_member` (the version with EIP-712 messages has it). */
+  private async supportsImmediateSuspension(vault: string): Promise<boolean> {
+    return await this.chain.view(vault, "list_owner_typed_data", { limit: 1 }, "optimistic").then(() => true, (error: unknown) => {
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;
+      throw error;
+    });
+  }
+
   private async vaultOwners(vault: string): Promise<VaultOwners> {
     const owners = await this.chain.view<VaultOwners | null>(vault, "get_owners", {}, "optimistic");
     if (!owners) throw new ApiError(409, "owners_unsupported", "This vault holds no owners");
@@ -726,7 +739,7 @@ export class OwnerActions {
         kind: row.kind,
         summary: row.summary,
         status,
-        threshold: owners.threshold,
+        threshold: requiredApprovals(multisig.action, owners.threshold),
         multisig: vault,
         proposal_id: null,
         payloads,
@@ -810,7 +823,7 @@ export class OwnerActions {
     }
     const owners = await this.read(() => this.vaultOwners(vault));
     const valid_approvals = approvals.filter((approval) => owners.owners.includes(approval.public_key));
-    if (valid_approvals.length >= owners.threshold) {
+    if (valid_approvals.length >= requiredApprovals((saved.proposal as MultisigProposal).multisig.action, owners.threshold)) {
       if (!(await this.allowRelay(row.organizationId))) throw new ApiError(429, "rate_limited", "Too many relayed transactions for this organization today");
       const { multisig } = saved.proposal as MultisigProposal;
       let outcome: { hash: string; failure: string | null };
@@ -1492,6 +1505,10 @@ export class OwnerActions {
     // `suspend_member` either (not one of the vault's owner methods): they take the roles away, as
     // a rule change, after the rule delay.
     if (isMultisig(treasury)) {
+      // From the version with `suspend_member` among the owner methods: one owner, at once.
+      if (await this.read(() => this.supportsImmediateSuspension(treasury.vaultAccountId))) {
+        return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")} (at once, one owner is enough)`, calls: roles.map((role) => ({ method: "suspend_member" as const, role, member: input.member })) });
+      }
       return this.create({ ...input, kind: SUSPEND, summary: `Take ${roles.join(", ")} from ${input.member} (after the rule delay)`, changes: roles.map((role) => ({ RevokeMembership: { role, member: input.member } }) as RuleChange) });
     }
     return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}`, suspend: { member: input.member, roles } });

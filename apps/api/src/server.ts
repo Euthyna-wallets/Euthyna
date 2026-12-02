@@ -363,7 +363,7 @@ const app = createApp({
       }
     },
     async ownerTransactions(vault, chain, before, limit) {
-      const method = chain === "solana" ? "list_owner_solana_transactions" : "list_owner_near_transactions";
+      const method = chain === "solana" ? "list_owner_solana_transactions" : chain === "near" ? "list_owner_near_transactions" : "list_owner_typed_data";
       // A vault from before these methods has none.
       const list = await near.viewFunction<Array<Record<string, unknown>>>(vault, method, { before, limit: Math.min(limit, 50) }).catch((error: unknown) => {
         if (/MethodNotFound|MethodResolveError/.test(String(error))) return [];
@@ -371,8 +371,8 @@ const app = createApp({
       });
       return list.map((item) => ownerTransactionView(chain, item));
     },
-    async ownerTransactionsSupported(vault) {
-      return await near.viewFunction(vault, "list_owner_near_transactions", { limit: 1 }).then(() => true, (error: unknown) => {
+    async ownerTransactionsSupported(vault, method = "list_owner_near_transactions") {
+      return await near.viewFunction(vault, method, { limit: 1 }).then(() => true, (error: unknown) => {
         if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;
         throw error;
       });

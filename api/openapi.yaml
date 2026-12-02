@@ -943,6 +943,84 @@ paths:
           $ref: '#/components/responses/Error'
         5XX:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/typed-data:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: listTypedData
+      summary: The owners' EIP-712 messages, newest first
+      description: |
+        As the vault keeps them: the two hashes, the digest it computed, and once
+        signed the signature (`r ‖ s ‖ v`, hex) as `eth_signTypedData_v4` returns it.
+        `cursor`: the last `sequence` read.
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: The messages
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OwnerTypedData'
+                  next_cursor:
+                    type: [string, 'null']
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Owners]
+      operationId: proposeTypedData
+      summary: Sign an EIP-712 message with the account's EVM address
+      description: |
+        What an EVM dApp asks the account to sign (WalletConnect
+        `eth_signTypedData_v4`: a permit, a Permit2 approval, a CoW Swap order…),
+        as an owner action. The API reads it and says what it does in the action's
+        summary. It refuses a message without a chain id, a permit for another
+        owner, an approval, permit or order that runs more than 31 days, and a CoW
+        order paying another address. Unlimited amounts are said plainly. After the
+        rule delay the vault computes the digest itself,
+        `keccak256(0x1901 ‖ domainSeparator ‖ structHash)`, and MPC signs it with
+        the account's EVM key (the same address on every EVM chain). Message
+        signatures (`personal_sign`) stay refused. Needs a vault version that signs
+        them (`vault_outdated`).
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [typed_data]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                  description: Shown before the message's description, e.g. the dApp's name.
+                typed_data:
+                  description: The message as the dApp gives it, JSON text or object (domain, types, primaryType, message).
+                  oneOf:
+                    - type: string
+                    - type: object
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/near-transactions:
     parameters:
       - $ref: '#/components/parameters/AccountId'
@@ -1821,8 +1899,11 @@ paths:
       summary: Stop the agent in every role it holds
       description: |
         On an account whose vault is its own multisig (every account made
-        today), the owners sign it: the agent's roles are taken away as a rule
-        change, after the account's rule delay. On an account governed by a
+        today), one owner's signature is enough and it takes effect as soon
+        as it is relayed (`suspend_member`, vault versions with EIP-712
+        messages; `threshold` is 1). On an older version, the owners sign it
+        and the agent's roles are taken away as a rule change, after the
+        account's rule delay. On an account governed by a
         DAO, one member of its security council signs and it takes effect as
         soon as it is relayed (`suspend_member`). Giving a role back is a
         membership grant, decided by the owners.
@@ -2576,6 +2657,36 @@ components:
             deposit:
               type: string
               description: yoctoNEAR, decimal.
+    OwnerTypedData:
+      type: object
+      properties:
+        sequence:
+          type: integer
+        state:
+          type: string
+          enum: [scheduled, signing, signed]
+        execute_after:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        signed_at:
+          type: [string, 'null']
+          format: date-time
+        chain_id:
+          type: integer
+          description: The EVM wallet that signs (the same address on every EVM chain).
+        domain_separator:
+          type: string
+        struct_hash:
+          type: string
+        digest:
+          type: string
+          description: keccak256(0x1901 ‖ domain_separator ‖ struct_hash), computed by the vault.
+        signature:
+          type: [string, 'null']
+          description: 65 bytes hex, r ‖ s ‖ v with v 27 or 28.
     OwnerSolanaTransaction:
       type: object
       properties:

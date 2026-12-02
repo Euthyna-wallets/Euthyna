@@ -233,7 +233,23 @@ an older vault answers `vault_outdated` until its owners move it to that version
   The worker sends it; one not seen three minutes later is signed again with a newer block hash
   and the same nonce, so at most one lands (checked on testnet: the second is refused,
   `InvalidNonce`). The dApp gets the signed transaction (`near_signTransaction(s)`).
-- `near_signIn` (it adds a key to the account) and message signatures are refused.
+- EVM typed data (`eth_signTypedData_v4`): `POST /v1/accounts/{id}/typed-data` takes the message;
+  the API reads it (`@euthyna/sdk/typed-data`), says what it does (permit, Permit2, CoW order…)
+  and refuses a message without a chain id, a permit for another owner, an approval or order
+  running more than 31 days, a CoW order paying another address. The vault takes the domain
+  separator and struct hash and computes the digest itself (`0x1901` prefix), so it never signs a
+  transaction's hash; MPC signs it with the account's EVM key after the rule delay
+  (`submit_typed_data`, `start_owner_typed_data`). The dApp gets `r ‖ s ‖ v`.
+- `near_signIn` (it adds a key to the account) and plain message signatures (`personal_sign`,
+  `eth_sign`) are refused.
+
+### Suspending an agent at once
+
+From the vault version with EIP-712 messages, `suspend_member` is one of the owners' methods and
+one owner's signature is enough (`required_approvals` in `contracts/vault/src/owners.rs`): a
+suspension only takes powers away. Giving the role back needs the threshold and the rule delay.
+`PUT /v1/accounts/{id}/agents/{agent_id}/suspension` uses it when the vault has it, and a rule
+change after the delay on older versions.
 - `GET /v1/accounts/{id}/solana-transactions` and `…/near-transactions` list them as the vault
   keeps them.
 
