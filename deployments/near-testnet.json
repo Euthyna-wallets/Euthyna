@@ -300,5 +300,17 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
     "changes": ["EIP-712 messages signed by the vault (#342)", "suspend_member among the owner methods, one owner enough (#342)"],
     "upgrade_check": { "vault": "e2e-2026-12-01t22-24.euthyna-accounts.testnet", "from": "EDCzXT3XuiwYw6sBChcPaeCiqREgiod1586726QigPdJ" }
+  },
+  "vault_agent_typed_data": {
+    "observed_at": "2026-12-02T16:50:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "BDqbtGcb4y1zqhQr1GpDoBPeMMMJMQr3XpMqa6Pv6fFi",
+    "version": 12,
+    "wasm_size": 1281939,
+    "sha256_hex": "97decaf5380ce263cf29148a38ae8450a8b718c53f3580f4819c907a0d0e0745",
+    "source_commit": "eb9bc4496768019246832b3d9dde4d79f8642956",
+    "publish_tx": "9NeFCkuWdGPE9MNC8dekpxHqV4EYeSVYE1ShPLUMdeps",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
+    "changes": ["Agents sign Permit2 approvals and CoW orders under their role: sign_typed_data, check_typed_data, SetTypedDataPermission (#345)", "Owner EIP-712 signatures are low-s (#345)"]
   }
 }

@@ -358,7 +358,7 @@ Object.assign(steps, {
     await step("an agent with an evm-signatures role (owners, rule delay)", async () => {
       if (!state.typedAgentId) {
         const key = KeyPair.fromRandom("ed25519");
-        const created = await api<{ id: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: "e2e-signer", public_key: key.getPublicKey().toString() } });
+        const created = await api<{ id: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: "e2e-signer", public_key: key.getPublicKey().toString(), role: ROLE } });
         state.typedAgentId = created.id;
         state.typedAgentKey = key.toString();
         save();
@@ -374,19 +374,22 @@ Object.assign(steps, {
         check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
         await until("role", () => api<{ evm_signatures: unknown | null }>(`/accounts/${state.accountId}/roles/${ROLE}`).catch(() => ({ evm_signatures: null })), (now) => Boolean(now.evm_signatures), 300);
       }
-      const members = await api<{ members: string[] }>(`/accounts/${state.accountId}/roles/${ROLE}`);
-      if (!members.members.includes(String(state.typedAgentAccount))) {
+      const members = await api<{ members: Array<{ account: string }> }>(`/accounts/${state.accountId}/roles/${ROLE}`);
+      if (!members.members.some((member) => member.account === state.typedAgentAccount)) {
         const grant = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.typedAgentId}/memberships/${ROLE}`, { method: "PUT", json: {} });
         const done = await signAction(grant.id);
         check(done.status === "executed", `membership ${done.status} ${done.failure ?? ""}`);
-        await until("membership", () => api<{ members: string[] }>(`/accounts/${state.accountId}/roles/${ROLE}`), (now) => now.members.includes(String(state.typedAgentAccount)), 300);
+        await until("membership", () => api<{ members: Array<{ account: string }> }>(`/accounts/${state.accountId}/roles/${ROLE}`), (now) => now.members.some((member) => member.account === state.typedAgentAccount), 300);
       }
       return `agent ${state.typedAgentAccount} in ${ROLE}`;
     });
     await step("the agent has a CoW order signed by the vault, within its role; another token and an over-budget order refused", async () => {
-      const { Account, JsonRpcProvider, KeyPairSigner } = await import("near-api-js");
-      const provider = new JsonRpcProvider({ url: NEAR_RPC });
-      const agent = new Account(String(state.typedAgentAccount), provider, KeyPairSigner.fromSecretKey(String(state.typedAgentKey) as never));
+      const { Account, Connection, KeyPair: Pair, keyStores, transactions } = await import("near-api-js");
+      const keyStore = new keyStores.InMemoryKeyStore();
+      await keyStore.setKey("testnet", String(state.typedAgentAccount), Pair.fromString(String(state.typedAgentKey) as never));
+      const connection = Connection.fromConfig({ networkId: "testnet", provider: { type: "JsonRpcProvider", args: { url: NEAR_RPC } }, signer: { type: "InMemorySigner", keyStore } });
+      const provider = connection.provider as unknown as { sendJsonRpc<T>(method: string, params: unknown): Promise<T> };
+      const agent = new Account(connection, String(state.typedAgentAccount));
       const account = await api<{ wallets: Array<{ network: string; address: string | null }> }>(`/accounts/${state.accountId}`);
       const evm = account.wallets.find((wallet) => wallet.network === BASE && wallet.address)!.address!;
       const validTo = Math.floor(Date.now() / 1000) + 1_800;
@@ -408,8 +411,7 @@ Object.assign(steps, {
       const over = await ask({ intent: vaultTypedIntent({ ...typed, message: { ...message, sellAmount: "6000000" } }), reference: "over" });
       check(!over.allowed, "over budget allowed");
       const reference = `e2e-cow-${Date.now()}`;
-      const { actions } = await import("near-api-js");
-      const outcome = await agent.signAndSendTransaction({ receiverId: String(state.vault), actions: [actions.functionCall("sign_typed_data", { role: ROLE, request: { intent, reference } }, 300n * 10n ** 12n, 0n)] }) as { receipts_outcome: Array<{ outcome: { logs: string[] } }> };
+      const outcome = await (agent as unknown as { signAndSendTransaction(o: unknown): Promise<unknown> }).signAndSendTransaction({ receiverId: String(state.vault), actions: [transactions.functionCall("sign_typed_data", { role: ROLE, request: { intent, reference } }, 150n * 10n ** 12n, 0n)] }) as { receipts_outcome: Array<{ outcome: { logs: string[] } }> };
       const logged = outcome.receipts_outcome.flatMap((receipt) => receipt.outcome.logs).map((log) => /^OMNIROLES_TYPED_DATA_OPERATION:([0-9a-f]{64})$/.exec(log)?.[1]).find(Boolean);
       check(logged, "no operation logged");
       const opId = Array.from(Buffer.from(logged, "hex"));
