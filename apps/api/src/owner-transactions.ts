@@ -36,7 +36,7 @@ const NEAR_RESIGN_AFTER_MS = 3 * 60_000;
 const NEAR_MAX_SIGNATURES = 5;
 const START_GAS = "100000000000000";
 const FOLLOW_NS = 10_000_000_000n;
-const UNSUPPORTED_RECHECK_MS = 3_600_000;
+const UNSUPPORTED_RECHECK_MS = 10 * 60_000;
 
 const fromBase64 = (text: string) => Uint8Array.from(Buffer.from(text, "base64"));
 
@@ -44,7 +44,7 @@ export class OwnerTransactions {
   /** NEAR transactions seen on chain, and how many times each was signed: by vault and sequence. */
   private readonly landed = new Set<string>();
   private readonly signatures = new Map<string, number>();
-  /** Vaults from before these methods, until when they are read again (an upgrade adds them). */
+  /** Vaults from before these methods, until when they are read again (an upgrade adds them: `forget`). */
   private readonly unsupported = new Map<string, number>();
 
   constructor(
@@ -53,6 +53,11 @@ export class OwnerTransactions {
     private readonly log: (event: string, fields: Record<string, unknown>) => void = (event, fields) => console.log(JSON.stringify({ event, ...fields })),
     private readonly now: () => number = () => Date.now(),
   ) {}
+
+  /** The vault's code may have changed (a rule ran, an upgrade among them): read it again. */
+  forget(vault: string): void {
+    this.unsupported.delete(vault);
+  }
 
   async follow(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
     if ((this.unsupported.get(vault) ?? 0) > this.now()) return { hashes: [], nextDueNs: [] };

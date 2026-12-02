@@ -1952,6 +1952,8 @@ export class OmniRolesService {
     if (hashes.length) this.ruleFacts.delete(treasury.vaultAccountId);
     const dao = await this.startDaoTransactions(organizationId, treasury);
     hashes.push(...dao.hashes);
+    // A rule that just ran may be an upgrade that brings the owners' Solana and NEAR transactions.
+    if (hashes.length) this.ownerTransactions.forget(treasury.vaultAccountId);
     const owned = await this.ownerTransactions.follow(treasury.vaultAccountId).catch((error: unknown) => {
       console.warn(`owner transactions of ${treasury.vaultAccountId} not followed yet: ${String(error).match(/ERR_[A-Z_]+/)?.[0] ?? String(error).slice(0, 120)}`);
       return { hashes: [] as string[], nextDueNs: [nowNs() + BUSY_RECHECK_NS] };
