@@ -16,7 +16,7 @@ import { signOwnerAction } from "./sign.js";
 import { SignDialog } from "./SignDialog.js";
 import type { SignerKind } from "./identity.js";
 import { REOWN_PROJECT_ID } from "./wallet-discovery.js";
-import { Button, ErrorLine } from "./ui.js";
+import { Button, ErrorLine, Field } from "./ui.js";
 
 /** What Euthyna answers to (WalletConnect methods): transactions are sent, signatures refused in clear. */
 export const SEND_METHODS = ["eth_sendTransaction"];
@@ -97,7 +97,7 @@ export function sentTransaction(operations: Array<{ reference: string; network: 
 
 type Kit = Awaited<ReturnType<typeof import("@reown/walletkit").WalletKit.init>>;
 type Proposal = { id: number; name: string; url: string; icon: string | null; chains: string[] };
-type Request = { id: number; topic: string; method: string; chainId: string; params: unknown; dapp: string; accountId: string | null; from: string | null };
+type Request = { id: number; topic: string; method: string; chainId: string; params: unknown; dapp: string; icon: string | null; accountId: string | null; from: string | null };
 type Session = { topic: string; name: string; url: string; icon: string | null; accountId: string | null; accounts: string[] };
 
 const ACCOUNT_OF = "euthyna.dapps.accounts";
@@ -182,7 +182,7 @@ export function DappsProvider({ children }: { children: ReactNode }) {
         const session = instance.getActiveSessions()[event.topic];
         const accountId = accountOfTopic()[event.topic] ?? null;
         const from = session ? Object.values(session.namespaces).flatMap((namespace) => namespace.accounts).find((account) => account.startsWith(`${event.params.chainId}:`))?.split(":")[2] ?? null : null;
-        setRequests((list) => [...list, { id: event.id, topic: event.topic, method: event.params.request.method, chainId: event.params.chainId, params: event.params.request.params, dapp: session?.peer.metadata.name ?? "A dApp", accountId, from }]);
+        setRequests((list) => [...list, { id: event.id, topic: event.topic, method: event.params.request.method, chainId: event.params.chainId, params: event.params.request.params, dapp: session?.peer.metadata.name ?? "A dApp", icon: session?.peer.metadata.icons[0] ?? null, accountId, from }]);
       });
       instance.on("session_delete", () => refresh());
       kit.current = instance;
@@ -271,6 +271,35 @@ export function DappsProvider({ children }: { children: ReactNode }) {
 
 // ---- screens ----
 
+/** The logo the dApp declares (WalletConnect metadata), else its initial: square, as the console's marks. */
+export function DappLogo({ name, icon, size = 32 }: { name: string; icon: string | null; size?: number }) {
+  const [broken, setBroken] = useState(false);
+  const box = { width: size, height: size, flex: "none" as const, border: "1px solid var(--border)", background: "var(--bg)" };
+  if (icon && /^https:\/\//.test(icon) && !broken) {
+    return <img src={icon} alt="" width={size} height={size} style={{ ...box, objectFit: "contain", padding: 3 }} referrerPolicy="no-referrer" loading="lazy" onError={() => setBroken(true)} />;
+  }
+  return (
+    <span aria-hidden="true" className="kl-code" style={{ ...box, display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: size * 0.45 }}>
+      {(name.trim()[0] ?? "?").toUpperCase()}
+    </span>
+  );
+}
+
+/** "app.aave.com" from "https://app.aave.com/…". */
+export function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+/** Chain names for what a session offers (`eip155:8453` → Base). */
+const CHAIN_NAMES: Record<string, string> = { "1": "Ethereum", "8453": "Base", "42161": "Arbitrum", "137": "Polygon", "10": "Optimism", "56": "BNB", "43114": "Avalanche", "11155111": "Sepolia", "84532": "Base Sepolia", "421614": "Arbitrum Sepolia", "80002": "Polygon Amoy" };
+export function chainsOf(accounts: string[]): string[] {
+  return [...new Set(accounts.map((account) => account.split(":")[1] ?? ""))].map((id) => CHAIN_NAMES[id] ?? `Chain ${id}`);
+}
+
 /** On an account's page: connect a dApp with its WalletConnect link, and the dApps connected. */
 export function DappsCard({ account }: { account: Account }) {
   const dapps = useDapps();
@@ -292,28 +321,15 @@ export function DappsCard({ account }: { account: Account }) {
     }
   }
   return (
-    <div className="kl-stack">
-      <p className="kl-small kl-muted">
-        {evm.length
-          ? "Connect a dApp to this account's EVM wallets. Copy the WalletConnect link it shows, paste it here. What the dApp asks to send, the owners sign."
-          : "This account has no EVM wallet yet: dApps connect to EVM wallets."}
-      </p>
-      {evm.length ? (
-        <div className="kl-row">
-          <input className="kl-input" style={{ flex: 1 }} placeholder="wc:…" value={uri} onChange={(event) => setUri(event.target.value)} aria-label="WalletConnect link" />
-          <Button size="small" variant="primary" disabled={busy || !uri.trim()} onClick={() => void connect()}>
-            Connect
-          </Button>
-        </div>
-      ) : null}
-      <ErrorLine error={error} />
+    <>
       {mine.length ? (
-        <ul className="kl-list">
+        <ul className="kl-rows" aria-label="Connected dApps">
           {mine.map((session) => (
             <li key={session.topic}>
+              <DappLogo name={session.name} icon={session.icon} />
               <span className="kl-text">
                 <strong>{session.name}</strong>
-                <span className="kl-sub">{session.url}</span>
+                <span className="kl-sub">{[hostOf(session.url), session.accounts.length ? chainsOf(session.accounts).join(", ") : ""].filter(Boolean).join(" · ")}</span>
               </span>
               <Button size="small" onClick={() => void dapps.disconnect(session.topic)}>
                 Disconnect
@@ -321,8 +337,26 @@ export function DappsCard({ account }: { account: Account }) {
             </li>
           ))}
         </ul>
+      ) : (
+        <p className="kl-small kl-muted" style={{ margin: 0, padding: "14px 22px 0" }}>
+          {evm.length ? "No dApp connected. A dApp you connect sees this account's EVM address; what it asks to send, the owners sign." : "This account has no EVM wallet yet: dApps connect to EVM wallets."}
+        </p>
+      )}
+      {evm.length ? (
+        <form className="kl-card-body" style={{ borderTop: mine.length ? "1px solid var(--border)" : undefined, display: "grid", gap: 12 }} onSubmit={(event) => { event.preventDefault(); void connect(); }}>
+          <div className="kl-fields" style={{ gridTemplateColumns: "1fr auto", alignItems: "end" }}>
+            <Field label="Connect a dApp">
+              <input placeholder="wc:…" value={uri} onChange={(event) => setUri(event.target.value)} autoComplete="off" spellCheck={false} />
+            </Field>
+            <Button type="submit" variant="primary" disabled={busy || !uri.trim()}>
+              Connect
+            </Button>
+          </div>
+          <span className="kl-small kl-muted">In the dApp, choose WalletConnect, copy its link and paste it here.</span>
+          <ErrorLine error={error} />
+        </form>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -336,10 +370,13 @@ function DappDialogs() {
       <div className="kl kl-dialog" role="presentation">
         <div className="kl-dialog-panel" role="dialog" aria-modal="true" aria-labelledby="dapp-proposal-title">
           <div className="kl-dialog-head">
-            <h2 id="dapp-proposal-title">{`Connect ${proposal.name}?`}</h2>
+            <span className="kl-row" style={{ gap: 12 }}>
+              <DappLogo name={proposal.name} icon={proposal.icon} size={36} />
+              <h2 id="dapp-proposal-title">{`Connect ${proposal.name}?`}</h2>
+            </span>
           </div>
           <div className="kl-stack">
-            <span className="kl-small">{proposal.url}</span>
+            <span className="kl-small kl-code">{hostOf(proposal.url)}</span>
             <span className="kl-small kl-muted">It will see this account's EVM address and may ask to send transactions; the owners sign each one. Only the networks where the account has a wallet can send.</span>
             <ErrorLine error={error} />
             <div className="kl-row">
@@ -442,7 +479,10 @@ function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] })
     <div className="kl kl-dialog" role="presentation">
       <div className="kl-dialog-panel" role="dialog" aria-modal="true" aria-labelledby="dapp-request-title">
         <div className="kl-dialog-head">
-          <h2 id="dapp-request-title">{transaction ? `${request.dapp} asks to send a transaction` : `${request.dapp} asks for a signature`}</h2>
+          <span className="kl-row" style={{ gap: 12 }}>
+            <DappLogo name={request.dapp} icon={request.icon} size={36} />
+            <h2 id="dapp-request-title">{transaction ? `${request.dapp} asks to send a transaction` : `${request.dapp} asks for a signature`}</h2>
+          </span>
         </div>
         <div className="kl-stack">
           <ul className="kl-small">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { askedEvmChains, describeRequest, evmAccountsOf, isPairingUri, sentTransaction, sessionAccounts, transactionOf } from "./dapps.js";
+import { askedEvmChains, chainsOf, hostOf, describeRequest, evmAccountsOf, isPairingUri, sentTransaction, sessionAccounts, transactionOf } from "./dapps.js";
 
 const from = "0xC243D89B52699392629da5120eECef08a71780e1";
 
@@ -57,5 +57,13 @@ describe("a dApp asking for other chains than the account's", () => {
     // Aave asks for mainnets only; the account's wallet is on Base Sepolia.
     expect(sessionAccounts(wallets, ["eip155:1", "eip155:8453"])).toEqual([`eip155:1:${from.toLowerCase()}`, `eip155:8453:${from.toLowerCase()}`, `eip155:84532:${from.toLowerCase()}`]);
     expect(sessionAccounts([] as never, ["eip155:1"])).toEqual([]);
+  });
+});
+
+describe("how a connected dApp is shown", () => {
+  it("names its host and the chains it was given", () => {
+    expect(hostOf("https://app.aave.com/markets")).toBe("app.aave.com");
+    expect(hostOf("not a url")).toBe("not a url");
+    expect(chainsOf(["eip155:1:0xa", "eip155:8453:0xa", "eip155:84532:0xa", "eip155:999999:0xa"])).toEqual(["Ethereum", "Base", "Base Sepolia", "Chain 999999"]);
   });
 });
