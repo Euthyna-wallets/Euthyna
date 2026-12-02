@@ -156,6 +156,7 @@ describe("roles read from the vault", () => {
       near_calls: [],
       solana_programs: [],
       hyperliquid: null,
+      evm_signatures: null,
       agent_co_signers: false,
       delay: null,
       co_sign: null,

@@ -34,6 +34,7 @@ pub const DEFAULT_METHODS: &[&str] = &[
     "settle_solana_program",
     "release_solana_program_unconfirmed",
     "execute_hyperliquid",
+    "sign_typed_data",
 ];
 /// ft_transfer needs ~5 Tgas; the market requires 10 to 30.
 pub const CARD_MAX_GAS: u64 = 30_000_000_000_000;

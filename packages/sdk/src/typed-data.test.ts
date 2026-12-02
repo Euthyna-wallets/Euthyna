@@ -2,7 +2,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { recoverTypedDataAddress } from "viem";
 import { describe, expect, it } from "vitest";
 
-import { COW_SETTLEMENT, PERMIT2, readTypedData, TypedDataRefused, typedDataSignatureHex } from "./typed-data.js";
+import { COW_SETTLEMENT, PERMIT2, readTypedData, TypedDataRefused, typedDataSignatureHex, vaultTypedIntent } from "./typed-data.js";
 
 const ACCOUNT = "0xC243D89B52699392629da5120eECef08a71780e1";
 const NOW = new Date("2026-12-02T12:00:00Z");
@@ -81,5 +81,17 @@ describe("EIP-712 messages the account signs", () => {
     const hex = typedDataSignatureHex(base64);
     const input = permit2(in_days(30), "5");
     expect(await recoverTypedDataAddress({ ...input, signature: hex } as never)).toBe(key.address);
+  });
+});
+
+describe("an agent's EIP-712 intent for the vault", () => {
+  it("reads Permit2 and CoW messages into the vault's fields, refuses the rest", () => {
+    const permit = vaultTypedIntent(permit2(in_days(1), "5"));
+    expect(permit).toMatchObject({ Permit2Single: { chain_id: 8453, amount: "5", nonce: 0 } });
+    expect((permit as { Permit2Single: { spender: number[] } }).Permit2Single.spender).toHaveLength(20);
+    const order = vaultTypedIntent(cow("0x0000000000000000000000000000000000000000", Number(in_days(1))));
+    expect(order).toMatchObject({ CowOrder: { chain_id: 8453, sell_amount: "1000000", kind: "Sell", partially_fillable: false } });
+    expect(() => vaultTypedIntent(cow(ACCOUNT, Number(in_days(1))))).toThrow("receiver zero");
+    expect(() => vaultTypedIntent(mail)).toThrow("Permit2 approvals");
   });
 });

@@ -79,6 +79,7 @@ export type RuleChange =
   | { SetSolanaProgramPermissions: { role: string; permissions: SolanaProgramPermission[] } }
   /** What the role may do on Hyperliquid (null: nothing). */
   | { SetHyperliquidPermission: { role: string; permission: HyperliquidPermission | null } }
+  | { SetTypedDataPermission: { role: string; permission: TypedDataPermission | null } }
   /** Whether agents holding the role's co-signer role may co-sign its operations (never their own). */
   | { SetAgentCoSigners: { role: string; allowed: boolean } }
   /** Register the vault on a NEP-141 token (NEP-145), so it can hold it. */
@@ -214,6 +215,14 @@ export type SolanaProgramPermission = {
   charge: { allowance: number[]; offset: number } | null;
 };
 
+/** EIP-712 signatures an agent may ask for (vault `typed_roles.rs`): Permit2 approvals, CoW orders. */
+export type TypedDataPermission = {
+  chain_ids: number[];
+  tokens: Array<{ token: number[]; allowance: number[] }>;
+  permit2_spenders: number[][];
+  cow_buy_tokens: number[][];
+  max_duration_secs: number;
+};
 export type HyperliquidPermission = {
   assets: number[];
   is_buy: boolean | null;
@@ -798,6 +807,19 @@ export type RoleBlock =
       approve?: Hex;
     }
   | {
+      /** EIP-712 signatures by the account's EVM address: Permit2 approvals and CoW orders. */
+      kind: "evm-signatures";
+      chainIds: number[];
+      /** Tokens the role may approve or sell, each with its budget per period. */
+      tokens: Array<{ token: Hex; decimals: number; budget: Budget }>;
+      /** Permit2 approvals go only to these spenders (none: no approval). */
+      permit2Spenders?: Hex[];
+      /** CoW orders may buy only these tokens (none: no order). */
+      cowBuyTokens?: Hex[];
+      /** The longest an approval or an order may run, in days (at most 31). */
+      maxDurationDays: number;
+    }
+  | {
       kind: "hyperliquid";
       assets: number[];
       side?: "buy" | "sell";
@@ -845,6 +867,8 @@ export type RoleDraft = {
   clearSolanaPermissions?: boolean;
   /** Editing a role on a vault that knows protocol roles: empties its NEAR calls, Solana programs and Hyperliquid rights the draft does not set. */
   clearProtocolPermissions?: boolean;
+  /** The role had EVM signatures (Permit2, CoW) the blocks no longer give: remove them (vault 12 and later). */
+  clearTypedData?: boolean;
   /** Whether agents may co-sign the role's operations (never their own). Unset: unchanged. */
   agentCoSigners?: boolean;
   /** Editing a role that could pay bank payees and whose draft no longer can: its right is removed. */
@@ -907,6 +931,7 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   const nearCalls: NearCallPermission[] = [];
   const solanaPrograms: SolanaProgramPermission[] = [];
   let hyperliquid: HyperliquidPermission | null = null;
+  let typedData: TypedDataPermission | null = null;
   let bank: BankPermission | null = null;
   const toPermission = (sheet: Sheet): Permission => ({
     chain_id: profile.chainId,
@@ -959,6 +984,24 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
       if (ceiling <= 0n) throw new Error("the ceiling per bank payout must be positive");
       if (ceiling > parseUnits(block.budget.amount, EURO_DECIMALS)) throw new Error("the ceiling per bank payout is at most its budget");
       bank = { allowance: budgetOf(block.budget, EURO_DECIMALS, euroPayoutBudgetKey(draft.name)), max_per_payout: ceiling.toString() };
+      return;
+    }
+    if (block.kind === "evm-signatures") {
+      if (typedData) throw new Error("one EVM signatures block per role");
+      requireNonEmpty(block.chainIds, "chain");
+      requireNonEmpty(block.tokens, "token");
+      if (!(block.maxDurationDays > 0 && block.maxDurationDays <= 31)) throw new Error("the longest duration is between 0 and 31 days");
+      if (!(block.permit2Spenders ?? []).length && !(block.cowBuyTokens ?? []).length) throw new Error("name Permit2 spenders, CoW tokens to buy, or both");
+      typedData = {
+        chain_ids: [...new Set(block.chainIds)],
+        tokens: block.tokens.map((item, position) => ({
+          token: bytes(getAddress(item.token)),
+          allowance: budgetOf(item.budget, item.decimals, allowanceKey(draft.name, `${label}-${position + 1}`)),
+        })),
+        permit2_spenders: (block.permit2Spenders ?? []).map((address) => bytes(getAddress(address))),
+        cow_buy_tokens: (block.cowBuyTokens ?? []).map((address) => bytes(getAddress(address))),
+        max_duration_secs: Math.round(block.maxDurationDays * 86_400),
+      };
       return;
     }
     if (block.kind === "hyperliquid") {
@@ -1105,6 +1148,8 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   if (nearCalls.length > 0 || draft.clearProtocolPermissions) changes.push({ SetNearCallPermissions: { role: draft.name, permissions: nearCalls } });
   if (solanaPrograms.length > 0 || draft.clearProtocolPermissions) changes.push({ SetSolanaProgramPermissions: { role: draft.name, permissions: solanaPrograms } });
   if (hyperliquid || draft.clearProtocolPermissions) changes.push({ SetHyperliquidPermission: { role: draft.name, permission: hyperliquid } });
+  // Vaults from version 12 know it: only roles that use it, or that drop it, carry it.
+  if (typedData || draft.clearTypedData) changes.push({ SetTypedDataPermission: { role: draft.name, permission: typedData } });
   // Only roles that pay bank payees carry it: the right names the role, so it follows SetRole.
   if (bank || draft.clearBankPayout) changes.push({ SetBankPermission: { role: draft.name, permission: bank } });
   if (draft.agentCoSigners !== undefined) changes.push({ SetAgentCoSigners: { role: draft.name, allowed: draft.agentCoSigners } });
@@ -2179,6 +2224,20 @@ export function describeChange(change: RuleChange, context: DescribeContext): { 
     return {
       title: `Let role ${role} call ${permissions.length} Solana instruction${permissions.length > 1 ? "s" : ""} from the company wallet`,
       details: permissions.map((p) => `Program ${base58Encode(Uint8Array.from(p.program))}, instruction ${p.discriminator}: ${p.accounts.length} account rule${p.accounts.length === 1 ? "" : "s"}, ${p.data.length} data rule${p.data.length === 1 ? "" : "s"}${p.charge ? `, charged to the ${budgetName(hexOf(p.charge.allowance), context)} budget` : ""}.`),
+    };
+  }
+  if ("SetTypedDataPermission" in change) {
+    const { role, permission } = change.SetTypedDataPermission;
+    if (!permission) return { title: `Remove role ${role}'s EVM signatures`, details: [] };
+    const address = (value: number[]) => getAddress(hexOf(value));
+    return {
+      title: `Let role ${role} have Permit2 approvals and CoW orders signed`,
+      details: [
+        `Chains ${permission.chain_ids.join(", ")}; at most ${Math.round(permission.max_duration_secs / 86_400 * 10) / 10} days per approval or order.`,
+        `Tokens: ${permission.tokens.map((item) => `${address(item.token)} (${budgetName(hexOf(item.allowance), context)} budget)`).join(", ")}.`,
+        permission.permit2_spenders.length ? `Permit2 approvals to ${permission.permit2_spenders.map(address).join(", ")} only.` : "No Permit2 approval.",
+        permission.cow_buy_tokens.length ? `CoW orders buying ${permission.cow_buy_tokens.map(address).join(", ")}, always paid to the account.` : "No CoW order.",
+      ],
     };
   }
   if ("SetHyperliquidPermission" in change) {

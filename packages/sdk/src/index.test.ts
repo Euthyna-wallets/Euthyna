@@ -224,6 +224,7 @@ describe("OmniRoles SDK", () => {
       "settle_solana_program",
       "release_solana_program_unconfirmed",
       "execute_hyperliquid",
+      "sign_typed_data",
     ]);
   });
 

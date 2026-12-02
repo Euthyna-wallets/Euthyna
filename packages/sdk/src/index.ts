@@ -33,7 +33,11 @@ export const AGENT_FUNCTION_CALL_METHODS = [
   "settle_solana_program",
   "release_solana_program_unconfirmed",
   "execute_hyperliquid",
+  "sign_typed_data",
 ] as const;
+
+/** Method EVM-signature roles add (Permit2 approvals, CoW orders: vault version 12). */
+export const TYPED_AGENT_METHODS = ["sign_typed_data"] as const;
 
 /** Methods protocol roles add (NEAR contracts, Solana programs, Hyperliquid). */
 export const PROTOCOL_AGENT_METHODS = [
@@ -54,9 +58,10 @@ const without = (...groups: ReadonlyArray<readonly string[]>) =>
   AGENT_FUNCTION_CALL_METHODS.filter((method) => !groups.some((group) => group.includes(method)));
 export const AGENT_METHOD_GENERATIONS: ReadonlyArray<readonly string[]> = [
   AGENT_FUNCTION_CALL_METHODS,
-  without(PROTOCOL_AGENT_METHODS),
-  without(PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS),
-  without(PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS, NEAR_AGENT_METHODS),
+  without(TYPED_AGENT_METHODS),
+  without(TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS),
+  without(TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS),
+  without(TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS, NEAR_AGENT_METHODS),
 ];
 
 export const AGENT_GAS = {

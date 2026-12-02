@@ -512,6 +512,11 @@ pub enum RuleChange {
         role: String,
         permission: Option<crate::hyperliquid_roles::HyperliquidPermission>,
     },
+    /// What the role may have signed as EIP-712 (Permit2, CoW orders) (None: nothing).
+    SetTypedDataPermission {
+        role: String,
+        permission: Option<crate::typed_roles::TypedDataPermission>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

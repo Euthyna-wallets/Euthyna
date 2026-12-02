@@ -37,6 +37,8 @@ export interface RoleView {
   /** Solana program instructions (addresses base58). */
   solana_programs: unknown[];
   hyperliquid: unknown | null;
+  /** EIP-712 signatures the role may ask for (Permit2, CoW), addresses in hex. Null on vaults before version 12. */
+  evm_signatures: unknown | null;
   agent_co_signers: boolean;
   delay: { above: string; seconds: number } | null;
   co_sign: { above: string; role: string } | null;
@@ -99,6 +101,7 @@ type ChainSolanaProgram = {
   data: unknown[];
   charge: { allowance: Bytes; offset: number } | null;
 };
+type ChainTypedData = { chain_ids: number[]; tokens: Array<{ token: number[]; allowance: number[] }>; permit2_spenders: number[][]; cow_buy_tokens: number[][]; max_duration_secs: number };
 type ChainHyperliquid = {
   assets: number[];
   is_buy: boolean | null;
@@ -194,7 +197,7 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
   if (!role) return null;
   // A vault before protocol roles has none of these views: read as none.
   const optional = <T>(method: string, none: T) => view<T>(vault, method, { role: name }).catch(() => none);
-  const [memberships, solana, near, bank, nearCalls, solanaPrograms, hyperliquid, agentCoSigners] = await Promise.all([
+  const [memberships, solana, near, bank, nearCalls, solanaPrograms, hyperliquid, agentCoSigners, typedData] = await Promise.all([
     Promise.all([...members].sort().map((member) => view<ChainMembership | null>(vault, "get_membership", { role: name, member }))),
     view<ChainSolana[]>(vault, "get_solana_permissions", { role: name }),
     view<ChainNear[]>(vault, "get_near_permissions", { role: name }),
@@ -203,6 +206,7 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
     optional<ChainSolanaProgram[]>("get_solana_program_permissions", []),
     optional<ChainHyperliquid | null>("get_hyperliquid_permission", null),
     optional<boolean>("get_agent_cosigners", false),
+    optional<ChainTypedData | null>("get_typed_data_permission", null),
   ]);
   const config = role.config;
 
@@ -215,6 +219,7 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
   for (const permission of [...solana, ...near]) keys.add(hex(permission.allowance));
   for (const permission of [...nearCalls, ...solanaPrograms]) if (permission.charge) keys.add(hex(permission.charge.allowance));
   for (const key of [hyperliquid?.notional_allowance, hyperliquid?.transfer_allowance]) if (key) keys.add(hex(key));
+  for (const token of typedData?.tokens ?? []) keys.add(hex(token.allowance));
   if (bank) keys.add(hex(bank.allowance));
   const allowances = await Promise.all(
     [...keys].sort().map(async (key) => {
@@ -278,6 +283,15 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
           builders: hyperliquid.builders.map(hex),
           notional_allowance: hyperliquid.notional_allowance ? hex(hyperliquid.notional_allowance) : null,
           transfer_allowance: hyperliquid.transfer_allowance ? hex(hyperliquid.transfer_allowance) : null,
+        }
+      : null,
+    evm_signatures: typedData
+      ? {
+          chain_ids: typedData.chain_ids,
+          tokens: typedData.tokens.map((item) => ({ token: hex(item.token), allowance: hex(item.allowance) })),
+          permit2_spenders: typedData.permit2_spenders.map(hex),
+          cow_buy_tokens: typedData.cow_buy_tokens.map(hex),
+          max_duration_secs: typedData.max_duration_secs,
         }
       : null,
     agent_co_signers: agentCoSigners,

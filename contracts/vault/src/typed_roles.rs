@@ -1,0 +1,810 @@
+//! EIP-712 signatures an agent asks for under its role: a Permit2 approval (Uniswap and most
+//! aggregators) or a CoW Protocol order, on an EVM chain, from the account's EVM address.
+//!
+//! The agent gives the message's fields, never a hash: the vault writes the EIP-712 message itself
+//! (the domain and the struct, from the published type strings), checks it against the role, charges
+//! the role's budget for the token, and has NEAR MPC sign the digest with the account's EVM key.
+//! Nothing it signs can be another message. A CoW order always pays the account (receiver zero, which
+//! CoW reads as the signer); a Permit2 approval goes only to the spenders the role lists, for a
+//! bounded amount and time. Nothing on NEAR sees the order filled or the approval used: the budget is
+//! spent when the vault signs.
+//!
+//! Domains: Permit2, `EIP712Domain(string name,uint256 chainId,address verifyingContract)` named
+//! "Permit2" at 0x000000000022D473030F116dDEE9F6B43aC78BA3 on every chain (Uniswap/permit2,
+//! `EIP712.sol`); CoW, `"Gnosis Protocol"` version `"v2"` at GPv2Settlement
+//! 0x9008D19f58AAbD9eD0D60971565AA8510560ab41 (docs.cow.fi, reference/contracts/core).
+use crate::*;
+use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
+
+const KEY_PERMISSION: &[u8] = b"td:p:";
+const KEY_OPERATION: &[u8] = b"td:o:";
+const MAX_TOKENS: usize = 32;
+const MAX_SPENDERS: usize = 8;
+
+pub const PERMIT2: [u8; 20] = [
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x22, 0xd4, 0x73, 0x03, 0x0f, 0x11, 0x6d, 0xde, 0xe9, 0xf6, 0xb4,
+    0x3a, 0xc7, 0x8b, 0xa3,
+];
+pub const COW_SETTLEMENT: [u8; 20] = [
+    0x90, 0x08, 0xd1, 0x9f, 0x58, 0xaa, 0xbd, 0x9e, 0xd0, 0xd6, 0x09, 0x71, 0x56, 0x5a, 0xa8, 0x51,
+    0x05, 0x60, 0xab, 0x41,
+];
+
+/// A token the role may approve or sell, and the budget its amounts are charged to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub struct TypedToken {
+    pub token: [u8; 20],
+    pub allowance: AllowanceKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub struct TypedDataPermission {
+    /// The EVM chains the role may sign on.
+    pub chain_ids: Vec<u64>,
+    /// Tokens the role may approve through Permit2 or sell on CoW, each with its budget.
+    pub tokens: Vec<TypedToken>,
+    /// Permit2 approvals: to these spenders only (empty: no approval).
+    pub permit2_spenders: Vec<[u8; 20]>,
+    /// CoW orders: the tokens the role may buy (empty: no order).
+    pub cow_buy_tokens: Vec<[u8; 20]>,
+    /// The longest an approval, a signature or an order may run, in seconds.
+    pub max_duration_secs: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub enum CowKind {
+    Sell,
+    Buy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub enum TypedIntent {
+    /// Permit2 `PermitSingle` (AllowanceTransfer): `spender` may move `amount` of `token` until
+    /// `expiration`; the signature is good until `sig_deadline`.
+    Permit2Single {
+        chain_id: u64,
+        token: [u8; 20],
+        amount: U128,
+        expiration: u64,
+        nonce: u64,
+        spender: [u8; 20],
+        sig_deadline: u64,
+    },
+    /// A CoW Protocol order, paid to the account. `sell_amount` (and the fee) is charged.
+    CowOrder {
+        chain_id: u64,
+        sell_token: [u8; 20],
+        buy_token: [u8; 20],
+        sell_amount: U128,
+        buy_amount: U128,
+        valid_to: u32,
+        app_data: [u8; 32],
+        fee_amount: U128,
+        kind: CowKind,
+        partially_fillable: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+#[near(serializers = [borsh, json])]
+pub struct TypedDataAgentRequest {
+    pub intent: TypedIntent,
+    pub reference: String,
+}
+
+#[derive(Clone, Debug)]
+#[near(serializers = [borsh, json])]
+pub struct TypedSignature {
+    pub r: [u8; 32],
+    pub s: [u8; 32],
+    pub v: u8,
+}
+
+#[derive(Clone, Debug)]
+#[near(serializers = [borsh, json])]
+pub struct TypedDataOperation {
+    pub op_id: OperationId,
+    pub member: AccountId,
+    pub role: String,
+    pub intent: TypedIntent,
+    pub digest: [u8; 32],
+    pub consumptions: Vec<AllowanceConsumption>,
+    /// `r ‖ s ‖ v`, s in the lower half, as EVM verifiers take it.
+    pub signature: Option<TypedSignature>,
+    pub created_at_ns: U64,
+}
+
+fn read<T: BorshDeserialize>(key: &[u8]) -> Option<T> {
+    env::storage_read(key).map(|bytes| T::try_from_slice(&bytes).expect("ERR_CORRUPT_STATE"))
+}
+fn write<T: BorshSerialize>(key: &[u8], value: &T) {
+    env::storage_write(key, &borsh::to_vec(value).expect("ERR_SERIALIZE"));
+}
+fn key(prefix: &[u8], suffix: &[u8]) -> Vec<u8> {
+    [prefix, suffix].concat()
+}
+pub(crate) fn permission_of(role: &str) -> Option<TypedDataPermission> {
+    read(&key(KEY_PERMISSION, role.as_bytes()))
+}
+pub(crate) fn set_permission(role: &str, permission: Option<TypedDataPermission>) {
+    let k = key(KEY_PERMISSION, role.as_bytes());
+    match permission {
+        None => {
+            env::storage_remove(&k);
+        }
+        Some(p) => write(&k, &p),
+    }
+}
+pub(crate) fn validate_permission(permission: &TypedDataPermission) {
+    require!(
+        !permission.chain_ids.is_empty()
+            && permission.chain_ids.len() <= 16
+            && permission.tokens.len() <= MAX_TOKENS
+            && permission.cow_buy_tokens.len() <= MAX_TOKENS
+            && permission.permit2_spenders.len() <= MAX_SPENDERS
+            && permission.max_duration_secs > 0
+            && permission.max_duration_secs <= 31 * 86_400,
+        "ERR_TYPED_PERMISSION"
+    );
+}
+
+// ---- EIP-712, written by the vault ----
+
+fn word_address(address: &[u8; 20]) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    word[12..].copy_from_slice(address);
+    word
+}
+fn word_u128(value: u128) -> [u8; 32] {
+    let mut word = [0u8; 32];
+    word[16..].copy_from_slice(&value.to_be_bytes());
+    word
+}
+fn word_u64(value: u64) -> [u8; 32] {
+    word_u128(u128::from(value))
+}
+fn keccak(bytes: &[u8]) -> [u8; 32] {
+    env::keccak256_array(bytes)
+}
+fn hash_words(words: &[[u8; 32]]) -> [u8; 32] {
+    keccak(&words.concat())
+}
+
+const PERMIT2_DOMAIN_TYPE: &str =
+    "EIP712Domain(string name,uint256 chainId,address verifyingContract)";
+const COW_DOMAIN_TYPE: &str =
+    "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)";
+const PERMIT_DETAILS_TYPE: &str =
+    "PermitDetails(address token,uint160 amount,uint48 expiration,uint48 nonce)";
+const PERMIT_SINGLE_TYPE: &str = "PermitSingle(PermitDetails details,address spender,uint256 sigDeadline)PermitDetails(address token,uint160 amount,uint48 expiration,uint48 nonce)";
+const COW_ORDER_TYPE: &str = "Order(address sellToken,address buyToken,address receiver,uint256 sellAmount,uint256 buyAmount,uint32 validTo,bytes32 appData,uint256 feeAmount,string kind,bool partiallyFillable,string sellTokenBalance,string buyTokenBalance)";
+
+/// The domain separator and the struct hash the vault writes for an intent.
+pub(crate) fn hashes(intent: &TypedIntent) -> ([u8; 32], [u8; 32]) {
+    match intent {
+        TypedIntent::Permit2Single {
+            chain_id,
+            token,
+            amount,
+            expiration,
+            nonce,
+            spender,
+            sig_deadline,
+        } => {
+            let domain = hash_words(&[
+                keccak(PERMIT2_DOMAIN_TYPE.as_bytes()),
+                keccak(b"Permit2"),
+                word_u64(*chain_id),
+                word_address(&PERMIT2),
+            ]);
+            let details = hash_words(&[
+                keccak(PERMIT_DETAILS_TYPE.as_bytes()),
+                word_address(token),
+                word_u128(amount.0),
+                word_u64(*expiration),
+                word_u64(*nonce),
+            ]);
+            let single = hash_words(&[
+                keccak(PERMIT_SINGLE_TYPE.as_bytes()),
+                details,
+                word_address(spender),
+                word_u64(*sig_deadline),
+            ]);
+            (domain, single)
+        }
+        TypedIntent::CowOrder {
+            chain_id,
+            sell_token,
+            buy_token,
+            sell_amount,
+            buy_amount,
+            valid_to,
+            app_data,
+            fee_amount,
+            kind,
+            partially_fillable,
+        } => {
+            let domain = hash_words(&[
+                keccak(COW_DOMAIN_TYPE.as_bytes()),
+                keccak(b"Gnosis Protocol"),
+                keccak(b"v2"),
+                word_u64(*chain_id),
+                word_address(&COW_SETTLEMENT),
+            ]);
+            let order = hash_words(&[
+                keccak(COW_ORDER_TYPE.as_bytes()),
+                word_address(sell_token),
+                word_address(buy_token),
+                // Receiver zero: CoW pays the order's owner, the account itself.
+                [0u8; 32],
+                word_u128(sell_amount.0),
+                word_u128(buy_amount.0),
+                word_u64(u64::from(*valid_to)),
+                *app_data,
+                word_u128(fee_amount.0),
+                keccak(match kind {
+                    CowKind::Sell => b"sell".as_slice(),
+                    CowKind::Buy => b"buy".as_slice(),
+                }),
+                word_u64(u64::from(*partially_fillable)),
+                keccak(b"erc20"),
+                keccak(b"erc20"),
+            ]);
+            (domain, order)
+        }
+    }
+}
+
+/// What the role allows of an intent: the budgets to charge, or why not.
+pub(crate) fn admit(
+    permission: &TypedDataPermission,
+    intent: &TypedIntent,
+    now_secs: u64,
+) -> Result<Vec<(AllowanceKey, u128)>, &'static str> {
+    let horizon = now_secs.saturating_add(permission.max_duration_secs);
+    let within = |at: u64| at > now_secs && at <= horizon;
+    let budget_of = |token: &[u8; 20]| {
+        permission
+            .tokens
+            .iter()
+            .find(|t| &t.token == token)
+            .map(|t| t.allowance)
+            .ok_or("ERR_TYPED_TOKEN")
+    };
+    match intent {
+        TypedIntent::Permit2Single {
+            chain_id,
+            token,
+            amount,
+            expiration,
+            spender,
+            sig_deadline,
+            ..
+        } => {
+            if !permission.chain_ids.contains(chain_id) {
+                return Err("ERR_TYPED_CHAIN");
+            }
+            if !permission.permit2_spenders.contains(spender) {
+                return Err("ERR_TYPED_SPENDER");
+            }
+            // uint48 fields; an expiration of 0 means "now" for Permit2: refused, it is not bounded.
+            if *expiration >= 1 << 48 || !within(*expiration) || !within(*sig_deadline) {
+                return Err("ERR_TYPED_DURATION");
+            }
+            if amount.0 == 0 {
+                return Err("ERR_TYPED_AMOUNT");
+            }
+            Ok(vec![(budget_of(token)?, amount.0)])
+        }
+        TypedIntent::CowOrder {
+            chain_id,
+            sell_token,
+            buy_token,
+            sell_amount,
+            fee_amount,
+            valid_to,
+            ..
+        } => {
+            if !permission.chain_ids.contains(chain_id) {
+                return Err("ERR_TYPED_CHAIN");
+            }
+            if !permission.cow_buy_tokens.contains(buy_token) || sell_token == buy_token {
+                return Err("ERR_TYPED_TOKEN");
+            }
+            if !within(u64::from(*valid_to)) {
+                return Err("ERR_TYPED_DURATION");
+            }
+            let total = sell_amount
+                .0
+                .checked_add(fee_amount.0)
+                .ok_or("ERR_TYPED_AMOUNT")?;
+            if total == 0 {
+                return Err("ERR_TYPED_AMOUNT");
+            }
+            Ok(vec![(budget_of(sell_token)?, total)])
+        }
+    }
+}
+
+fn operation(op_id: &OperationId) -> TypedDataOperation {
+    read(&key(KEY_OPERATION, op_id)).unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))
+}
+fn store(op: &TypedDataOperation) {
+    write(&key(KEY_OPERATION, &op.op_id), op);
+}
+
+fn typed_signature(signature: &MpcSignature) -> TypedSignature {
+    let low = crate::hyperliquid_roles::low_s(signature);
+    TypedSignature {
+        r: low.r,
+        s: low.s,
+        v: low.v,
+    }
+}
+
+#[allow(dead_code)]
+#[ext_contract(ext_typed_self)]
+trait ExtTypedSelf {
+    fn on_typed_data_signature(&mut self, op_id: OperationId);
+}
+
+#[near]
+impl Vault {
+    pub fn get_typed_data_permission(&self, role: String) -> Option<TypedDataPermission> {
+        permission_of(&role)
+    }
+
+    pub fn get_typed_data_operation(&self, op_id: OperationId) -> Option<TypedDataOperation> {
+        read(&key(KEY_OPERATION, &op_id))
+    }
+
+    /// Dry run: would `sign_typed_data` accept this from `member`?
+    pub fn check_typed_data(
+        &self,
+        role: String,
+        member: AccountId,
+        request: TypedDataAgentRequest,
+    ) -> near_tokens::NearCheck {
+        match self.typed_admitted(&role, &member, &request, env::block_timestamp()) {
+            Ok(_) => near_tokens::NearCheck {
+                allowed: true,
+                reason: None,
+            },
+            Err(reason) => near_tokens::NearCheck {
+                allowed: false,
+                reason: Some(reason.to_owned()),
+            },
+        }
+    }
+
+    /// Agent: the vault writes the EIP-712 message, checks and charges the role, then MPC signs it.
+    pub fn sign_typed_data(&mut self, role: String, request: TypedDataAgentRequest) -> Promise {
+        self.assert_not_paused();
+        let member = env::predecessor_account_id();
+        let now = env::block_timestamp();
+        let (charges, digest) = self
+            .typed_admitted(&role, &member, &request, now)
+            .unwrap_or_else(|reason| env::panic_str(&format!("ERR_PERMISSION_DENIED:{reason}")));
+        let mut consumptions = Vec::new();
+        for (allowance, amount) in charges {
+            let budget = self
+                .allowances
+                .get_mut(&allowance)
+                .expect("ERR_ALLOWANCE_NOT_FOUND");
+            Self::refill_allowance(budget, now);
+            require!(
+                amount <= budget.balance.0.saturating_sub(budget.reserved.0),
+                "ERR_ALLOWANCE_EXCEEDED"
+            );
+            // Nothing on NEAR sees the order filled or the approval used: spent once signed.
+            budget.balance = U128(budget.balance.0.saturating_sub(amount));
+            consumptions.push(AllowanceConsumption {
+                key: allowance,
+                amount: U128(amount),
+                calls_only: false,
+            });
+        }
+        let reference_key = ReferenceKey {
+            role: role.clone(),
+            reference: request.reference.clone(),
+        };
+        require!(
+            !self.references.contains_key(&reference_key),
+            "ERR_REFERENCE_ALREADY_USED"
+        );
+        let membership = self
+            .memberships
+            .get_mut(&MembershipKey {
+                role: role.clone(),
+                member: member.clone(),
+            })
+            .expect("ERR_MEMBERSHIP_NOT_FOUND");
+        membership.used_uses = membership.used_uses.saturating_add(1);
+        let op_id = self.next_operation_id(&member, 0);
+        self.references.insert(reference_key, op_id);
+        store(&TypedDataOperation {
+            op_id,
+            member,
+            role,
+            intent: request.intent,
+            digest,
+            consumptions,
+            signature: None,
+            created_at_ns: U64(now),
+        });
+        env::log_str(&format!(
+            "OMNIROLES_TYPED_DATA_OPERATION:{}",
+            hex::encode(op_id)
+        ));
+        ext_mpc::ext(self.mpc_contract_id.clone())
+            .with_attached_deposit(MPC_SIGN_DEPOSIT)
+            .with_static_gas(MPC_SIGN_GAS)
+            .sign(MpcSignRequest {
+                path: Self::wallet_path(0),
+                payload_v2: MpcPayload::Ecdsa(hex::encode(digest)),
+                domain_id: MPC_DOMAIN_ID,
+            })
+            .then(
+                ext_typed_self::ext(env::current_account_id())
+                    .with_static_gas(MPC_CALLBACK_GAS)
+                    .on_typed_data_signature(op_id),
+            )
+    }
+
+    #[private]
+    pub fn on_typed_data_signature(
+        &mut self,
+        op_id: OperationId,
+        #[callback_result] result: Result<MpcSignatureResponse, PromiseError>,
+    ) {
+        let mut op = operation(&op_id);
+        let Ok(response) = result else {
+            return;
+        };
+        let Some(signature) = Self::parse_mpc_signature(response) else {
+            return;
+        };
+        let Some(address) = self.company_evm_address() else {
+            return;
+        };
+        if !signature_matches(op.digest, &signature, address) {
+            return;
+        }
+        op.signature = Some(typed_signature(&signature));
+        store(&op);
+        env::log_str(&format!(
+            "OMNIROLES_TYPED_DATA_SIGNED:{}",
+            hex::encode(op_id)
+        ));
+    }
+
+    /// Permissionless: a signature MPC published on NEAR whose callback failed.
+    pub fn submit_typed_data_signature(&mut self, op_id: OperationId, signature: MpcSignature) {
+        let mut op = operation(&op_id);
+        require!(op.signature.is_none(), "ERR_SIGNATURE_ALREADY_SUBMITTED");
+        let address = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
+        require!(
+            signature_matches(op.digest, &signature, address),
+            "ERR_SIGNATURE_MISMATCH"
+        );
+        op.signature = Some(typed_signature(&signature));
+        store(&op);
+    }
+}
+
+impl Vault {
+    #[allow(clippy::type_complexity)]
+    fn typed_admitted(
+        &self,
+        role: &str,
+        member: &AccountId,
+        request: &TypedDataAgentRequest,
+        now: u64,
+    ) -> Result<(Vec<(AllowanceKey, u128)>, [u8; 32]), &'static str> {
+        if request.reference.is_empty() {
+            return Err("ERR_EMPTY_REFERENCE");
+        }
+        crate::types::request_size_ok(&request.reference, 0)?;
+        self.member_may_act(role, member, now)?;
+        let permission = permission_of(role).ok_or("TargetAddressNotAllowed")?;
+        self.company_evm_address().ok_or("ERR_WALLET_NOT_DERIVED")?;
+        let charges = admit(&permission, &request.intent, now / 1_000_000_000)?;
+        for (allowance, amount) in &charges {
+            let mut budget = self
+                .allowances
+                .get(allowance)
+                .ok_or("ERR_ALLOWANCE_NOT_FOUND")?
+                .clone();
+            Self::refill_allowance(&mut budget, now);
+            if *amount > budget.balance.0.saturating_sub(budget.reserved.0) {
+                return Err("ERR_ALLOWANCE_EXCEEDED");
+            }
+        }
+        let (domain, structure) = hashes(&request.intent);
+        Ok((
+            charges,
+            crate::owner_txs::typed_data_digest(&domain, &structure),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn addr(text: &str) -> [u8; 20] {
+        hex::decode(text.trim_start_matches("0x"))
+            .unwrap()
+            .try_into()
+            .unwrap()
+    }
+    const USDC: &str = "833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+    const WETH: &str = "4200000000000000000000000000000000000006";
+    const ROUTER: &str = "3fC91A3afd70395Cd496C647d5a6CC9D4B2b7FAD";
+
+    fn permit(expiration: u64, spender: &str, amount: u128) -> TypedIntent {
+        TypedIntent::Permit2Single {
+            chain_id: 8453,
+            token: addr(USDC),
+            amount: U128(amount),
+            expiration,
+            nonce: 3,
+            spender: addr(spender),
+            sig_deadline: 1_796_200_000,
+        }
+    }
+    fn order(buy: &str, valid_to: u32) -> TypedIntent {
+        TypedIntent::CowOrder {
+            chain_id: 8453,
+            sell_token: addr(USDC),
+            buy_token: addr(buy),
+            sell_amount: U128(1_000_000),
+            buy_amount: U128(300_000_000_000_000),
+            valid_to,
+            app_data: [0x11; 32],
+            fee_amount: U128(0),
+            kind: CowKind::Sell,
+            partially_fillable: false,
+        }
+    }
+    fn digest(intent: &TypedIntent) -> String {
+        let (domain, structure) = hashes(intent);
+        hex::encode(crate::owner_txs::typed_data_digest(&domain, &structure))
+    }
+
+    /// The digests viem 2's `hashTypedData` gives for the same messages (Permit2 `PermitSingle`,
+    /// a CoW `Order` with receiver zero): the vault writes the messages the dApps' signers sign.
+    #[test]
+    fn the_vault_writes_permit2_and_cow_messages_as_their_signers_do() {
+        assert_eq!(
+            digest(&permit(1_796_300_000, ROUTER, 5_000_000)),
+            "1f20abbe3659513353e6b491a057229826bea2c878946ac53fc76a1a5a84b656"
+        );
+        assert_eq!(
+            digest(&order(WETH, 1_796_200_000)),
+            "2befe5b5d8e35cb633ab45bc17af3c06e0cd02be993305865fb1a05c2e9240f4"
+        );
+    }
+
+    fn permission() -> TypedDataPermission {
+        TypedDataPermission {
+            chain_ids: vec![8453],
+            tokens: vec![TypedToken {
+                token: addr(USDC),
+                allowance: [7; 32],
+            }],
+            permit2_spenders: vec![addr(ROUTER)],
+            cow_buy_tokens: vec![addr(WETH)],
+            max_duration_secs: 86_400,
+        }
+    }
+
+    mod flow {
+        use super::*;
+        use near_sdk::{test_utils::VMContextBuilder, testing_env};
+
+        const AGENT: &str = "agent.testnet";
+        const BUDGET: AllowanceKey = [7; 32];
+        const NOW_S: u64 = 1_796_180_000;
+
+        fn context(caller: &str) {
+            testing_env!(
+                VMContextBuilder::new()
+                    .current_account_id("vault.testnet".parse().unwrap())
+                    .predecessor_account_id(caller.parse().unwrap())
+                    .signer_account_id(caller.parse().unwrap())
+                    .block_timestamp(NOW_S * 1_000_000_000)
+                    .prepaid_gas(Gas::from_tgas(300))
+                    .build()
+            );
+        }
+
+        fn vault() -> Vault {
+            near_sdk::mock::with_mocked_blockchain(|b| {
+                b.take_storage();
+            });
+            context("owner.testnet");
+            let mut v = Vault::new(
+                "acme".into(),
+                "owner.testnet".parse().unwrap(),
+                "mpc.testnet".parse().unwrap(),
+                1,
+                1,
+                1_000_000_000,
+                10,
+                100,
+                vec!["council.testnet".parse().unwrap()],
+                None,
+                None,
+            );
+            v.wallets.insert(
+                8453,
+                ChainWallet {
+                    chain_id: 8453,
+                    mpc_path: "omniroles/evm".into(),
+                    derived_public_key: None,
+                    address: Some([0xab; 20]),
+                    next_nonce: 0,
+                    active_operation: None,
+                    in_flight: Vec::new(),
+                },
+            );
+            v.apply_rule_change(
+                RuleChange::SetRole {
+                    role: "swaps".into(),
+                    config: Vault::dao_gas_config(),
+                },
+                1,
+            );
+            v.apply_rule_change(
+                RuleChange::GrantMembership {
+                    role: "swaps".into(),
+                    member: AGENT.parse().unwrap(),
+                    kind: MembershipKind::Agent,
+                    starts_at_ns: U64(0),
+                    ends_at_ns: None,
+                    max_uses: None,
+                },
+                1,
+            );
+            v.apply_rule_change(
+                RuleChange::SetAllowance {
+                    key: BUDGET,
+                    balance: U128(1_500_000),
+                    refill: U128(0),
+                    max_refill: U128(1_500_000),
+                    period_ns: 0,
+                },
+                1,
+            );
+            v.apply_rule_change(
+                RuleChange::SetTypedDataPermission {
+                    role: "swaps".into(),
+                    permission: Some(permission()),
+                },
+                1,
+            );
+            v
+        }
+
+        fn request(reference: &str) -> TypedDataAgentRequest {
+            TypedDataAgentRequest {
+                intent: order(WETH, (NOW_S + 600) as u32),
+                reference: reference.into(),
+            }
+        }
+
+        #[test]
+        fn an_agent_has_a_cow_order_signed_within_its_role_and_budget() {
+            let mut v = vault();
+            context("stranger.testnet");
+            assert!(
+                !v.check_typed_data(
+                    "swaps".into(),
+                    "stranger.testnet".parse().unwrap(),
+                    request("a")
+                )
+                .allowed
+            );
+            context(AGENT);
+            assert!(
+                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("a"))
+                    .allowed
+            );
+            let _ = v.sign_typed_data("swaps".into(), request("a"));
+            // 1,000,000 of 1,500,000 spent: a second order of 1,000,000 is over budget.
+            let second = v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("b"));
+            assert_eq!(second.reason.as_deref(), Some("ERR_ALLOWANCE_EXCEEDED"));
+            let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = v.sign_typed_data("swaps".into(), request("a"));
+            }));
+            assert!(again.is_err(), "a reference is used once");
+            // Without the role's permission, nothing is signed.
+            context("owner.testnet");
+            v.apply_rule_change(
+                RuleChange::SetTypedDataPermission {
+                    role: "swaps".into(),
+                    permission: None,
+                },
+                1,
+            );
+            context(AGENT);
+            assert_eq!(
+                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("c"))
+                    .reason
+                    .as_deref(),
+                Some("TargetAddressNotAllowed")
+            );
+        }
+    }
+
+    #[test]
+    fn a_role_bounds_chain_spender_token_and_time_and_charges_the_amount() {
+        let now = 1_796_180_000;
+        let p = permission();
+        // sig_deadline 1_796_200_000 is within a day of now.
+        assert_eq!(
+            admit(&p, &permit(now + 3_600, ROUTER, 5), now),
+            Ok(vec![([7; 32], 5)])
+        );
+        assert_eq!(
+            admit(
+                &p,
+                &permit(now + 3_600, "000000000000000000000000000000000000dEaD", 5),
+                now
+            ),
+            Err("ERR_TYPED_SPENDER")
+        );
+        assert_eq!(
+            admit(&p, &permit(now + 2 * 86_400, ROUTER, 5), now),
+            Err("ERR_TYPED_DURATION")
+        );
+        assert_eq!(
+            admit(&p, &permit(0, ROUTER, 5), now),
+            Err("ERR_TYPED_DURATION")
+        );
+        assert_eq!(
+            admit(&p, &permit(now + 3_600, ROUTER, 0), now),
+            Err("ERR_TYPED_AMOUNT")
+        );
+        assert_eq!(
+            admit(&p, &order(WETH, (now + 600) as u32), now),
+            Ok(vec![([7; 32], 1_000_000)])
+        );
+        assert_eq!(
+            admit(&p, &order(USDC, (now + 600) as u32), now),
+            Err("ERR_TYPED_TOKEN")
+        );
+        assert_eq!(
+            admit(
+                &p,
+                &order(
+                    "000000000000000000000000000000000000dEaD",
+                    (now + 600) as u32
+                ),
+                now
+            ),
+            Err("ERR_TYPED_TOKEN")
+        );
+        assert_eq!(
+            admit(&p, &order(WETH, (now - 1) as u32), now),
+            Err("ERR_TYPED_DURATION")
+        );
+        let mut other_chain = order(WETH, (now + 600) as u32);
+        if let TypedIntent::CowOrder { chain_id, .. } = &mut other_chain {
+            *chain_id = 1;
+        }
+        assert_eq!(admit(&p, &other_chain, now), Err("ERR_TYPED_CHAIN"));
+        // A token without a budget cannot be sold.
+        let mut no_budget = p.clone();
+        no_budget.tokens.clear();
+        assert_eq!(
+            admit(&no_budget, &order(WETH, (now + 600) as u32), now),
+            Err("ERR_TYPED_TOKEN")
+        );
+    }
+}

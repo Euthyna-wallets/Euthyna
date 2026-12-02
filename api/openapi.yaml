@@ -3339,7 +3339,7 @@ components:
         A role as the account's vault holds it, field for field. Amounts are
         strings of base units; the token of a budget is the one its permission
         names. Byte strings are 0x hex, Solana addresses base58.
-      required: [name, enabled, members, evm, solana, near, bank, near_calls, solana_programs, hyperliquid, agent_co_signers, delay, co_sign, velocity, evm_fees, allowances]
+      required: [name, enabled, members, evm, solana, near, bank, near_calls, solana_programs, hyperliquid, evm_signatures, agent_co_signers, delay, co_sign, velocity, evm_fees, allowances]
       properties:
         name:
           type: string
@@ -3457,6 +3457,12 @@ components:
         hyperliquid:
           type: [object, 'null']
           description: The role's Hyperliquid rights (`HyperliquidPermission`), sizes and USD in 10^-8 units.
+        evm_signatures:
+          type: [object, 'null']
+          description: |
+            EIP-712 signatures the role's agents may ask for (`TypedDataPermission`): chains, the
+            tokens with their budgets, Permit2 spenders, CoW tokens to buy, the longest duration.
+            Null on vault versions before 12.
         agent_co_signers:
           type: boolean
           description: Agents holding the co-signer role may co-sign this role's operations (never their own).
@@ -3619,7 +3625,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, bank-payout, evm-call, near-call, solana-program, hyperliquid]
+                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, bank-payout, evm-call, near-call, solana-program, hyperliquid, evm-signatures]
                 description: |
                   `evm-call`: one function of an EVM contract (`chainId`, `target`, `signature` as
                   Solidity writes it, static types only), with a check per argument in `args`:
@@ -3652,6 +3658,17 @@ components:
                   optional notional `budget` in USD, `maxLeverage`, `allowCross`, `allowCancel`,
                   `builders`) and, with `transfers`, fund movements to the company's own address
                   only. One per role. Agent wallets (`approveAgent`) are never approved.
+
+                  `evm-signatures`: EIP-712 signatures by the account's EVM address that an
+                  agent asks for itself (`sign_typed_data` on the vault, vault version 12):
+                  Permit2 approvals (`PermitSingle`) to the `permit2Spenders` only, and CoW
+                  Protocol orders buying the `cowBuyTokens` only, always paid to the account.
+                  `chainIds`; `tokens` the role may approve or sell, each with its `decimals` and
+                  `budget` (charged with the approval's amount or the order's sell amount and fee
+                  when the vault signs); `maxDurationDays` (at most 31) bounds an approval, a
+                  signature or an order. The agent gives the message's fields and the vault
+                  writes the EIP-712 message itself. One per role. Agent keys made before it lack
+                  the method (`outdated`).
 
                   `bank-payout`: pay the account's bank payees (`POST .../bank/payees`) in euros,
                   with a required `budget` (`amount` in EUR, `periodDays`) and `maxPerPayout` (EUR,
@@ -3694,6 +3711,10 @@ components:
           type: boolean
           default: false
           description: The role could pay bank payees and the blocks no longer let it; its right is removed.
+        clear_evm_signatures:
+          type: boolean
+          default: false
+          description: The role had EVM signatures (Permit2, CoW) the blocks no longer give; they are removed (vault version 12 and later).
         agent_co_signers:
           type: boolean
           description: |
