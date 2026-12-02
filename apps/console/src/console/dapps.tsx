@@ -1,0 +1,437 @@
+/**
+ * WalletConnect: the account's own EVM wallets connect to dApps. Euthyna is the wallet (Reown
+ * WalletKit, https://docs.reown.com/walletkit/web/usage); a dApp's transaction becomes an owner
+ * action the owners sign, which waits the account's rule delay, then the vault has it signed and
+ * Euthyna sends it; the dApp gets the transaction's hash. Messages are not signed: the vault has
+ * no way to sign one yet, and a signature asked blind can give a dApp the account's funds.
+ *
+ * WalletKit lives once for the whole console (sessions survive page changes) and is loaded only
+ * when a person first connects a dApp, or when sessions already exist in this browser.
+ */
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+
+import { consoleApi, type Action, type Account } from "./api.js";
+import { signOwnerAction } from "./sign.js";
+import { SignDialog } from "./SignDialog.js";
+import type { SignerKind } from "./identity.js";
+import { REOWN_PROJECT_ID } from "./wallet-discovery.js";
+import { Button, ErrorLine } from "./ui.js";
+
+/** What Euthyna answers to (WalletConnect methods): transactions are sent, signatures refused in clear. */
+export const SEND_METHODS = ["eth_sendTransaction"];
+export const SIGN_METHODS = ["personal_sign", "eth_sign", "eth_signTypedData", "eth_signTypedData_v4"];
+export const EVENTS = ["accountsChanged", "chainChanged"];
+
+/** The account's EVM wallets as WalletConnect names them (CAIP-10), each on its own chain. */
+export function evmAccountsOf(wallets: Account["wallets"]): string[] {
+  return wallets.filter((wallet) => /^eip155:[0-9]+$/.test(wallet.network) && wallet.address).map((wallet) => `${wallet.network}:${wallet.address!.toLowerCase()}`);
+}
+
+/** A WalletConnect v2 pairing link, as a dApp shows it (`wc:…@2?…`). */
+export function isPairingUri(uri: string): boolean {
+  return /^wc:[0-9a-f]{64}@2\?/i.test(uri.trim());
+}
+
+const HEX = /^0x[0-9a-fA-F]*$/;
+/** The transaction a dApp asks for (`eth_sendTransaction`), as the API takes it; throws what is wrong. */
+export function transactionOf(chainId: string, params: unknown, from: string): { network: string; to: string; value?: string; data?: string; gas?: string } {
+  const [tx] = Array.isArray(params) ? params : [];
+  if (!tx || typeof tx !== "object") throw new Error("The dApp sent no transaction");
+  const { from: sender, to, value, data, input, gas } = tx as Record<string, unknown>;
+  if (typeof sender === "string" && sender.toLowerCase() !== from.toLowerCase()) throw new Error("The dApp asks another account to send it");
+  if (typeof to !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(to)) throw new Error("A transaction that creates a contract is not sent from here");
+  const payload = (data ?? input) as unknown;
+  if (payload !== undefined && (typeof payload !== "string" || !HEX.test(payload) || payload.length % 2)) throw new Error("The transaction's data is not hex");
+  for (const [name, field] of [["value", value], ["gas", gas]] as const) {
+    if (field !== undefined && (typeof field !== "string" || !/^(0x[0-9a-fA-F]+|[0-9]+)$/.test(field))) throw new Error(`The transaction's ${name} is not a number`);
+  }
+  return {
+    network: chainId,
+    to,
+    ...(value !== undefined && BigInt(value as string) !== 0n ? { value: value as string } : {}),
+    ...(typeof payload === "string" && payload !== "0x" ? { data: payload } : {}),
+    ...(typeof gas === "string" ? { gas } : {}),
+  };
+}
+
+/** What the person sees of a request before anything is proposed. */
+export function describeRequest(method: string, transaction: ReturnType<typeof transactionOf> | null): string[] {
+  if (!transaction) return [`The dApp asks to sign a message (${method}). Euthyna does not sign messages yet: it will be refused.`];
+  const value = transaction.value ? BigInt(transaction.value) : 0n;
+  const bytes = transaction.data ? (transaction.data.length - 2) / 2 : 0;
+  return [
+    `To ${transaction.to} on ${transaction.network}`,
+    value > 0n ? `Sends ${Number(value) / 1e18} of the chain's coin` : "Sends no coin",
+    bytes ? `Calls ${transaction.data!.slice(0, 10)} (${bytes} bytes of data)` : "No data",
+    "The owners sign it, it waits the account's rule delay, then it is sent.",
+  ];
+}
+
+/** The first transaction the owners' action sent: an owner transaction (`dao:…`) made after `since`. */
+export function sentTransaction(operations: Array<{ reference: string; network: string | null; created_at: string; transaction: string | null; status: string }>, network: string, since: string, taken: Set<string>) {
+  return operations
+    .filter((operation) => operation.reference.startsWith("dao:") && operation.network === network && operation.created_at >= since && !taken.has(operation.reference))
+    .sort((a, b) => a.created_at.localeCompare(b.created_at))[0] ?? null;
+}
+
+// ---- WalletKit, once for the console ----
+
+type Kit = Awaited<ReturnType<typeof import("@reown/walletkit").WalletKit.init>>;
+type Proposal = { id: number; name: string; url: string; icon: string | null; chains: string[] };
+type Request = { id: number; topic: string; method: string; chainId: string; params: unknown; dapp: string; accountId: string | null; from: string | null };
+type Session = { topic: string; name: string; url: string; icon: string | null; accountId: string | null; accounts: string[] };
+
+const ACCOUNT_OF = "euthyna.dapps.accounts";
+const accountOfTopic = (): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(ACCOUNT_OF) ?? "{}") as Record<string, string>;
+  } catch {
+    return {};
+  }
+};
+const rememberAccount = (topic: string, accountId: string | null) => {
+  try {
+    const all = accountOfTopic();
+    if (accountId) all[topic] = accountId;
+    else delete all[topic];
+    localStorage.setItem(ACCOUNT_OF, JSON.stringify(all));
+  } catch {
+    /* the link stays on screen; it is only remembered in this browser */
+  }
+};
+
+type Dapps = {
+  ready: boolean;
+  sessions: Session[];
+  proposal: Proposal | null;
+  requests: Request[];
+  connect: (uri: string, accountId: string) => Promise<void>;
+  approve: () => Promise<void>;
+  reject: () => Promise<void>;
+  disconnect: (topic: string) => Promise<void>;
+  answer: (request: Request, result: { result: string } | { error: string; code?: number }) => Promise<void>;
+  /** Takes an answered request off the screen. */
+  done: (request: Request) => void;
+};
+const DappsContext = createContext<Dapps | null>(null);
+
+export function useDapps(): Dapps {
+  const value = useContext(DappsContext);
+  if (!value) throw new Error("useDapps outside DappsProvider");
+  return value;
+}
+
+export function DappsProvider({ children }: { children: ReactNode }) {
+  const kit = useRef<Kit | null>(null);
+  const starting = useRef<Promise<Kit> | null>(null);
+  const pendingAccount = useRef<string | null>(null);
+  const rawProposal = useRef<unknown>(null);
+  const [ready, setReady] = useState(false);
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [proposal, setProposal] = useState<Proposal | null>(null);
+  const [requests, setRequests] = useState<Request[]>([]);
+
+  const refresh = useCallback(() => {
+    const active = kit.current?.getActiveSessions() ?? {};
+    const links = accountOfTopic();
+    setSessions(Object.values(active).map((session) => ({
+      topic: session.topic,
+      name: session.peer.metadata.name,
+      url: session.peer.metadata.url,
+      icon: session.peer.metadata.icons[0] ?? null,
+      accountId: links[session.topic] ?? null,
+      accounts: Object.values(session.namespaces).flatMap((namespace) => namespace.accounts),
+    })));
+  }, []);
+
+  const start = useCallback(async () => {
+    if (kit.current) return kit.current;
+    starting.current ??= (async () => {
+      const [{ Core }, { WalletKit }] = await Promise.all([import("@walletconnect/core"), import("@reown/walletkit")]);
+      const instance = await WalletKit.init({
+        // The library's own types disagree under exactOptionalPropertyTypes (relayUrl): the same object.
+        core: new Core({ projectId: REOWN_PROJECT_ID }) as unknown as Parameters<typeof WalletKit.init>[0]["core"],
+        metadata: { name: "Euthyna", description: "Your organization's account, governed by its owners and roles", url: window.location.origin, icons: [`${window.location.origin}/favicon.svg`] },
+      });
+      instance.on("session_proposal", (event) => {
+        const params = event.params;
+        rawProposal.current = params;
+        const chains = [...new Set([...Object.values(params.requiredNamespaces ?? {}), ...Object.values(params.optionalNamespaces ?? {})].flatMap((namespace) => namespace.chains ?? []))];
+        setProposal({ id: event.id, name: params.proposer.metadata.name, url: params.proposer.metadata.url, icon: params.proposer.metadata.icons[0] ?? null, chains });
+      });
+      instance.on("session_request", (event) => {
+        const session = instance.getActiveSessions()[event.topic];
+        const accountId = accountOfTopic()[event.topic] ?? null;
+        const from = session ? Object.values(session.namespaces).flatMap((namespace) => namespace.accounts).find((account) => account.startsWith(`${event.params.chainId}:`))?.split(":")[2] ?? null : null;
+        setRequests((list) => [...list, { id: event.id, topic: event.topic, method: event.params.request.method, chainId: event.params.chainId, params: event.params.request.params, dapp: session?.peer.metadata.name ?? "A dApp", accountId, from }]);
+      });
+      instance.on("session_delete", () => refresh());
+      kit.current = instance;
+      setReady(true);
+      return instance;
+    })();
+    const instance = await starting.current;
+    refresh();
+    return instance;
+  }, [refresh]);
+
+  // Sessions made in this browser come back with it.
+  useEffect(() => {
+    if (Object.keys(accountOfTopic()).length) void start().catch(() => undefined);
+  }, [start]);
+
+  const value = useMemo<Dapps>(() => ({
+    ready,
+    sessions,
+    proposal,
+    requests,
+    async connect(uri, accountId) {
+      if (!isPairingUri(uri)) throw new Error("Paste the WalletConnect link the dApp shows (it starts with wc:)");
+      pendingAccount.current = accountId;
+      const instance = await start();
+      await instance.pair({ uri: uri.trim() });
+    },
+    async approve() {
+      const instance = kit.current;
+      const accountId = pendingAccount.current;
+      if (!instance || !proposal || !accountId) return;
+      const { buildApprovedNamespaces } = await import("@walletconnect/utils");
+      const account = await consoleApi.account(accountId);
+      const accounts = evmAccountsOf(account.wallets);
+      if (!accounts.length) throw new Error("This account has no EVM wallet yet");
+      const namespaces = buildApprovedNamespaces({
+        proposal: rawProposal.current as never,
+        supportedNamespaces: { eip155: { chains: [...new Set(accounts.map((item) => item.split(":").slice(0, 2).join(":")))], methods: [...SEND_METHODS, ...SIGN_METHODS], events: EVENTS, accounts } },
+      });
+      const session = await instance.approveSession({ id: proposal.id, namespaces });
+      rememberAccount(session.topic, accountId);
+      setProposal(null);
+      refresh();
+    },
+    async reject() {
+      const instance = kit.current;
+      if (!instance || !proposal) return;
+      const { getSdkError } = await import("@walletconnect/utils");
+      await instance.rejectSession({ id: proposal.id, reason: getSdkError("USER_REJECTED") });
+      setProposal(null);
+    },
+    async disconnect(topic) {
+      const instance = kit.current;
+      if (!instance) return;
+      const { getSdkError } = await import("@walletconnect/utils");
+      await instance.disconnectSession({ topic, reason: getSdkError("USER_DISCONNECTED") });
+      rememberAccount(topic, null);
+      refresh();
+    },
+    done(request) {
+      setRequests((list) => list.filter((item) => item.id !== request.id));
+    },
+    async answer(request, outcome) {
+      const instance = kit.current;
+      if (!instance) return;
+      const response = "result" in outcome
+        ? { id: request.id, jsonrpc: "2.0" as const, result: outcome.result }
+        : { id: request.id, jsonrpc: "2.0" as const, error: { code: outcome.code ?? 4001, message: outcome.error } };
+      await instance.respondSessionRequest({ topic: request.topic, response });
+    },
+  }), [ready, sessions, proposal, requests, start, refresh]);
+
+  return (
+    <DappsContext.Provider value={value}>
+      {children}
+      <DappDialogs />
+    </DappsContext.Provider>
+  );
+}
+
+// ---- screens ----
+
+/** On an account's page: connect a dApp with its WalletConnect link, and the dApps connected. */
+export function DappsCard({ account }: { account: Account }) {
+  const dapps = useDapps();
+  const [uri, setUri] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const evm = evmAccountsOf(account.wallets);
+  const mine = dapps.sessions.filter((session) => session.accountId === account.id);
+  async function connect() {
+    setBusy(true);
+    setError(null);
+    try {
+      await dapps.connect(uri, account.id);
+      setUri("");
+    } catch (cause) {
+      setError(cause);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="kl-stack">
+      <p className="kl-small kl-muted">
+        {evm.length
+          ? "Connect a dApp to this account's EVM wallets. Copy the WalletConnect link it shows, paste it here. What the dApp asks to send, the owners sign."
+          : "This account has no EVM wallet yet: dApps connect to EVM wallets."}
+      </p>
+      {evm.length ? (
+        <div className="kl-row">
+          <input className="kl-input" style={{ flex: 1 }} placeholder="wc:…" value={uri} onChange={(event) => setUri(event.target.value)} aria-label="WalletConnect link" />
+          <Button size="small" variant="primary" disabled={busy || !uri.trim()} onClick={() => void connect()}>
+            Connect
+          </Button>
+        </div>
+      ) : null}
+      <ErrorLine error={error} />
+      {mine.length ? (
+        <ul className="kl-list">
+          {mine.map((session) => (
+            <li key={session.topic}>
+              <span className="kl-text">
+                <strong>{session.name}</strong>
+                <span className="kl-sub">{session.url}</span>
+              </span>
+              <Button size="small" onClick={() => void dapps.disconnect(session.topic)}>
+                Disconnect
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/** The dApp's proposal, then its requests one at a time, wherever the person is in the console. */
+function DappDialogs() {
+  const dapps = useDapps();
+  const [error, setError] = useState<unknown>(null);
+  if (dapps.proposal) {
+    const proposal = dapps.proposal;
+    return (
+      <div className="kl kl-dialog" role="presentation">
+        <div className="kl-dialog-panel" role="dialog" aria-modal="true" aria-labelledby="dapp-proposal-title">
+          <div className="kl-dialog-head">
+            <h2 id="dapp-proposal-title">{`Connect ${proposal.name}?`}</h2>
+          </div>
+          <div className="kl-stack">
+            <span className="kl-small">{proposal.url}</span>
+            <span className="kl-small kl-muted">It will see this account's EVM addresses and may ask to send transactions; the owners sign each one.</span>
+            <ErrorLine error={error} />
+            <div className="kl-row">
+              <Button variant="primary" onClick={() => void dapps.approve().catch(setError)}>
+                Connect
+              </Button>
+              <Button onClick={() => void dapps.reject().catch(setError)}>Refuse</Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const request = dapps.requests[0];
+  return request ? <RequestDialog key={request.id} request={request} /> : null;
+}
+
+type Step = "review" | "signing" | "waiting" | "sent" | "failed";
+
+function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] }) {
+  const dapps = useDapps();
+  const [step, setStep] = useState<Step>("review");
+  const [action, setAction] = useState<Action | null>(null);
+  const [note, setNote] = useState<string>("");
+  const [error, setError] = useState<unknown>(null);
+  const signedOnce = useRef(false);
+  let transaction: ReturnType<typeof transactionOf> | null = null;
+  let invalid: string | null = null;
+  if (SEND_METHODS.includes(request.method)) {
+    try {
+      transaction = transactionOf(request.chainId, request.params, request.from ?? "");
+    } catch (cause) {
+      invalid = cause instanceof Error ? cause.message : String(cause);
+    }
+  }
+  const lines = invalid ? [invalid] : describeRequest(request.method, transaction);
+
+  async function propose() {
+    if (!transaction || !request.accountId) return;
+    setError(null);
+    try {
+      const made = await consoleApi.proposeTransactions(request.accountId, { title: request.dapp.slice(0, 120), transactions: [transaction] });
+      setAction(made);
+      setStep("signing");
+    } catch (cause) {
+      setError(cause);
+    }
+  }
+  async function signed(kind: SignerKind) {
+    if (!action || !transaction || !request.accountId) return;
+    await signOwnerAction(action, undefined, undefined, kind);
+    signedOnce.current = true;
+    setStep("waiting");
+    void follow(action, transaction.network, request.accountId);
+  }
+  async function follow(made: Action, network: string, accountId: string) {
+    const since = made.created_at;
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      const now = await consoleApi.action(made.id).catch(() => null);
+      if (now && (now.status === "failed" || now.status === "expired")) {
+        setStep("failed");
+        setNote(now.failure ?? now.status);
+        await dapps.answer(request, { error: `The owners' action ${now.status}` });
+        return;
+      }
+      if (now?.rule_change?.state === "queued") setNote(`Waits the account's rule delay until ${new Date(now.rule_change.execute_after).toLocaleTimeString()}`);
+      const operations = await consoleApi.operations(accountId).catch(() => null);
+      const sent = operations ? sentTransaction(operations.data, network, since, new Set()) : null;
+      if (sent?.transaction) {
+        setStep("sent");
+        setNote(sent.transaction);
+        await dapps.answer(request, { result: sent.transaction });
+        return;
+      }
+      if (sent && (sent.status === "refused" || sent.status === "failed" || sent.status === "reverted")) {
+        setStep("failed");
+        setNote(sent.status);
+        await dapps.answer(request, { error: `The transaction ${sent.status}` });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+    }
+    setNote("Still waiting: the dApp may have given up, the transaction still follows its course in Requests and the Journal.");
+  }
+  const refuse = () => {
+    void dapps.answer(request, { error: transaction ? "Refused by the account" : "Euthyna does not sign messages", code: transaction ? 4001 : 4200 });
+    dapps.done(request);
+  };
+
+  if (step === "signing" && action) {
+    return <SignDialog title={action.summary} lines={lines} onSign={signed} onClose={() => (signedOnce.current ? undefined : refuse())} />;
+  }
+  return (
+    <div className="kl kl-dialog" role="presentation">
+      <div className="kl-dialog-panel" role="dialog" aria-modal="true" aria-labelledby="dapp-request-title">
+        <div className="kl-dialog-head">
+          <h2 id="dapp-request-title">{transaction ? `${request.dapp} asks to send a transaction` : `${request.dapp} asks for a signature`}</h2>
+        </div>
+        <div className="kl-stack">
+          <ul className="kl-small">
+            {lines.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+          {!request.accountId ? <span className="kl-small">This connection is not linked to an account in this browser: refuse it and connect the dApp again from the account.</span> : null}
+          {note ? <span className="kl-small kl-code">{note}</span> : null}
+          <ErrorLine error={error} />
+          <div className="kl-row">
+            {step === "review" && transaction && request.accountId ? (
+              <Button variant="primary" onClick={() => void propose()}>
+                Propose to the owners
+              </Button>
+            ) : null}
+            {step === "review" ? <Button onClick={refuse}>Refuse</Button> : null}
+            {step === "waiting" ? <span className="kl-small">Signed. Waiting for the vault to send it…</span> : null}
+            {step === "sent" || step === "failed" ? <Button onClick={() => dapps.done(request)}>Done</Button> : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

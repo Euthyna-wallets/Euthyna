@@ -1,4 +1,5 @@
 /** Accounts: each company account, its wallets, owners and agents. */
+import { DappsCard } from "../dapps.js";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 
@@ -179,6 +180,11 @@ export function AccountPage() {
             </div>
           ))}
         </Card>
+        {multisig ? (
+          <Card title="Apps">
+            <DappsCard account={data} />
+          </Card>
+        ) : null}
         <BankCard account={data} />
         <Card title={`Roles · ${roles.data?.data.length ?? "…"}`}>
           {roles.data?.data.length ? roles.data.data.map((role) => (

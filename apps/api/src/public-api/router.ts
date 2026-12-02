@@ -12,6 +12,7 @@ import { createAccountSchema, creationRequestSchema, walletCalls, type AccountCr
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
+import type { DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { type AccountBank, beneficiarySchema, onboardingSchema } from "./bank.js";
 import { roleBlocksChanges, roleBlocksSchema } from "./role-blocks.js";
 import { grantChanges, membershipGrantSchema, PAYEE_LIST, payeeSchema, roleChanges, roleNameSchema, roleWriteSchema, type OwnerActions } from "./owner-actions.js";
@@ -39,11 +40,19 @@ export interface PublicApiDependencies {
   check?: (organizationId: string, accountId: string, agentId: string, request: unknown) => Promise<Record<string, unknown> | null>;
   /** The vault versions published on Nomos, oldest first: what an account's code hash is checked against. */
   vaultVersions?: () => Promise<VaultVersion[]>;
+  /**
+   * The owners' EVM transactions as the vault takes them (gas estimated from the account's own
+   * wallet), with their description in clear. Absent: this server builds none.
+   */
+  transactionDrafts?: (vault: string, transactions: EvmTransactionInput[]) => Promise<{ drafts: DaoTransactionDraft[]; title: string; details: string[] }>;
   limiter: RateLimiter;
   now?: () => Date;
 }
 
 type Variables = { integrator: IntegratorKeyView };
+
+/** An EVM transaction the owners send from the account's wallet, as a dApp asks for it. */
+export type EvmTransactionInput = { chainId: number; to: string; value?: string | undefined; data?: string | undefined; gas?: string | undefined };
 
 /** A vault version published on Nomos (`versions`): public data, no secret. */
 export type VaultVersion = { code_hash: string; size: number; notes: string; published_at: string };
@@ -286,7 +295,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   /** Creates an action once per Idempotency-Key; 202 with the action, 404 when the account is not the caller's. */
   const propose = (
     context: PublicContext,
-    build: (raw: string) => Promise<{ kind: string; summary: string; changes: NonNullable<Parameters<OwnerActions["create"]>[0]["changes"]> }>,
+    build: (raw: string) => Promise<{ kind: string; summary: string } & ({ changes: NonNullable<Parameters<OwnerActions["create"]>[0]["changes"]> } | { calls: NonNullable<Parameters<OwnerActions["create"]>[0]["calls"]> })>,
   ) =>
     decide(context, async (raw, base) => actions().create({ ...base, ...(await build(raw)) }));
   /** Runs an owner decision once per Idempotency-Key: 202 with the action, 404 when the account is not the caller's. */
@@ -416,6 +425,32 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     const input = await body(context, z.strictObject({ proof: z.string().min(1).max(32_768), public_inputs: z.string().min(1).max(32_768) }));
     return found(context, await actions().emailGuardian({ ...accountOf(context), ...input }));
   });
+  // EVM transactions from the account's own wallet, as a dApp asks for them (WalletConnect): an owner
+  // action like any, then the rule delay (the veto window), then the vault has them signed in order.
+  const evmTransaction = z.strictObject({
+    network: z.string().regex(/^eip155:[1-9][0-9]{0,15}$/),
+    to: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
+    value: z.string().regex(/^(0x[0-9a-fA-F]{1,64}|[0-9]{1,78})$/).optional(),
+    data: z.string().regex(/^0x([0-9a-fA-F]{2}){0,131072}$/).optional(),
+    gas: z.string().regex(/^(0x[0-9a-fA-F]{1,16}|[0-9]{1,20})$/).optional(),
+  });
+  app.post("/accounts/:account_id/transactions", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      if (!deps.transactionDrafts) throw new ApiError(503, "unavailable", "This server sends no transactions");
+      const body = parse(raw, z.strictObject({ transactions: z.array(evmTransaction).min(1).max(10), title: z.string().trim().min(1).max(120).optional() }));
+      const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+      if (!account) throw new ApiError(404, "not_found", "No such account");
+      const asNumber = (value: string | undefined) => (value === undefined ? undefined : BigInt(value).toString());
+      const { drafts, title } = await deps.transactionDrafts(account.vault, body.transactions.map((transaction) => ({
+        chainId: Number(transaction.network.slice("eip155:".length)),
+        to: transaction.to,
+        value: asNumber(transaction.value),
+        data: transaction.data,
+        gas: asNumber(transaction.gas),
+      })));
+      return { kind: "account.transactions", summary: body.title ? `${body.title}: ${title}`.slice(0, 200) : title, calls: [{ method: "submit_transactions", transactions: drafts }] };
+    }));
+
   // Moves the account's vault to a published version: an owner action like any rule change, behind
   // the rule delay (and the owners' delay while agents decide alone). The vault checks the hash itself.
   app.put("/accounts/:account_id/version", right("admin"), (context) =>

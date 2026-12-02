@@ -249,6 +249,23 @@ Object.assign(steps, {
     });
   
   },
+  async transactions() {
+    await step("a dApp's transaction from the account's wallet: owners sign, rule delay, sent on Base Sepolia", async () => {
+      const since = new Date().toISOString();
+      const proposed = await api<{ id: string; summary: string; owner_action?: { text?: string } | null }>(`/accounts/${state.accountId}/transactions`, { method: "POST", json: { title: "E2E dApp", transactions: [{ network: BASE, to: USDC, data: approve(1_000_000n) }] } });
+      const done = await signAction(proposed.id, "queued");
+      check(done.status !== "failed" && done.status !== "expired", `action ${done.status} ${done.failure ?? ""}`);
+      const sent = await until("sent transaction", () => api<{ data: Array<{ reference: string; network: string | null; created_at: string; transaction: string | null; status: string }> }>(`/operations?account_id=${state.accountId}&limit=50`), (now) => now.data.some((operation) => operation.reference.startsWith("dao:") && operation.network === BASE && operation.created_at >= since && (operation.transaction !== null || ["refused", "failed", "reverted"].includes(operation.status))), 600);
+      const operation = sent.data.filter((item) => item.reference.startsWith("dao:") && item.network === BASE && item.created_at >= since).sort((a, b) => a.created_at.localeCompare(b.created_at))[0]!;
+      check(operation.transaction, `operation ${operation.reference} ${operation.status}`);
+      const receipt = await until("receipt", async () => {
+        const response = await fetch("https://sepolia.base.org", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getTransactionReceipt", params: [operation.transaction] }) });
+        return ((await response.json()) as { result: { status: string; from: string } | null }).result;
+      }, (now) => now !== null, 180);
+      check(receipt!.status === "0x1", `receipt status ${receipt!.status}`);
+      return `${proposed.summary}; ${operation.reference} sent ${operation.transaction} from ${receipt!.from}, status ok`;
+    });
+  },
   async payees() {
     await step("add a payee (owner action) and read it back", async () => {
       const address = "0x1111111111111111111111111111111111111111";

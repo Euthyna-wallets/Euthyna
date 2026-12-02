@@ -198,6 +198,9 @@ export const consoleApi = {
   deleteRole: (accountId: string, name: string) => call<Action>(`/accounts/${enc(accountId)}/roles/${enc(name)}`, { method: "DELETE", idempotent: true }),
   kits: () => call<{ data: Kit[] }>("/kits"),
   vaultVersions: () => call<{ data: VaultVersion[] }>("/vault-versions"),
+  /** What a dApp asks of the account's EVM wallet (WalletConnect), as an owner action. */
+  proposeTransactions: (accountId: string, body: { title?: string; transactions: Array<{ network: string; to: string; value?: string; data?: string; gas?: string }> }) =>
+    call<Action>(`/accounts/${enc(accountId)}/transactions`, { method: "POST", body: json(body), idempotent: true }),
   upgradeVault: (accountId: string, codeHash: string) => call<Action>(`/accounts/${enc(accountId)}/version`, { method: "PUT", body: json({ code_hash: codeHash }), idempotent: true }),
   /** The protocol registry: this server's network (`own`), or every network's. */
   protocols: (scope: "own" | "all" = "own") => call<{ data: RegistryEntry[] }>(scope === "all" ? "/protocols?network=all" : "/protocols"),
