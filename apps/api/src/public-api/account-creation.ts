@@ -356,6 +356,9 @@ export class AccountCreation {
   }
 }
 
+/** The label of the account's NEAR address for apps, beside the vault itself. */
+export const NEAR_APPS_LABEL = "apps";
+
 /** Reads the vault's wallets on the chains Euthyna follows. */
 export function vaultWalletReader(
   view: <T>(account: string, method: string, args: Record<string, unknown>) => Promise<T>,
@@ -363,17 +366,21 @@ export function vaultWalletReader(
   server: ServerNetwork,
 ): (vault: string) => Promise<VaultWallet[] | null> {
   const solanaNetwork = resolveNetwork("solana", server);
+  const nearNetwork = resolveNetwork("near", server);
   return async (vault) => {
     try {
-      const [evm, solana] = await Promise.all([
+      const [evm, solana, near] = await Promise.all([
         Promise.all(evmChains.map((chainId) => view<{ address: number[] | null } | null>(vault, "get_wallet", { chain_id: chainId }))),
         view<{ address: number[] | null } | null>(vault, "get_solana_wallet", {}).catch(() => null),
+        // The NEAR address for apps (an implicit account); the vault itself stays the account's NEAR wallet.
+        view<{ account_id: string | null } | null>(vault, "get_near_wallet", {}).catch(() => null),
       ]);
       const wallets: VaultWallet[] = [];
       evm.forEach((wallet, index) => {
         if (wallet) wallets.push({ network: `eip155:${evmChains[index]}`, chain_id: evmChains[index]!, address: wallet.address ? getAddress(`0x${Buffer.from(wallet.address).toString("hex")}`) : null });
       });
       if (solana) wallets.push({ network: solanaNetwork, chain_id: null, address: solana.address ? base58(solana.address) : null });
+      if (near) wallets.push({ network: nearNetwork, chain_id: null, address: near.account_id, label: NEAR_APPS_LABEL });
       return wallets;
     } catch {
       return null;

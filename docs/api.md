@@ -210,6 +210,31 @@ connects to the company address, and every `eth_sendTransaction` becomes a
 proposal. Off-chain signatures (`personal_sign`, `eth_signTypedData_v4`) are
 refused.
 
+### Owners' Solana and NEAR transactions (WalletConnect)
+
+Solana and NEAR dApps connect to the account too (`apps/console/src/console/dapp-chains.ts`),
+from vault versions with `submit_solana_transactions` and `submit_near_transactions`
+(`contracts/vault/src/owner_txs.rs`); an older vault answers `vault_outdated`.
+
+- Solana: `POST /v1/accounts/{id}/solana-transactions` takes the transactions as wallets get
+  them (base64). The account's Solana address must be the fee payer and the only signer.
+  After the rule delay, the worker (`apps/api/src/owner-transactions.ts`) calls
+  `start_owner_solana_transaction(sequence, recent_blockhash)` with a fresh blockhash; the vault
+  writes it into the message and MPC signs it, once. The worker sends it while the blockhash is
+  valid. The dApp gets the signature (`solana_signAndSendTransaction`) or the signed transaction
+  (`solana_signTransaction`, `solana_signAllTransactions`).
+- NEAR: the account's NEAR address for apps is an implicit account whose key MPC derives
+  (`request_near_wallet`, path `omniroles/near`, ed25519 domain), listed among the wallets with the
+  label `apps`. `POST /v1/accounts/{id}/near-transactions` takes a receiver and actions, function
+  calls and transfers only. After the rule delay the vault writes the transaction itself: its
+  address, a nonce chosen once (block height × 10⁶, above every key nonce), a recent block hash.
+  The worker sends it; one not seen three minutes later is signed again with a newer block hash
+  and the same nonce, so at most one lands (checked on testnet: the second is refused,
+  `InvalidNonce`). The dApp gets the signed transaction (`near_signTransaction(s)`).
+- `near_signIn` (it adds a key to the account) and message signatures are refused.
+- `GET /v1/accounts/{id}/solana-transactions` and `…/near-transactions` list them as the vault
+  keeps them.
+
 ### Shares
 
 See [shares.md](./shares.md).

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { base58Encode } from "@euthyna/sdk/solana";
 
 import { MemoryRateLimiter } from "../rate-limit.js";
 import { accountView, nearCodeHash, nearCodeHashReader, type AccountDirectory, type AccountView } from "./accounts.js";
@@ -53,6 +54,14 @@ class MemoryIdempotency implements IdempotencyStore {
   }
 }
 
+// The a1 account's Solana address: 32 bytes of 7.
+const SOLANA_ADDRESS = base58Encode(new Uint8Array(32).fill(7));
+const A1_WALLETS = [
+  { network: "eip155:84532", chain_id: 84532, address: "0x2222222222222222222222222222222222222222" },
+  { network: "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", chain_id: null, address: SOLANA_ADDRESS },
+  { network: "near:testnet", chain_id: null, address: "ab".repeat(32), label: "apps" },
+];
+
 const account = (id: string): AccountView =>
   accountView(
     {
@@ -66,6 +75,8 @@ const account = (id: string): AccountView =>
       organization: { name: "Acme" },
     },
     "testnet",
+    null,
+    id === "a1" ? A1_WALLETS : null,
   );
 
 class MemoryAccounts implements AccountDirectory {
@@ -278,6 +289,7 @@ class MemoryCreation {
 }
 
 const drafted: Array<{ vault: string; transactions: unknown[] }> = [];
+const outdatedVaults = new Set<string>();
 
 async function setup() {
   const keys = new MemoryKeys();
@@ -297,6 +309,7 @@ async function setup() {
       drafted.push({ vault, transactions });
       return { drafts: transactions.map((transaction) => ({ chainId: transaction.chainId, to: transaction.to as `0x${string}`, value: transaction.value ?? "0", data: (transaction.data ?? "0x") as `0x${string}`, gasLimit: "60000", maxFeePerGas: "2000000000", maxPriorityFeePerGas: "1000000" })), title: "Call 0x1111…1111 on Base Sepolia", details: [] };
     },
+    ownerTransactionsSupported: async (vault: string) => !outdatedVaults.has(vault),
     vaultVersions: async () => vaultVersionsView([
       { code_hash: "54n3Tt1xQbW3mRrW2y7zQ5Y8pX7c9Vd4eF2gH3jK4mN", size: 851_000, notes: "", published_at_ns: "1764500000000000000" },
       { code_hash: "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E", size: 1_148_180, notes: "audit fixes", published_at_ns: "1764586800000000000" },
@@ -389,6 +402,72 @@ describe("public API v1", () => {
     expect((await call("/accounts/zz/transactions", { method: "POST", key: admin, body: JSON.stringify({ transactions: [transaction] }), headers: { "idempotency-key": "tx-000005" } })).status).toBe(404);
   });
 
+  it("proposes a dApp's Solana transaction, paid and signed by the account's Solana address alone", async () => {
+    const { call, admin, actions } = await setup();
+    const send = (idem: string, body: unknown) => call("/accounts/a1/solana-transactions", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const message = (payer: Uint8Array, signers = 1) => Uint8Array.from([
+      signers, 0, 1, 3, ...payer, ...new Uint8Array(32).fill(8), ...new Uint8Array(32), ...new Uint8Array(32).fill(9),
+      1, 2, 2, 0, 1, 12, 2, 0, 0, 0, 0xe8, 0x03, 0, 0, 0, 0, 0, 0,
+    ]);
+    // As wallets get it: one empty signature, then the message.
+    const wire = (bytes: Uint8Array) => Buffer.from([1, ...new Uint8Array(64), ...bytes]).toString("base64");
+    const own = message(new Uint8Array(32).fill(7));
+    const made = await send("sol-000001", { transactions: [{ transaction: wire(own) }], title: "Jupiter" });
+    expect(made.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({
+      kind: "account.solana_transactions",
+      summary: "Jupiter: Send a transaction from the account's Solana address",
+      calls: [{ method: "submit_solana_transactions", messages: [Buffer.from(own).toString("base64")] }],
+    });
+    const other = await send("sol-000002", { transactions: [{ transaction: wire(message(new Uint8Array(32).fill(5))) }] });
+    expect(other.status).toBe(400);
+    expect(((await other.json()) as { error: { message: string } }).error.message).toContain("fee payer");
+    expect((await send("sol-000003", { transactions: [{ transaction: wire(message(new Uint8Array(32).fill(7), 2)) }] })).status).toBe(400);
+    expect((await send("sol-000004", { transactions: [{ transaction: "AAAA" }] })).status).toBe(400);
+  });
+
+  it("proposes a dApp's NEAR calls from the account's NEAR address for apps", async () => {
+    const { call, admin, actions } = await setup();
+    const send = (account: string, idem: string, body: unknown) => call(`/accounts/${account}/near-transactions`, { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const transaction = {
+      receiver_id: "wrap.testnet",
+      actions: [
+        { type: "FunctionCall", method_name: "near_deposit", args: btoa("{}"), gas: "30000000000000", deposit: "1000000000000000000000000" },
+        { type: "Transfer", deposit: "1" },
+      ],
+    };
+    const made = await send("a1", "near-00001", { transactions: [transaction] });
+    expect(made.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({
+      kind: "account.near_transactions",
+      summary: "Send a transaction from the account's NEAR address",
+      calls: [{ method: "submit_near_transactions", transactions: [{ receiverId: "wrap.testnet", actions: [{ type: "FunctionCall", methodName: "near_deposit" }, { type: "Transfer", deposit: "1" }] }] }],
+    });
+    // Only calls and transfers; within NEAR's gas.
+    expect((await send("a1", "near-00002", { transactions: [{ ...transaction, actions: [{ type: "AddKey" }] }] })).status).toBe(400);
+    const heavy = { type: "FunctionCall", method_name: "m", args: "", gas: "200000000000000", deposit: "0" };
+    expect((await send("a1", "near-00003", { transactions: [{ ...transaction, actions: [heavy, heavy] }] })).status).toBe(400);
+    // An account without its NEAR address for apps yet.
+    expect((await send("a2", "near-00004", { transactions: [transaction] })).status).toBe(409);
+    // A vault from before these methods: the owners would sign for nothing.
+    outdatedVaults.add("a1-vault.testnet");
+    try {
+      const old = await send("a1", "near-00005", { transactions: [transaction] });
+      expect(old.status).toBe(409);
+      expect(((await old.json()) as { error: { code: string } }).error.code).toBe("vault_outdated");
+      expect((await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "near" }), headers: { "idempotency-key": "wal-000009" } })).status).toBe(409);
+    } finally {
+      outdatedVaults.clear();
+    }
+  });
+
+  it("asks for the account's NEAR address for apps", async () => {
+    const { call, admin, actions } = await setup();
+    const made = await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "near" }), headers: { "idempotency-key": "wal-000001" } });
+    expect(made.status).toBe(202);
+    expect(actions.created.at(-1)).toMatchObject({ kind: "wallet.request", calls: [{ method: "request_near_wallet" }] });
+  });
+
   it("reads an account's wallets and its rule changes", async () => {
     const { call, reader } = await setup();
     const wallets = await call("/accounts/a1/wallets", { key: reader });
@@ -469,7 +548,6 @@ describe("public API v1", () => {
     const wallet = await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "base" }), headers: { "idempotency-key": "wallet-001" } });
     expect(wallet.status).toBe(202);
     expect(actions.created.at(-1)).toMatchObject({ kind: "wallet.request" });
-    expect((await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "near" }), headers: { "idempotency-key": "wallet-002" } })).status).toBe(409);
     expect((await call("/accounts/a1/wallets", { method: "POST", key: admin, body: JSON.stringify({ network: "polygon" }), headers: { "idempotency-key": "wallet-003" } })).status).toBe(400);
   });
 
@@ -676,7 +754,11 @@ describe("public API v1", () => {
     const second = (await (await call(`/accounts?limit=2&cursor=${first.next_cursor}`, { key: reader })).json()) as { data: AccountView[]; next_cursor: null };
     expect(second.data.map((a) => a.id)).toEqual(["a3"]);
     expect(second.next_cursor).toBeNull();
-    expect(first.data[0]!.wallets.map((w) => w.network)).toEqual(["near:testnet", "eip155:84532"]);
+    expect(first.data[1]!.wallets.map((w) => w.network)).toEqual(["near:testnet", "eip155:84532"]);
+    // The vault, then the wallets it derived: the NEAR address for apps is labelled.
+    expect(first.data[0]!.wallets.map((w) => [w.network, w.label])).toEqual([
+      ["near:testnet", null], ["eip155:84532", null], ["solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", null], ["near:testnet", "apps"],
+    ]);
   });
 });
 

@@ -35,6 +35,7 @@ function world(now: { ms: number }) {
       lanes.push(currentLane());
       calls.push(`${account}:${method}`);
       if (method === "list_dao_transactions") return [];
+      if (method === "list_owner_solana_transactions" || method === "list_owner_near_transactions") return [];
       if (method === "list_standing_orders") return standing[account] ?? [];
       if (method === "get_bank_signer_source") return follow[account] ?? null;
       if (method === "get_bank_config") return follow[account] || banks.has(account) ? { outlayer_id: "outlayer.testnet", signer_hash: "ab".repeat(32) } : null;

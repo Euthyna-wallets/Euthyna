@@ -301,9 +301,11 @@ paths:
       summary: Ask the owners to add a wallet on a network
       description: |
         An owner action: the owners approve, then the vault derives the
-        wallet's address with threshold signatures (MPC). On `near` networks the wallet is the vault
-        itself (409 `wallet_exists`); a network whose wallets are not offered
-        yet is refused (`network_unsupported`).
+        wallet's address with threshold signatures (MPC). On `near` the vault itself is
+        the account's NEAR wallet: what is added is its NEAR address for apps, an implicit
+        account whose key MPC derives, listed with the label `apps` (vault versions with
+        owners' NEAR transactions). A network whose wallets are not offered yet is
+        refused (`network_unsupported`).
       x-rights: [admin]
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
@@ -852,6 +854,175 @@ paths:
                       gas:
                         type: string
                         description: A gas limit to use instead of the estimate.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/solana-transactions:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: listSolanaTransactions
+      summary: The owners' Solana transactions, newest first
+      description: |
+        As the vault keeps them. A transaction is `scheduled` during the rule delay,
+        `signing` once started, `signed` with its signature (base58, its id on Solana).
+        Euthyna sends it while its blockhash is valid. `cursor`: the last `sequence` read.
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: The transactions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OwnerSolanaTransaction'
+                  next_cursor:
+                    type: [string, 'null']
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Owners]
+      operationId: proposeSolanaTransactions
+      summary: Send Solana transactions from the account's Solana address
+      description: |
+        What a Solana dApp asks the account to sign (WalletConnect
+        `solana_signAndSendTransaction`), as an owner action. Each transaction is given
+        as wallets get it (base64, signatures then message, legacy or v0); its fee payer
+        and only signer must be the account's Solana address. The owners sign, the rule
+        delay passes, then the vault writes a fresh blockhash in, has MPC sign the
+        message as the dApp built it, once, and Euthyna sends it. The account must have
+        a Solana address (`wallet_missing`) and a vault version that signs them
+        (`vault_outdated`: move it first with `PUT /v1/accounts/{account_id}/version`).
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [transactions]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                  description: Shown before the transactions' description, e.g. the dApp's name.
+                transactions:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [transaction]
+                    properties:
+                      transaction:
+                        type: string
+                        description: The serialized transaction, base64.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/near-transactions:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: listNearTransactions
+      summary: The owners' NEAR transactions, newest first
+      description: |
+        As the vault keeps them, from the account's NEAR address for apps. Once signed,
+        `hash` (base58) is the transaction's id on NEAR. One that has not landed is
+        signed again with a newer block hash and the same `nonce`: at most one lands.
+        `cursor`: the last `sequence` read.
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: The transactions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/OwnerNearTransaction'
+                  next_cursor:
+                    type: [string, 'null']
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Owners]
+      operationId: proposeNearTransactions
+      summary: Send NEAR transactions from the account's NEAR address for apps
+      description: |
+        What a NEAR dApp asks the account to sign (WalletConnect `near_signTransactions`),
+        as an owner action: function calls and transfers only, at most 300 Tgas and
+        16 KiB of arguments a transaction. After the rule delay the vault writes the
+        transaction itself (its NEAR address, a nonce of its own, a recent block hash) and
+        MPC signs it; Euthyna sends it. The account must have its NEAR address for apps
+        (`wallet_missing`: `POST /v1/accounts/{account_id}/wallets` with `near`) and a vault
+        version that signs them (`vault_outdated`).
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [transactions]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                transactions:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [receiver_id, actions]
+                    properties:
+                      receiver_id:
+                        type: string
+                        example: wrap.testnet
+                      actions:
+                        type: array
+                        minItems: 1
+                        maxItems: 16
+                        items:
+                          $ref: '#/components/schemas/NearAction'
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
@@ -2377,6 +2548,93 @@ components:
             $ref: '#/components/schemas/Error'
 
   schemas:
+    NearAction:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [type, method_name, args, gas, deposit]
+          properties:
+            type:
+              const: FunctionCall
+            method_name:
+              type: string
+            args:
+              type: string
+              description: The arguments' bytes, base64 (JSON for most contracts).
+            gas:
+              type: string
+              description: Gas units, decimal (30 Tgas is `30000000000000`).
+            deposit:
+              type: string
+              description: yoctoNEAR attached, decimal.
+        - type: object
+          additionalProperties: false
+          required: [type, deposit]
+          properties:
+            type:
+              const: Transfer
+            deposit:
+              type: string
+              description: yoctoNEAR, decimal.
+    OwnerSolanaTransaction:
+      type: object
+      properties:
+        sequence:
+          type: integer
+          description: The vault's number for it, from 1.
+        state:
+          type: string
+          enum: [scheduled, signing, signed]
+        execute_after:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        signed_at:
+          type: [string, 'null']
+          format: date-time
+        signed_transaction:
+          type: [string, 'null']
+          description: The signed transaction, base64, as its chain takes it.
+        message:
+          type: string
+          description: The message, base64; once signed, with the blockhash it was signed with.
+        signature:
+          type: [string, 'null']
+          description: Base58, the transaction's id on Solana.
+    OwnerNearTransaction:
+      type: object
+      properties:
+        sequence:
+          type: integer
+          description: The vault's number for it, from 1.
+        state:
+          type: string
+          enum: [scheduled, signing, signed]
+        execute_after:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+        signed_at:
+          type: [string, 'null']
+          format: date-time
+        signed_transaction:
+          type: [string, 'null']
+          description: The signed transaction, base64, as its chain takes it.
+        receiver_id:
+          type: string
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/NearAction'
+        nonce:
+          type: [string, 'null']
+        hash:
+          type: [string, 'null']
+          description: Base58, the transaction's id on NEAR.
     Error:
       type: object
       required: [error]
