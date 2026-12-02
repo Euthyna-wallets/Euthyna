@@ -112,27 +112,26 @@ describe("owners' Solana and NEAR transactions", () => {
     expect(landed.calls).toEqual([]);
   });
 
-  it("follows nothing on a vault from before these methods", async () => {
+  it("follows nothing on a vault from before these methods, and reads it again each pass", async () => {
+    let reads = 0;
     const near = {
       viewFunction: async () => {
+        reads += 1;
         throw new Error("MethodNotFound");
       },
       callFunction: async () => "hash",
       proxyRpc: async () => undefined,
     };
-    let reads = 0;
-    const counted = { ...near, viewFunction: async () => {
-      reads += 1;
-      return near.viewFunction();
-    } };
-    const owner = new OwnerTransactions(counted as never, (async () => undefined) as never, () => undefined, () => NOW);
+    const owner = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW);
     expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
-    // Not read again for a while...
-    expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
-    expect(reads).toBe(3);
-    // ...unless a rule ran on it: an upgrade brings the methods.
-    owner.forget("old.testnet");
+    // Right after an upgrade the next pass must see the new methods: nothing is remembered.
     await owner.follow("old.testnet");
     expect(reads).toBe(6);
+  });
+
+  it("does not hide an RPC failure as an old version", async () => {
+    const near = { viewFunction: async () => { throw new Error("socket hang up"); }, callFunction: async () => "hash", proxyRpc: async () => undefined };
+    const owner = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW);
+    await expect(owner.follow("v.testnet")).rejects.toThrow("socket hang up");
   });
 });
