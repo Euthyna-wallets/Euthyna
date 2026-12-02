@@ -188,6 +188,12 @@ export interface OmniRolesChain {
 const STORAGE_PRICE_PER_BYTE = 10_000_000_000_000_000_000n;
 const STORAGE_LOW_YOCTO = 100_000_000_000_000_000_000_000n;
 const STORAGE_TOP_UP_YOCTO = 200_000_000_000_000_000_000_000n;
+/**
+ * At most this much NEAR per vault per day for its storage: an agent opens at most 60 operations an
+ * hour (vault `agent_quota`), about 0.35 NEAR of storage; past the cap the vault waits for an owner
+ * to suspend the agent or for the next day (audit 2026-12-02, F1).
+ */
+const STORAGE_TOP_UP_PER_VAULT_PER_DAY_YOCTO = 2_000_000_000_000_000_000_000_000n;
 /** The activation job: how often an idle vault is read, how long after a veto window ends, and backoffs. */
 // An idle vault costs two reads (its rules, its voted transactions): every 5 minutes. A member's
 // vote in the console wakes the vault at once (`refresh`); known dates (a veto window's end, a
@@ -558,6 +564,8 @@ export class OmniRolesService {
   private readonly pageOpenedAt = new Map<string, number>();
   private readonly solanaAddresses = new Map<string, { address: number[] | null }>();
   private readonly storageCheckedAt = new Map<string, number>();
+  /** NEAR sent to each vault for its storage today (STORAGE_TOP_UP_PER_VAULT_PER_DAY_YOCTO). */
+  private readonly storageTopUps = new Map<string, { day: string; yocto: bigint }>();
   /** Per vault: what only rules change, read once and kept until the rule list moves (see RULE_FACTS_TTL_MS). */
   private readonly ruleFacts = new Map<string, { fingerprint: string; values: Map<string, { value: unknown; readAt: number }> }>();
   private readonly followCheckedAt = new Map<string, number>();
@@ -2105,6 +2113,14 @@ export class OmniRolesService {
     if (!account) return;
     const free = BigInt(account.amount) - BigInt(account.storage_usage ?? 0) * STORAGE_PRICE_PER_BYTE;
     if (free >= STORAGE_LOW_YOCTO) return;
+    const day = new Date().toISOString().slice(0, 10);
+    const given = this.storageTopUps.get(vaultAccountId);
+    const today = given?.day === day ? given.yocto : 0n;
+    if (today + STORAGE_TOP_UP_YOCTO > STORAGE_TOP_UP_PER_VAULT_PER_DAY_YOCTO) {
+      console.warn(JSON.stringify({ event: "omniroles.vault_storage_topup_capped", vaultAccountId, freeYocto: free.toString(), todayYocto: today.toString() }));
+      return;
+    }
+    this.storageTopUps.set(vaultAccountId, { day, yocto: today + STORAGE_TOP_UP_YOCTO });
     await this.near.executeActions(vaultAccountId, [{ type: "Transfer", depositYocto: STORAGE_TOP_UP_YOCTO.toString() }]);
     console.log(JSON.stringify({ event: "omniroles.vault_storage_topped_up", vaultAccountId, freeYocto: free.toString() }));
   }

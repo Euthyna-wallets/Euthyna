@@ -333,11 +333,15 @@ impl Vault {
     }
 
     /// Agent: checked, charged, then signed by MPC with the company's EVM key.
-    pub fn execute_hyperliquid(&mut self, role: String, request: HyperliquidRequest) -> Promise {
+    pub fn execute_hyperliquid(
+        &mut self,
+        role: String,
+        request: HyperliquidRequest,
+    ) -> PromiseOrValue<()> {
         self.assert_not_paused();
         let member = env::predecessor_account_id();
         let now = env::block_timestamp();
-        let (charges, action, digest, path) = self
+        let (charges, action, digest, _path) = self
             .hyperliquid_admitted(&role, &member, &request, now)
             .unwrap_or_else(|reason| env::panic_str(&format!("ERR_PERMISSION_DENIED:{reason}")));
         let mut consumptions = Vec::new();
@@ -376,12 +380,18 @@ impl Vault {
             .expect("ERR_MEMBERSHIP_NOT_FOUND");
         membership.used_uses = membership.used_uses.saturating_add(1);
         write(KEY_LAST_NONCE, &request.nonce.0);
-        let op_id = self.next_operation_id(&member, 0);
+        let op_id = self.next_agent_operation_id(&member, 0);
         self.references.insert(reference_key, op_id);
+        let gate = self.gate(
+            &role,
+            crate::holds::VELOCITY_HYPERLIQUID,
+            crate::holds::value_of(&consumptions),
+            now,
+        );
         store(&HyperliquidOperation {
             op_id,
-            member,
-            role,
+            member: member.clone(),
+            role: role.clone(),
             action,
             nonce: request.nonce,
             digest,
@@ -393,19 +403,17 @@ impl Vault {
             "OMNIROLES_HYPERLIQUID_OPERATION:{}",
             hex::encode(op_id)
         ));
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path,
-                payload_v2: MpcPayload::Ecdsa(hex::encode(digest)),
-                domain_id: MPC_DOMAIN_ID,
-            })
-            .then(
-                ext_hl_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_hyperliquid_signature(op_id),
-            )
+        if self.hold_if_gated(
+            crate::holds::HeldKind::Hyperliquid,
+            op_id,
+            &role,
+            &member,
+            gate,
+            now,
+        ) {
+            return PromiseOrValue::Value(());
+        }
+        PromiseOrValue::Promise(self.start_hyperliquid(op_id))
     }
 
     #[private]
@@ -507,6 +515,27 @@ impl Vault {
         let digest = hyperliquid::signing_digest(&action, chain, None, nonce, None)
             .map_err(|_| "ERR_HL_ACTION")?;
         Ok((charges, action.to_json(chain), digest, Self::wallet_path(0)))
+    }
+}
+
+impl Vault {
+    pub(crate) fn start_hyperliquid(&mut self, op_id: OperationId) -> Promise {
+        let digest = read::<HyperliquidOperation>(&key(KEY_OPERATION, &op_id))
+            .unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))
+            .digest;
+        ext_mpc::ext(self.mpc_contract_id.clone())
+            .with_attached_deposit(MPC_SIGN_DEPOSIT)
+            .with_static_gas(MPC_SIGN_GAS)
+            .sign(MpcSignRequest {
+                path: Self::wallet_path(0),
+                payload_v2: MpcPayload::Ecdsa(hex::encode(digest)),
+                domain_id: MPC_DOMAIN_ID,
+            })
+            .then(
+                ext_hl_self::ext(env::current_account_id())
+                    .with_static_gas(MPC_CALLBACK_GAS)
+                    .on_hyperliquid_signature(op_id),
+            )
     }
 }
 

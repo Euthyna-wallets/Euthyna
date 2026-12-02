@@ -18,6 +18,14 @@ use near_sdk::borsh::{BorshDeserialize, BorshSerialize};
 
 const KEY_PERMISSION: &[u8] = b"td:p:";
 const KEY_OPERATION: &[u8] = b"td:o:";
+const KEY_LIVE: &[u8] = b"td:l:";
+/// The latest cancellations the vault signed (newest last, at most 32): the worker sends them to CoW.
+const KEY_CANCELLATIONS: &[u8] = b"td:c";
+/// Signatures one agent may hold unexpired at once.
+pub const MAX_LIVE_SIGNATURES: usize = 64;
+/// Chains one `revoke_typed_data` cancels on (one MPC signature each).
+pub const MAX_CANCELLATION_CHAINS: usize = 2;
+const CANCELLATIONS_TYPE: &str = "OrderCancellations(bytes[] orderUids)";
 const MAX_TOKENS: usize = 32;
 const MAX_SPENDERS: usize = 8;
 
@@ -87,6 +95,24 @@ pub enum TypedIntent {
         kind: CowKind,
         partially_fillable: bool,
     },
+    /// Written by the vault only, never asked by an agent: CoW's off-chain cancellation of the
+    /// account's orders (`OrderCancellations(bytes[] orderUids)`, @cowprotocol/contracts
+    /// `CANCELLATIONS_TYPE_FIELDS`), each uid the order's digest, the account's address and its
+    /// `validTo` (56 bytes).
+    CowCancellation {
+        chain_id: u64,
+        order_uids: Vec<Vec<u8>>,
+    },
+}
+
+/// A signature an agent obtained that may still be used: kept until it expires, so that the owners
+/// can revoke it (audit 2026-12-02, F3), and bounded per agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub struct LiveSignature {
+    pub op_id: OperationId,
+    /// Seconds: an order's `validTo`, an approval's `expiration`.
+    pub valid_until: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -228,13 +254,7 @@ pub(crate) fn hashes(intent: &TypedIntent) -> ([u8; 32], [u8; 32]) {
             kind,
             partially_fillable,
         } => {
-            let domain = hash_words(&[
-                keccak(COW_DOMAIN_TYPE.as_bytes()),
-                keccak(b"Gnosis Protocol"),
-                keccak(b"v2"),
-                word_u64(*chain_id),
-                word_address(&COW_SETTLEMENT),
-            ]);
+            let domain = cow_domain(*chain_id);
             let order = hash_words(&[
                 keccak(COW_ORDER_TYPE.as_bytes()),
                 word_address(sell_token),
@@ -256,6 +276,39 @@ pub(crate) fn hashes(intent: &TypedIntent) -> ([u8; 32], [u8; 32]) {
             ]);
             (domain, order)
         }
+        TypedIntent::CowCancellation {
+            chain_id,
+            order_uids,
+        } => {
+            let domain = cow_domain(*chain_id);
+            let uids: Vec<[u8; 32]> = order_uids.iter().map(|uid| keccak(uid)).collect();
+            let cancellations =
+                hash_words(&[keccak(CANCELLATIONS_TYPE.as_bytes()), hash_words(&uids)]);
+            (domain, cancellations)
+        }
+    }
+}
+
+fn cow_domain(chain_id: u64) -> [u8; 32] {
+    hash_words(&[
+        keccak(COW_DOMAIN_TYPE.as_bytes()),
+        keccak(b"Gnosis Protocol"),
+        keccak(b"v2"),
+        word_u64(chain_id),
+        word_address(&COW_SETTLEMENT),
+    ])
+}
+
+/// When an agent's signature stops being usable, in seconds.
+pub(crate) fn valid_until(intent: &TypedIntent) -> u64 {
+    match intent {
+        TypedIntent::Permit2Single {
+            expiration,
+            sig_deadline,
+            ..
+        } => (*expiration).max(*sig_deadline),
+        TypedIntent::CowOrder { valid_to, .. } => u64::from(*valid_to),
+        TypedIntent::CowCancellation { .. } => 0,
     }
 }
 
@@ -327,6 +380,7 @@ pub(crate) fn admit(
             }
             Ok(vec![(budget_of(sell_token)?, total)])
         }
+        TypedIntent::CowCancellation { .. } => Err("ERR_TYPED_INTENT"),
     }
 }
 
@@ -335,6 +389,22 @@ fn operation(op_id: &OperationId) -> TypedDataOperation {
 }
 fn store(op: &TypedDataOperation) {
     write(&key(KEY_OPERATION, &op.op_id), op);
+}
+
+pub(crate) fn live_of(member: &AccountId) -> Vec<LiveSignature> {
+    read(&key(KEY_LIVE, member.as_bytes())).unwrap_or_default()
+}
+fn add_live(member: &AccountId, op_id: OperationId, valid_until: u64, now_secs: u64) {
+    let mut live: Vec<LiveSignature> = live_of(member)
+        .into_iter()
+        .filter(|signature| signature.valid_until > now_secs)
+        .collect();
+    require!(
+        live.len() < MAX_LIVE_SIGNATURES,
+        "ERR_TOO_MANY_LIVE_SIGNATURES"
+    );
+    live.push(LiveSignature { op_id, valid_until });
+    write(&key(KEY_LIVE, member.as_bytes()), &live);
 }
 
 fn typed_signature(signature: &MpcSignature) -> TypedSignature {
@@ -381,8 +451,118 @@ impl Vault {
         }
     }
 
+    /// The latest CoW cancellations the vault signed, newest last (at most 32).
+    pub fn list_typed_cancellations(&self) -> Vec<TypedDataOperation> {
+        read::<Vec<OperationId>>(KEY_CANCELLATIONS)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|op_id| read(&key(KEY_OPERATION, op_id)))
+            .collect()
+    }
+
+    /// The signatures `member` obtained that have not expired yet.
+    pub fn get_live_typed_data(&self, member: AccountId) -> Vec<LiveSignature> {
+        let now = env::block_timestamp() / 1_000_000_000;
+        live_of(&member)
+            .into_iter()
+            .filter(|signature| signature.valid_until > now)
+            .collect()
+    }
+
+    /// Owners (one is enough, as for a suspension): revokes what `member` obtained and may still be
+    /// used. Its CoW orders get CoW's off-chain cancellation, signed here (one operation per chain,
+    /// `OMNIROLES_TYPED_DATA_CANCELLATION`), for the orderbook; its Permit2 approvals are named
+    /// (`OMNIROLES_PERMIT2_TO_LOCK`) for a `lockdown` transaction from the account. Revoked
+    /// signatures leave the agent's list.
+    pub fn revoke_typed_data(&mut self, member: AccountId) -> PromiseOrValue<()> {
+        self.assert_owner();
+        let now_secs = env::block_timestamp() / 1_000_000_000;
+        let address = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
+        let mut by_chain: Vec<(u64, Vec<Vec<u8>>)> = Vec::new();
+        // At most two chains a call (gas: one MPC signature each); the rest stay listed for the next.
+        let mut remaining: Vec<LiveSignature> = Vec::new();
+        for signature in live_of(&member) {
+            if signature.valid_until <= now_secs {
+                continue;
+            }
+            let op = operation(&signature.op_id);
+            match op.intent {
+                TypedIntent::CowOrder {
+                    chain_id, valid_to, ..
+                } => {
+                    let mut uid = op.digest.to_vec();
+                    uid.extend_from_slice(&address);
+                    uid.extend_from_slice(&valid_to.to_be_bytes());
+                    if let Some((_, uids)) =
+                        by_chain.iter_mut().find(|(chain, _)| *chain == chain_id)
+                    {
+                        uids.push(uid);
+                    } else if by_chain.len() < MAX_CANCELLATION_CHAINS {
+                        by_chain.push((chain_id, vec![uid]));
+                    } else {
+                        remaining.push(signature);
+                    }
+                }
+                TypedIntent::Permit2Single { .. } => env::log_str(&format!(
+                    "OMNIROLES_PERMIT2_TO_LOCK:{}",
+                    hex::encode(signature.op_id)
+                )),
+                TypedIntent::CowCancellation { .. } => {}
+            }
+        }
+        if remaining.is_empty() {
+            env::storage_remove(&key(KEY_LIVE, member.as_bytes()));
+        } else {
+            write(&key(KEY_LIVE, member.as_bytes()), &remaining);
+        }
+        let owner = self.owner_id.clone();
+        let mut promise: Option<Promise> = None;
+        for (chain_id, order_uids) in by_chain {
+            let intent = TypedIntent::CowCancellation {
+                chain_id,
+                order_uids,
+            };
+            let (domain, structure) = hashes(&intent);
+            let op_id = self.next_operation_id(&owner, chain_id);
+            store(&TypedDataOperation {
+                op_id,
+                member: owner.clone(),
+                role: String::new(),
+                intent,
+                digest: crate::owner_txs::typed_data_digest(&domain, &structure),
+                consumptions: Vec::new(),
+                signature: None,
+                created_at_ns: U64(env::block_timestamp()),
+            });
+            let mut cancellations: Vec<OperationId> = read(KEY_CANCELLATIONS).unwrap_or_default();
+            cancellations.push(op_id);
+            if cancellations.len() > 32 {
+                cancellations.remove(0);
+            }
+            write(KEY_CANCELLATIONS, &cancellations);
+            env::log_str(&format!(
+                "OMNIROLES_TYPED_DATA_CANCELLATION:{}:{member}",
+                hex::encode(op_id)
+            ));
+            let next = self.start_typed_data(op_id);
+            promise = Some(match promise {
+                Some(previous) => previous.and(next),
+                None => next,
+            });
+        }
+        env::log_str(&format!("OMNIROLES_TYPED_DATA_REVOKED:{member}"));
+        match promise {
+            Some(promise) => PromiseOrValue::Promise(promise),
+            None => PromiseOrValue::Value(()),
+        }
+    }
+
     /// Agent: the vault writes the EIP-712 message, checks and charges the role, then MPC signs it.
-    pub fn sign_typed_data(&mut self, role: String, request: TypedDataAgentRequest) -> Promise {
+    pub fn sign_typed_data(
+        &mut self,
+        role: String,
+        request: TypedDataAgentRequest,
+    ) -> PromiseOrValue<()> {
         self.assert_not_paused();
         let member = env::predecessor_account_id();
         let now = env::block_timestamp();
@@ -424,12 +604,24 @@ impl Vault {
             })
             .expect("ERR_MEMBERSHIP_NOT_FOUND");
         membership.used_uses = membership.used_uses.saturating_add(1);
-        let op_id = self.next_operation_id(&member, 0);
+        let op_id = self.next_agent_operation_id(&member, 0);
         self.references.insert(reference_key, op_id);
+        let chain_id = match &request.intent {
+            TypedIntent::Permit2Single { chain_id, .. }
+            | TypedIntent::CowOrder { chain_id, .. }
+            | TypedIntent::CowCancellation { chain_id, .. } => *chain_id,
+        };
+        let gate = self.gate(&role, chain_id, crate::holds::value_of(&consumptions), now);
+        add_live(
+            &member,
+            op_id,
+            valid_until(&request.intent),
+            now / 1_000_000_000,
+        );
         store(&TypedDataOperation {
             op_id,
-            member,
-            role,
+            member: member.clone(),
+            role: role.clone(),
             intent: request.intent,
             digest,
             consumptions,
@@ -440,6 +632,45 @@ impl Vault {
             "OMNIROLES_TYPED_DATA_OPERATION:{}",
             hex::encode(op_id)
         ));
+        if self.hold_if_gated(
+            crate::holds::HeldKind::TypedData,
+            op_id,
+            &role,
+            &member,
+            gate,
+            now,
+        ) {
+            return PromiseOrValue::Value(());
+        }
+        PromiseOrValue::Promise(self.start_typed_data(op_id))
+    }
+
+    #[private]
+    pub fn on_typed_data_signature(
+        &mut self,
+        op_id: OperationId,
+        #[callback_result] result: Result<MpcSignatureResponse, PromiseError>,
+    ) {
+        self.typed_data_signed(op_id, result)
+    }
+
+    /// Permissionless: a signature MPC published on NEAR whose callback failed.
+    pub fn submit_typed_data_signature(&mut self, op_id: OperationId, signature: MpcSignature) {
+        let mut op = operation(&op_id);
+        require!(op.signature.is_none(), "ERR_SIGNATURE_ALREADY_SUBMITTED");
+        let address = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
+        require!(
+            signature_matches(op.digest, &signature, address),
+            "ERR_SIGNATURE_MISMATCH"
+        );
+        op.signature = Some(typed_signature(&signature));
+        store(&op);
+    }
+}
+
+impl Vault {
+    pub(crate) fn start_typed_data(&mut self, op_id: OperationId) -> Promise {
+        let digest = operation(&op_id).digest;
         ext_mpc::ext(self.mpc_contract_id.clone())
             .with_attached_deposit(MPC_SIGN_DEPOSIT)
             .with_static_gas(MPC_SIGN_GAS)
@@ -455,11 +686,10 @@ impl Vault {
             )
     }
 
-    #[private]
-    pub fn on_typed_data_signature(
+    fn typed_data_signed(
         &mut self,
         op_id: OperationId,
-        #[callback_result] result: Result<MpcSignatureResponse, PromiseError>,
+        result: Result<MpcSignatureResponse, PromiseError>,
     ) {
         let mut op = operation(&op_id);
         let Ok(response) = result else {
@@ -482,21 +712,6 @@ impl Vault {
         ));
     }
 
-    /// Permissionless: a signature MPC published on NEAR whose callback failed.
-    pub fn submit_typed_data_signature(&mut self, op_id: OperationId, signature: MpcSignature) {
-        let mut op = operation(&op_id);
-        require!(op.signature.is_none(), "ERR_SIGNATURE_ALREADY_SUBMITTED");
-        let address = self.company_evm_address().expect("ERR_WALLET_NOT_DERIVED");
-        require!(
-            signature_matches(op.digest, &signature, address),
-            "ERR_SIGNATURE_MISMATCH"
-        );
-        op.signature = Some(typed_signature(&signature));
-        store(&op);
-    }
-}
-
-impl Vault {
     #[allow(clippy::type_complexity)]
     fn typed_admitted(
         &self,
@@ -740,6 +955,204 @@ mod tests {
                 Some("TargetAddressNotAllowed")
             );
         }
+
+        /// The role "swaps" with a co-signature above 500,000 (by "approvers") and/or a delay.
+        fn gated(v: &mut Vault, cosign: bool, delay_ns: u64, velocity: Option<u128>) {
+            let mut config = Vault::dao_gas_config();
+            if cosign {
+                config.co_sign_threshold = Some(U128(500_000));
+                config.co_signer_role = Some("approvers".into());
+            }
+            if delay_ns > 0 {
+                config.operation_delay_threshold = Some(U128(500_000));
+                config.operation_delay_ns = delay_ns;
+            }
+            config.velocity = velocity.map(|limit| VelocityConfig {
+                limit: U128(limit),
+                window_ns: 3_600 * 1_000_000_000,
+            });
+            v.apply_rule_change(
+                RuleChange::SetRole {
+                    role: "approvers".into(),
+                    config: Vault::dao_gas_config(),
+                },
+                1,
+            );
+            v.apply_rule_change(
+                RuleChange::GrantMembership {
+                    role: "approvers".into(),
+                    member: "alice.testnet".parse().unwrap(),
+                    kind: MembershipKind::Human,
+                    starts_at_ns: U64(0),
+                    ends_at_ns: None,
+                    max_uses: None,
+                },
+                1,
+            );
+            v.apply_rule_change(
+                RuleChange::SetRole {
+                    role: "swaps".into(),
+                    config,
+                },
+                1,
+            );
+            v.apply_rule_change(
+                RuleChange::SetAllowance {
+                    key: BUDGET,
+                    balance: U128(10_000_000),
+                    refill: U128(0),
+                    max_refill: U128(10_000_000),
+                    period_ns: 0,
+                },
+                1,
+            );
+        }
+
+        fn last_op(v: &Vault) -> OperationId {
+            let _ = v;
+            let logs = near_sdk::test_utils::get_logs();
+            let line = logs
+                .iter()
+                .rev()
+                .find_map(|l| l.strip_prefix("OMNIROLES_TYPED_DATA_OPERATION:"))
+                .expect("an operation");
+            hex::decode(line).unwrap().try_into().unwrap()
+        }
+
+        #[test]
+        fn above_the_co_signature_threshold_an_order_waits_for_a_co_signer() {
+            let mut v = vault();
+            gated(&mut v, true, 0, None);
+            context(AGENT);
+            assert!(matches!(
+                v.sign_typed_data("swaps".into(), request("h")),
+                PromiseOrValue::Value(())
+            ));
+            let op = last_op(&v);
+            assert!(crate::holds::held(&op).is_some_and(|h| h.needs_cosign));
+            assert_eq!(v.list_held_operations(None).len(), 1);
+            let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = v.release_held(op, None);
+            }));
+            assert!(early.is_err(), "not before the co-signature");
+            let own = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                v.co_sign_held(op);
+            }));
+            assert!(own.is_err(), "the agent does not co-sign itself");
+            context("alice.testnet");
+            v.co_sign_held(op);
+            context("anyone.testnet");
+            let _ = v.release_held(op, None);
+            assert!(crate::holds::held(&op).is_none());
+            assert!(v.list_held_operations(None).is_empty());
+        }
+
+        #[test]
+        fn above_the_delay_threshold_an_order_starts_only_after_the_delay_and_not_once_suspended() {
+            let mut v = vault();
+            gated(&mut v, false, 600 * 1_000_000_000, None);
+            context(AGENT);
+            let _ = v.sign_typed_data("swaps".into(), request("d"));
+            let op = last_op(&v);
+            context("anyone.testnet");
+            let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = v.release_held(op, None);
+            }));
+            assert!(early.is_err(), "not before the delay");
+            context("owner.testnet");
+            v.suspend_member("swaps".into(), AGENT.parse().unwrap());
+            testing_env!(
+                VMContextBuilder::new()
+                    .current_account_id("vault.testnet".parse().unwrap())
+                    .predecessor_account_id("anyone.testnet".parse().unwrap())
+                    .block_timestamp((NOW_S + 601) * 1_000_000_000)
+                    .prepaid_gas(Gas::from_tgas(300))
+                    .build()
+            );
+            let suspended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = v.release_held(op, None);
+            }));
+            assert!(
+                suspended.is_err(),
+                "a suspended agent's order does not start"
+            );
+        }
+
+        #[test]
+        fn one_owner_revokes_an_agents_orders_with_a_cancellation_signed_by_the_vault() {
+            let mut v = vault();
+            context(AGENT);
+            let _ = v.sign_typed_data("swaps".into(), request("r1"));
+            let first = last_op(&v);
+            assert_eq!(v.get_live_typed_data(AGENT.parse().unwrap()).len(), 1);
+            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = v.revoke_typed_data(AGENT.parse().unwrap());
+            }));
+            assert!(refused.is_err(), "the agent does not revoke");
+            context("owner.testnet");
+            let _ = v.revoke_typed_data(AGENT.parse().unwrap());
+            assert!(v.get_live_typed_data(AGENT.parse().unwrap()).is_empty());
+            assert_eq!(v.list_typed_cancellations().len(), 1);
+            let logs = near_sdk::test_utils::get_logs();
+            let cancellation: OperationId = logs
+                .iter()
+                .find_map(|l| l.strip_prefix("OMNIROLES_TYPED_DATA_CANCELLATION:"))
+                .and_then(|rest| rest.split(':').next())
+                .map(|op| hex::decode(op).unwrap().try_into().unwrap())
+                .expect("a cancellation");
+            let op = v.get_typed_data_operation(cancellation).unwrap();
+            let TypedIntent::CowCancellation {
+                chain_id,
+                order_uids,
+            } = op.intent
+            else {
+                panic!("not a cancellation");
+            };
+            assert_eq!(chain_id, 8453);
+            let mut uid = v.get_typed_data_operation(first).unwrap().digest.to_vec();
+            uid.extend_from_slice(&[0xab; 20]);
+            uid.extend_from_slice(&((NOW_S + 600) as u32).to_be_bytes());
+            assert_eq!(order_uids, vec![uid]);
+        }
+
+        #[test]
+        fn velocity_bounds_typed_data_like_transactions() {
+            let mut v = vault();
+            gated(&mut v, false, 0, Some(1_500_000));
+            context(AGENT);
+            let _ = v.sign_typed_data("swaps".into(), request("v1"));
+            let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = v.sign_typed_data("swaps".into(), request("v2"));
+            }));
+            assert!(
+                over.is_err(),
+                "1,000,000 twice passes 1,500,000 within the hour"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cow_cancellation_hashes_as_viem_does() {
+        let uid = |fill: u8, valid_to: [u8; 4]| {
+            let mut uid = vec![fill; 32];
+            uid.extend_from_slice(&[0xab; 20]);
+            uid.extend_from_slice(&valid_to);
+            uid
+        };
+        let intent = TypedIntent::CowCancellation {
+            chain_id: 8453,
+            order_uids: vec![
+                uid(0x11, [0x6b, 0x0e, 0x7e, 0x88]),
+                uid(0x22, [0, 0, 0x02, 0x58]),
+            ],
+        };
+        let (domain, structure) = hashes(&intent);
+        // viem hashTypedData, types { OrderCancellations: [{ name: "orderUids", type: "bytes[]" }] }.
+        assert_eq!(
+            hex::encode(crate::owner_txs::typed_data_digest(&domain, &structure)),
+            "186c9268caf36b45956ffba34ae4f557aa51bd56e94161741cdb95da4fb94433"
+        );
+        assert_eq!(admit(&permission(), &intent, 0), Err("ERR_TYPED_INTENT"));
     }
 
     #[test]

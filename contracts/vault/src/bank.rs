@@ -696,7 +696,7 @@ impl Vault {
             "ERR_REFERENCE_ALREADY_USED"
         );
 
-        let op_id = self.next_operation_id(&member, config.chain_id);
+        let op_id = self.next_agent_operation_id(&member, config.chain_id);
         self.references.insert(reference_key, op_id);
         let expires_at_ns = now.saturating_add(PAYOUT_TTL_NS);
         store(&BankPayout {

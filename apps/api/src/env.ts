@@ -87,12 +87,17 @@ const schema = z.object({
   NEAR_SPONSOR_DAILY_WALLET_LIMIT: z.coerce.number().int().min(0).max(100).default(5),
   NEAR_SPONSOR_WALLET_AMOUNT_YOCTO: z.string().regex(/^\d+$/).default("500000000000000000000000"),
   UAT_DEMO_WALLETS_ENABLED: z.enum(["0", "1"]).default("0").transform((value) => value === "1"),
-  NEAR_AGENT_GAS_RESERVE_YOCTO: z.string().regex(/^\d+$/).default("300000000000000000000000"),
-  NEAR_AGENT_GAS_LOW_YOCTO: z.string().regex(/^\d+$/).default("50000000000000000000000"),
+  /** What a new agent's account gets: its storage and a margin. Its calls to the vault are relayed (Euthyna pays the gas). */
+  NEAR_AGENT_GAS_RESERVE_YOCTO: z.string().regex(/^\d+$/).default("20000000000000000000000"),
+  NEAR_AGENT_GAS_LOW_YOCTO: z.string().regex(/^\d+$/).default("5000000000000000000000"),
   /** Agents below this much available NEAR are topped up by the relayer when they call the API (agent-gas.ts). "0": off. */
-  NEAR_AGENT_TOPUP_BELOW_YOCTO: z.string().regex(/^\d+$/).default("350000000000000000000000"),
+  NEAR_AGENT_TOPUP_BELOW_YOCTO: z.string().regex(/^\d+$/).default("10000000000000000000000"),
   /** ... up to this much. */
-  NEAR_AGENT_TOPUP_TO_YOCTO: z.string().regex(/^\d+$/).default("600000000000000000000000"),
+  NEAR_AGENT_TOPUP_TO_YOCTO: z.string().regex(/^\d+$/).default("20000000000000000000000"),
+  /** Before a call the agent sends itself (POST /v1/agent/gas: a sealed order's 300 Tgas): below this... */
+  NEAR_AGENT_HEAVY_BELOW_YOCTO: z.string().regex(/^\d+$/).default("350000000000000000000000"),
+  /** ... up to this much. */
+  NEAR_AGENT_HEAVY_TO_YOCTO: z.string().regex(/^\d+$/).default("600000000000000000000000"),
   NEAR_AGENT_TOPUPS_PER_DAY: z.coerce.number().int().min(0).max(24).default(3),
   /** All agents together, per day. */
   NEAR_AGENT_TOPUP_TOTAL_PER_DAY_YOCTO: z.string().regex(/^\d+$/).default("20000000000000000000000000"),

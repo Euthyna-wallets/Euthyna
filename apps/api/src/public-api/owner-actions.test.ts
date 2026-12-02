@@ -151,6 +151,7 @@ describe("how many owners an action needs, as the vault counts", () => {
   it("one owner suspends at once; anything else takes the threshold", () => {
     expect(requiredApprovals({ Calls: { calls: [call("suspend_member"), call("suspend_member")] } }, 3)).toBe(1);
     expect(requiredApprovals({ Calls: { calls: [call("suspend_member"), call("pause")] } }, 3)).toBe(3);
+    expect(requiredApprovals({ Calls: { calls: [call("suspend_member"), call("revoke_typed_data")] } }, 3)).toBe(1);
     expect(requiredApprovals({ SetOwnerDelay: { seconds: "0" } }, 2)).toBe(2);
     expect(requiredApprovals("CancelRecovery", 2)).toBe(2);
   });

@@ -400,6 +400,7 @@ const app = createApp({
     ? new AgentGasKeeper(near, {
       belowYocto: BigInt(env.NEAR_AGENT_TOPUP_BELOW_YOCTO),
       toYocto: BigInt(env.NEAR_AGENT_TOPUP_TO_YOCTO),
+      heavy: { belowYocto: BigInt(env.NEAR_AGENT_HEAVY_BELOW_YOCTO), toYocto: BigInt(env.NEAR_AGENT_HEAVY_TO_YOCTO) },
       perAgentPerDay: env.NEAR_AGENT_TOPUPS_PER_DAY,
       totalPerDayYocto: BigInt(env.NEAR_AGENT_TOPUP_TOTAL_PER_DAY_YOCTO),
     }, undefined, undefined, quota)

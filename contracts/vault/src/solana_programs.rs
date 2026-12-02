@@ -477,7 +477,7 @@ impl Vault {
         &mut self,
         role: String,
         request: SolanaProgramRequest,
-    ) -> Promise {
+    ) -> PromiseOrValue<()> {
         self.assert_not_paused();
         let member = env::predecessor_account_id();
         let now = env::block_timestamp();
@@ -516,12 +516,18 @@ impl Vault {
             !self.references.contains_key(&reference_key),
             "ERR_REFERENCE_ALREADY_USED"
         );
-        let op_id = self.next_operation_id(&member, 0);
+        let op_id = self.next_agent_operation_id(&member, 0);
         self.references.insert(reference_key, op_id);
+        let gate = self.gate(
+            &role,
+            crate::holds::VELOCITY_SOLANA,
+            crate::holds::value_of(&consumptions),
+            now,
+        );
         store(&SolanaProgramOperation {
             op_id,
-            member,
-            role,
+            member: member.clone(),
+            role: role.clone(),
             consumptions,
             message: message.clone(),
             signature: None,
@@ -533,21 +539,17 @@ impl Vault {
             "OMNIROLES_SOLANA_PROGRAM_OPERATION:{}",
             hex::encode(op_id)
         ));
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path: solana::wallet()
-                    .map(|w| w.mpc_path)
-                    .expect("ERR_WALLET_NOT_DERIVED"),
-                payload_v2: MpcPayload::Eddsa(hex::encode(&message)),
-                domain_id: solana::SOLANA_DOMAIN_ID,
-            })
-            .then(
-                ext_solp_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_solana_program_signature(op_id),
-            )
+        if self.hold_if_gated(
+            crate::holds::HeldKind::SolanaProgram,
+            op_id,
+            &role,
+            &member,
+            gate,
+            now,
+        ) {
+            return PromiseOrValue::Value(());
+        }
+        PromiseOrValue::Promise(self.start_solana_program(op_id, None))
     }
 
     #[private]
@@ -620,6 +622,8 @@ impl Vault {
 
     /// Anyone, once the transaction can no longer land: the budgets stay spent.
     pub fn release_solana_program_unconfirmed(&mut self, op_id: OperationId) {
+        // A held operation has not started: nothing to release (holds.rs).
+        require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);
         require!(
             op.state == OperationState::PossiblySigned,
@@ -696,6 +700,43 @@ impl Vault {
         }
         op.state = terminal;
         store(&op);
+    }
+}
+
+impl Vault {
+    /// MPC signs the operation's message; a held one first gets a fresh `blockhash`.
+    pub(crate) fn start_solana_program(
+        &mut self,
+        op_id: OperationId,
+        blockhash: Option<[u8; 32]>,
+    ) -> Promise {
+        let mut op = operation(&op_id);
+        if let Some(blockhash) = blockhash {
+            let from = solana::wallet()
+                .and_then(|w| w.address)
+                .expect("ERR_WALLET_NOT_DERIVED");
+            let at = crate::owner_txs::solana_blockhash_at(&op.message, &from)
+                .unwrap_or_else(|e| env::panic_str(e));
+            op.message[at..at + 32].copy_from_slice(&blockhash);
+            // Counted from its start: a held operation is not "unconfirmed" while it waited.
+            op.signed_at_ns = U64(env::block_timestamp());
+            store(&op);
+        }
+        ext_mpc::ext(self.mpc_contract_id.clone())
+            .with_attached_deposit(MPC_SIGN_DEPOSIT)
+            .with_static_gas(MPC_SIGN_GAS)
+            .sign(MpcSignRequest {
+                path: solana::wallet()
+                    .map(|w| w.mpc_path)
+                    .expect("ERR_WALLET_NOT_DERIVED"),
+                payload_v2: MpcPayload::Eddsa(hex::encode(&op.message)),
+                domain_id: solana::SOLANA_DOMAIN_ID,
+            })
+            .then(
+                ext_solp_self::ext(env::current_account_id())
+                    .with_static_gas(MPC_CALLBACK_GAS)
+                    .on_solana_program_signature(op_id),
+            )
     }
 }
 

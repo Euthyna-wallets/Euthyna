@@ -8,6 +8,11 @@
  * - a NEAR one that has not landed a few minutes later → signed again with a newer block hash: the
  *   vault keeps its nonce, so at most one of them lands.
  *
+ * Agents' operations the role holds (vault version 13, `holds.rs`): once co-signed if asked and past
+ * the delay, `release_held` (a Solana one with a fresh blockhash); expired ones are dropped. And the
+ * CoW cancellations the vault signed when an agent's signatures were revoked are sent to CoW's
+ * orderbook (`DELETE /api/v1/orders`), once each.
+ *
  * The RPCs only say when to act. Vaults from before these methods have none: nothing to follow.
  */
 import { base58Encode, type SolanaRpc } from "@euthyna/sdk";
@@ -22,6 +27,23 @@ type OwnerTx = {
 };
 type SolanaTx = OwnerTx & { signature: string | null };
 type NearTx = OwnerTx & { hash: string | null };
+type HeldKind = "TypedData" | "Hyperliquid" | "NearTransfer" | "Solana" | "SolanaProgram" | { NearCall: { gas_tgas: number } };
+type Held = { op_id: number[]; kind: HeldKind; needs_cosign: boolean; cosigned_by: string | null; release_after_ns: string; expires_at_ns: string };
+type Cancellation = { op_id: number[]; intent: { CowCancellation?: { chain_id: number; order_uids: number[][] } }; signature: { r: number[]; s: number[]; v: number } | null };
+
+/** CoW's orderbook per chain (docs.cow.fi, orderbook API): where cancellations are sent. */
+export const COW_ORDERBOOK: Record<number, string> = {
+  1: "https://api.cow.fi/mainnet",
+  100: "https://api.cow.fi/xdai",
+  42161: "https://api.cow.fi/arbitrum_one",
+  8453: "https://api.cow.fi/base",
+  43114: "https://api.cow.fi/avalanche",
+  11155111: "https://api.cow.fi/sepolia",
+};
+export type CowPost = (url: string, body: Record<string, unknown>) => Promise<number>;
+const cowDelete: CowPost = async (url, body) => (await fetch(url, { method: "DELETE", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status;
+const hexOf = (bytes: number[]) => `0x${Buffer.from(bytes).toString("hex")}`;
+const RELEASE_GAS = "300000000000000";
 
 export interface OwnerTransactionsNear {
   viewFunction<T>(accountId: string, methodName: string, args?: Record<string, unknown>): Promise<T>;
@@ -45,20 +67,80 @@ export class OwnerTransactions {
   /** NEAR transactions seen on chain, and how many times each was signed: by vault and sequence. */
   private readonly landed = new Set<string>();
   private readonly signatures = new Map<string, number>();
+  /** Cancellations sent to CoW, by vault and operation. */
+  private readonly posted = new Set<string>();
 
   constructor(
     private readonly near: OwnerTransactionsNear,
     private readonly solana: SolanaRpc,
     private readonly log: (event: string, fields: Record<string, unknown>) => void = (event, fields) => console.log(JSON.stringify({ event, ...fields })),
     private readonly now: () => number = () => Date.now(),
+    private readonly cow: CowPost = cowDelete,
   ) {}
 
   /** Kept for callers: nothing is remembered about a vault's version any more. */
   forget(_vault: string): void {}
 
   async follow(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
-    const [solana, near, typed] = await Promise.all([this.followSolana(vault), this.followNear(vault), this.followTypedData(vault)]);
-    return { hashes: [...solana.hashes, ...near.hashes, ...typed.hashes], nextDueNs: [...solana.nextDueNs, ...near.nextDueNs, ...typed.nextDueNs] };
+    const [solana, near, typed, holds] = await Promise.all([this.followSolana(vault), this.followNear(vault), this.followTypedData(vault), this.followHolds(vault)]);
+    await this.followCancellations(vault);
+    return { hashes: [...solana.hashes, ...near.hashes, ...typed.hashes, ...holds.hashes], nextDueNs: [...solana.nextDueNs, ...near.nextDueNs, ...typed.nextDueNs, ...holds.nextDueNs] };
+  }
+
+  /** Held agent operations: released once co-signed (if asked) and due, dropped once expired. */
+  private async followHolds(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
+    const holds = await this.list<Held>(vault, "list_held_operations");
+    const hashes: string[] = [];
+    const nextDueNs: bigint[] = [];
+    const now = this.nowNs();
+    for (const hold of holds) {
+      if (now > BigInt(hold.expires_at_ns)) {
+        hashes.push(await this.near.callFunction(vault, "drop_expired_hold", { op_id: hold.op_id }, START_GAS, "0"));
+        continue;
+      }
+      if (hold.needs_cosign && !hold.cosigned_by) continue;
+      if (BigInt(hold.release_after_ns) > now) {
+        nextDueNs.push(BigInt(hold.release_after_ns));
+        continue;
+      }
+      const solana = hold.kind === "Solana" || hold.kind === "SolanaProgram";
+      const recent_blockhash = solana ? (await this.solana<{ value: { blockhash: string } }>("getLatestBlockhash", [{ commitment: "confirmed" }])).value.blockhash : null;
+      try {
+        hashes.push(await this.near.callFunction(vault, "release_held", { op_id: hold.op_id, recent_blockhash }, RELEASE_GAS, "0"));
+        this.log("held.released", { vault, op: hexOf(hold.op_id).slice(2) });
+      } catch (error) {
+        // A suspended agent's operation stays held until it expires: nothing to retry now.
+        this.log("held.release_failed", { vault, op: hexOf(hold.op_id).slice(2), message: String(error).slice(0, 160) });
+      }
+    }
+    return { hashes, nextDueNs };
+  }
+
+  /** CoW cancellations the vault signed, sent to the orderbook once each. */
+  private async followCancellations(vault: string): Promise<void> {
+    let list: Cancellation[];
+    try {
+      list = (await this.near.viewFunction<Cancellation[] | null>(vault, "list_typed_cancellations", {})) ?? [];
+    } catch (error) {
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return;
+      throw error;
+    }
+    for (const op of list) {
+      const key = `${vault}:${hexOf(op.op_id)}`;
+      const cancellation = op.intent.CowCancellation;
+      if (!cancellation || !op.signature || this.posted.has(key)) continue;
+      const base = COW_ORDERBOOK[cancellation.chain_id];
+      if (!base) {
+        this.posted.add(key);
+        this.log("cow.cancellation_no_orderbook", { vault, chainId: cancellation.chain_id });
+        continue;
+      }
+      const signature = hexOf([...op.signature.r, ...op.signature.s, op.signature.v]);
+      const status = await this.cow(`${base}/api/v1/orders`, { orderUids: cancellation.order_uids.map(hexOf), signature, signingScheme: "eip712" }).catch(() => 0);
+      // 200: cancelled; 4xx: already filled, cancelled or unknown — nothing more to send.
+      if (status >= 200 && status < 500) this.posted.add(key);
+      this.log("cow.cancellation_sent", { vault, chainId: cancellation.chain_id, orders: cancellation.order_uids.length, status });
+    }
   }
 
   /**

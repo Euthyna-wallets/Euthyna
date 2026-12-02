@@ -248,8 +248,11 @@ export type MultisigAction =
   | "CancelRecovery"
   | { SetOwnersWithAgents: { owners: VaultOwners; agents: { agents: string[]; agents_alone: boolean } } };
 /** As the vault counts: one owner suspends members at once, the threshold decides the rest. */
+/** What one owner may do alone, as the vault decides (`owners.rs`): take powers away. */
+const ONE_OWNER_METHODS = ["suspend_member", "revoke_typed_data"];
+
 export function requiredApprovals(action: MultisigAction, threshold: number): number {
-  if (typeof action === "object" && "Calls" in action && action.Calls.calls.length > 0 && action.Calls.calls.every((call) => call.method === "suspend_member")) return 1;
+  if (typeof action === "object" && "Calls" in action && action.Calls.calls.length > 0 && action.Calls.calls.every((call) => ONE_OWNER_METHODS.includes(call.method))) return 1;
   return threshold;
 }
 export type Guardian = { Key: { public_key: string } } | { Email: { contract: string; identity: string } };
@@ -704,6 +707,13 @@ export class OwnerActions {
   }
 
   /** Whether the vault's owners may call `suspend_member` (the version with EIP-712 messages has it). */
+  private async supportsRevocation(vault: string): Promise<boolean> {
+    return await this.chain.view(vault, "list_typed_cancellations", {}, "optimistic").then(() => true, (error: unknown) => {
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;
+      throw error;
+    });
+  }
+
   private async supportsImmediateSuspension(vault: string): Promise<boolean> {
     return await this.chain.view(vault, "list_owner_typed_data", { limit: 1 }, "optimistic").then(() => true, (error: unknown) => {
       if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;
@@ -1507,7 +1517,12 @@ export class OwnerActions {
     if (isMultisig(treasury)) {
       // From the version with `suspend_member` among the owner methods: one owner, at once.
       if (await this.read(() => this.supportsImmediateSuspension(treasury.vaultAccountId))) {
-        return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")} (at once, one owner is enough)`, calls: roles.map((role) => ({ method: "suspend_member" as const, role, member: input.member })) });
+        const calls: VaultCall[] = roles.map((role) => ({ method: "suspend_member" as const, role, member: input.member }));
+        // Version 13: its signatures still usable are revoked in the same action (90 Tgas, within
+        // the action's 250 with eight roles at most).
+        const revoke = roles.length <= 8 && await this.read(() => this.supportsRevocation(treasury.vaultAccountId));
+        if (revoke) calls.push({ method: "revoke_typed_data", member: input.member });
+        return this.create({ ...input, kind: SUSPEND, summary: `Suspend ${input.member} in ${roles.join(", ")}${revoke ? " and revoke its signatures" : ""} (at once, one owner is enough)`, calls });
       }
       return this.create({ ...input, kind: SUSPEND, summary: `Take ${roles.join(", ")} from ${input.member} (after the rule delay)`, changes: roles.map((role) => ({ RevokeMembership: { role, member: input.member } }) as RuleChange) });
     }

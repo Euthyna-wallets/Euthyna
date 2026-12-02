@@ -468,7 +468,11 @@ impl Vault {
     }
 
     /// Agent: checked, charged, then the vault calls the contract itself.
-    pub fn execute_near_call(&mut self, role: String, request: NearCallRequest) -> Promise {
+    pub fn execute_near_call(
+        &mut self,
+        role: String,
+        request: NearCallRequest,
+    ) -> PromiseOrValue<()> {
         self.assert_not_paused();
         let call_gas = Gas::from_tgas(request.gas_tgas);
         require!(
@@ -515,12 +519,14 @@ impl Vault {
             !self.references.contains_key(&reference_key),
             "ERR_REFERENCE_ALREADY_USED"
         );
-        let op_id = self.next_operation_id(&member, 0);
+        let op_id = self.next_agent_operation_id(&member, 0);
         self.references.insert(reference_key, op_id);
+        let value = consumption.as_ref().map(|consumption| consumption.amount.0);
+        let gate = self.gate(&role, crate::holds::VELOCITY_NEAR, value, now);
         store(&NearCallOperation {
             op_id,
-            member,
-            role,
+            member: member.clone(),
+            role: role.clone(),
             contract: request.contract.clone(),
             method: request.method.clone(),
             args: admitted.args.clone(),
@@ -530,18 +536,13 @@ impl Vault {
             created_at_ns: U64(now),
         });
         env::log_str(&format!("OMNIROLES_NEAR_CALL:{}", hex::encode(op_id)));
-        Promise::new(request.contract)
-            .function_call(
-                request.method,
-                admitted.args.into_bytes(),
-                NearToken::from_yoctonear(request.deposit.0),
-                call_gas,
-            )
-            .then(
-                ext_nearc_self::ext(env::current_account_id())
-                    .with_static_gas(CALL_CALLBACK_GAS)
-                    .on_near_call(op_id),
-            )
+        let kind = crate::holds::HeldKind::NearCall {
+            gas_tgas: request.gas_tgas,
+        };
+        if self.hold_if_gated(kind, op_id, &role, &member, gate, now) {
+            return PromiseOrValue::Value(());
+        }
+        PromiseOrValue::Promise(self.start_near_call(op_id, request.gas_tgas))
     }
 
     /// Success spends the budget; failure releases it. The reference stays used.
@@ -566,6 +567,8 @@ impl Vault {
 
     /// Anyone, after the unconfirmed timeout, for a call whose callback never ran.
     pub fn release_near_call_unconfirmed(&mut self, op_id: OperationId) {
+        // A held operation has not started: nothing to release (holds.rs).
+        require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);
         require!(
             op.state == near_tokens::NearOperationState::Pending,
@@ -693,6 +696,35 @@ impl Vault {
             "OMNIROLES_NEAR_CALL_{label}:{}",
             hex::encode(op.op_id)
         ));
+    }
+}
+
+impl Vault {
+    pub(crate) fn start_near_call(&mut self, op_id: OperationId, gas_tgas: u64) -> Promise {
+        let call_gas = Gas::from_tgas(gas_tgas);
+        require!(
+            env::prepaid_gas()
+                >= call_gas
+                    .saturating_add(CALL_CALLBACK_GAS)
+                    .saturating_add(EXECUTE_OVERHEAD_GAS),
+            "ERR_NEAR_CALLBACK_GAS"
+        );
+        let mut op = operation(&op_id);
+        // Counted from its start: a held operation is not "unconfirmed" while it waited.
+        op.created_at_ns = U64(env::block_timestamp());
+        store(&op);
+        Promise::new(op.contract)
+            .function_call(
+                op.method,
+                op.args.into_bytes(),
+                NearToken::from_yoctonear(op.deposit.0),
+                call_gas,
+            )
+            .then(
+                ext_nearc_self::ext(env::current_account_id())
+                    .with_static_gas(CALL_CALLBACK_GAS)
+                    .on_near_call(op_id),
+            )
     }
 }
 

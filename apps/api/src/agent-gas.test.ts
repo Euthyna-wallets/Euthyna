@@ -46,4 +46,22 @@ describe("agents are topped up before they run out of NEAR for gas", () => {
     await keeper.check("other.testnet");
     expect(sent.filter((item) => item.to === "other.testnet")).toHaveLength(1);
   });
+
+  it("keeps a relayed agent at a small margin, and brings it to the heavy level only before a call it sends itself", async () => {
+    const sent: Array<{ to: string; yocto: bigint }> = [];
+    const balances: Record<string, bigint> = { "agent.testnet": 5n * NEAR / 1000n };
+    const near = {
+      getAccount: async (id: string) => ({ amount: balances[id]!.toString(), storage_usage: 0 }),
+      executeActions: async (to: string, actions: Array<{ depositYocto: string }>) => { const yocto = BigInt(actions[0]!.depositYocto); sent.push({ to, yocto }); balances[to] = balances[to]! + yocto; return "tx"; },
+    };
+    const clock = { now: 1_000_000 };
+    const keeper = new AgentGasKeeper(near, { belowYocto: NEAR / 100n, toYocto: 2n * NEAR / 100n, heavy: { belowYocto: 35n * NEAR / 100n, toYocto: 60n * NEAR / 100n }, perAgentPerDay: 3, totalPerDayYocto: 2n * NEAR }, () => clock.now, () => undefined);
+    await keeper.check("agent.testnet");
+    expect(balances["agent.testnet"]).toBe(2n * NEAR / 100n);
+    // Within the five minutes: a heavy check is still read, and tops up to 0.6 NEAR.
+    clock.now += 1_000;
+    await keeper.check("agent.testnet", true);
+    expect(balances["agent.testnet"]).toBe(60n * NEAR / 100n);
+    expect(sent).toHaveLength(2);
+  });
 });
