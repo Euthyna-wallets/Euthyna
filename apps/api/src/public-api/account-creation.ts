@@ -177,14 +177,15 @@ export class AccountCreation {
     private readonly network: ServerNetwork,
     private readonly now: () => Date = () => new Date(),
     /** Accounts Euthyna pays to open, per organization and in all, each over the last 24 hours. */
-    private readonly limits: { perOrganizationPerDay: number; perDay: number } = { perOrganizationPerDay: 3, perDay: 100 },
+    private readonly limits: { perOrganizationPerDay: number; perDay: number; organizations?: Record<string, number> } = { perOrganizationPerDay: 3, perDay: 100 },
   ) {}
 
   /**
    * 32 random bytes, base64: the nonce every owner of the new account signs with. Euthyna pays each
    * account's creation, and anyone may sign up: an organization opens at most
    * `perOrganizationPerDay` accounts a day, and all of them `perDay`, so that sign-ups cannot spend
-   * the relayer (threat model, DoS).
+   * the relayer (threat model, DoS). An organization Euthyna agreed a volume with (an integrator
+   * opening an account per user) has its own daily number (`organizations`), outside the total.
    */
   async challenge(organizationId: string): Promise<{ challenge: string; expires_at: string }> {
     const since = new Date(this.now().getTime() - 86_400_000);
@@ -192,8 +193,10 @@ export class AccountCreation {
       this.db.creationChallenge.count({ where: { organizationId, usedAt: { gte: since } } }),
       this.db.creationChallenge.count({ where: { usedAt: { gte: since } } }),
     ]);
-    if (mine >= this.limits.perOrganizationPerDay) throw new ApiError(429, "rate_limited", `An organization opens at most ${this.limits.perOrganizationPerDay} accounts a day`);
-    if (all >= this.limits.perDay) throw new ApiError(429, "rate_limited", "Opening accounts is paused for today: try again tomorrow");
+    const agreed = this.limits.organizations?.[organizationId];
+    const perOrganization = agreed ?? this.limits.perOrganizationPerDay;
+    if (mine >= perOrganization) throw new ApiError(429, "rate_limited", `This organization opens at most ${perOrganization} accounts a day`);
+    if (agreed === undefined && all >= this.limits.perDay) throw new ApiError(429, "rate_limited", "Opening accounts is paused for today: try again tomorrow");
     const challenge = randomBytes(32).toString("base64");
     const expiresAt = new Date(this.now().getTime() + CHALLENGE_MINUTES * 60_000);
     await this.db.creationChallenge.create({ data: { id: hash(challenge), organizationId, expiresAt } });

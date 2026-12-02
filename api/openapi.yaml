@@ -1033,6 +1033,71 @@ paths:
           $ref: '#/components/responses/Error'
         5XX:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/delegation:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: getDelegation
+      summary: Whether the account's EVM wallet is in delegated mode (EIP-7702)
+      description: |
+        `enabled`: the owners turned it on, and the vault signs calls for
+        `executor` that Euthyna's relayer sends and pays. `clearing`: it was turned
+        off and the wallet's code is being cleared (an authorization to the zero
+        address, vault version 15).
+      x-rights: [read]
+      responses:
+        '200':
+          description: The delegation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [network, enabled, executor, clearing]
+                properties:
+                  network:
+                    type: string
+                  enabled:
+                    type: boolean
+                  executor:
+                    type: [string, 'null']
+                  clearing:
+                    type: boolean
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [Owners]
+      operationId: setDelegation
+      summary: Turn delegated mode on or off, after the rule delay
+      description: |
+        An owner action and a rule change (`SetEvmExecutor`). On: the vault has MPC
+        sign the EIP-7702 authorization to `EuthynaExecutor` and Euthyna submits it.
+        Off: the vault signs plain transactions again, and from vault version 15
+        signs an authorization to the zero address that clears the wallet's code.
+        Base Sepolia only for now.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/personal-messages:
     parameters:
       - $ref: '#/components/parameters/AccountId'
