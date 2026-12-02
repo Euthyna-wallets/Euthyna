@@ -14,15 +14,34 @@ function status(account: Account) {
 }
 
 /** The account's wallets as people read them: every EVM chain shares one address, so they are one line. */
-export function walletLines(wallets: Account["wallets"]): Array<{ key: string; name: string; networks: string[]; address: string | null; status: string }> {
+type WalletLine = { key: string; name: string; note: string | null; address: string | null; status: string };
+
+/**
+ * One line per address. On NEAR there are two: the vault itself (it holds the account's NEAR and
+ * tokens, and roles act from it) and, once added, the address for dApps (labelled `apps`).
+ */
+export function walletLines(wallets: Account["wallets"]): WalletLine[] {
   const evm = wallets.filter((wallet) => wallet.network.startsWith("eip155:"));
   const others = wallets.filter((wallet) => !wallet.network.startsWith("eip155:"));
-  const lines: Array<{ key: string; name: string; networks: string[]; address: string | null; status: string }> = [];
+  const lines: WalletLine[] = [];
   if (evm.length) {
     const address = evm.find((wallet) => wallet.address)?.address ?? null;
-    lines.push({ key: "evm", name: "EVM", networks: evm.map((wallet) => networkName(wallet.network)), address, status: address ? "active" : "requested" });
+    lines.push({ key: "evm", name: "EVM", note: `Same address on ${evm.map((wallet) => networkName(wallet.network)).join(", ")} and every EVM chain`, address, status: address ? "active" : "requested" });
   }
-  for (const wallet of others) lines.push({ key: wallet.network, name: wallet.label ?? networkName(wallet.network), networks: [], address: wallet.address, status: wallet.status });
+  const nearApps = others.some((wallet) => wallet.network.startsWith("near:") && wallet.label === "apps");
+  for (const wallet of others) {
+    const near = wallet.network.startsWith("near:");
+    const apps = near && wallet.label === "apps";
+    lines.push({
+      key: `${wallet.network}:${wallet.label ?? ""}`,
+      name: apps ? `${networkName(wallet.network)} · dApps` : wallet.label ?? networkName(wallet.network),
+      note: apps
+        ? "Signs in to NEAR dApps (WalletConnect); its key is derived by NEAR MPC, each transaction signed by the owners"
+        : near && nearApps ? "The vault itself: it holds the account's NEAR and tokens, roles act from it" : null,
+      address: wallet.address,
+      status: wallet.status,
+    });
+  }
   return lines;
 }
 
@@ -174,7 +193,7 @@ export function AccountPage() {
             <div key={line.key} className="kl-kv">
               <span className="kl-stack" style={{ gap: 4 }}>
                 <span>{line.name}</span>
-                {line.networks.length ? <span className="kl-small kl-muted">{`Same address on ${line.networks.join(", ")} and every EVM chain`}</span> : null}
+                {line.note ? <span className="kl-small kl-muted">{line.note}</span> : null}
               </span>
               <b>{line.address ? <Address value={line.address} full /> : line.status === "requested" ? "Being made" : line.status}</b>
             </div>

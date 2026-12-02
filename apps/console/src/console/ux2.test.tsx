@@ -85,7 +85,16 @@ describe("the account card", () => {
   it("shows every EVM chain as one wallet: the vault has one key for all of them", () => {
     const lines = walletLines(wallets);
     expect(lines.map((line) => line.name)).toEqual(["EVM", "NEAR testnet", "Solana devnet"]);
-    expect(lines[0]).toMatchObject({ networks: ["Base Sepolia", "Arbitrum Sepolia"], address: "0x31DAb20c00000000000000000000000000009770" });
+    expect(lines[0]).toMatchObject({ note: "Same address on Base Sepolia, Arbitrum Sepolia and every EVM chain", address: "0x31DAb20c00000000000000000000000000009770" });
+    expect(lines[1]!.note).toBeNull();
+  });
+
+  it("tells the vault from the NEAR address for dApps", () => {
+    const lines = walletLines([...wallets, { network: "near:testnet", chain_id: null, address: "ab".repeat(32), label: "apps", status: "active" }]);
+    expect(lines.map((line) => line.name)).toEqual(["EVM", "NEAR testnet", "Solana devnet", "NEAR testnet · dApps"]);
+    expect(new Set(lines.map((line) => line.key)).size).toBe(lines.length);
+    expect(lines[1]!.note).toContain("The vault itself");
+    expect(lines[3]!.note).toContain("NEAR dApps");
   });
 
   it("reads the vault's code as a published version, or says it is not one", () => {
