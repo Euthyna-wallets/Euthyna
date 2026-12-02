@@ -10,7 +10,7 @@
  * Addresses: Permit2, the same on every EVM chain (github.com/Uniswap/permit2); CoW Protocol's
  * GPv2Settlement (docs.cow.fi, reference/contracts/core).
  */
-import { getTypesForEIP712Domain, hashDomain, hashStruct, hashTypedData, isAddress, keccak256, concat, type Hex, type TypedDataDomain } from "viem";
+import { getTypesForEIP712Domain, hexToBytes, hashDomain, hashStruct, hashTypedData, isAddress, keccak256, concat, type Hex, type TypedDataDomain } from "viem";
 
 export const PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3";
 export const COW_SETTLEMENT = "0x9008D19f58AAbD9eD0D60971565AA8510560ab41";
@@ -131,7 +131,7 @@ export type VaultTypedIntent =
 
 const toBytes = (hex: unknown, length: number, what: string): number[] => {
   if (typeof hex !== "string" || !new RegExp(`^0x[0-9a-fA-F]{${length * 2}}$`).test(hex)) throw new TypedDataRefused(`${what}: ${length} bytes in hex`);
-  return Array.from(Buffer.from(hex.slice(2), "hex"));
+  return Array.from(hexToBytes(hex as Hex));
 };
 const small = (value: unknown, what: string): number => {
   const number = Number(big(value));
