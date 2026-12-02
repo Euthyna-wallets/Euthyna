@@ -472,7 +472,7 @@ describe("public API v1", () => {
     });
     const made = await send("712-000001", { typed_data: JSON.stringify(order("0x0000000000000000000000000000000000000000")), title: "CoW Swap" });
     expect(made.status).toBe(202);
-    const created = actions.created.at(-1) as { kind: string; summary: string; calls: Array<{ method: string; messages: Array<{ chainId: number; domainSeparator: string; structHash: string }> }> };
+    const created = actions.created.at(-1) as unknown as { kind: string; summary: string; calls: Array<{ method: string; messages: Array<{ chainId: number; domainSeparator: string; structHash: string }> }> };
     expect(created.kind).toBe("account.typed_data");
     expect(created.summary).toContain("CoW Swap: CoW Swap: sell 1000000");
     expect(created.calls[0]!.method).toBe("submit_typed_data");

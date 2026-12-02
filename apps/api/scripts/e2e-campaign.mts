@@ -17,6 +17,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodeFunctionData, erc20Abi } from "viem";
 import { KeyPair } from "near-api-js";
 import { base58Decode } from "@euthyna/sdk/solana";
+import { recoverTypedDataAddress } from "viem";
 
 const APP = process.env.E2E_APP ?? "https://app.euthyna.io";
 const API = process.env.E2E_API ?? "https://api.euthyna.io";
@@ -320,6 +321,33 @@ Object.assign(steps, {
       check(!signed.subarray(100, 132).equals(Buffer.alloc(32, 1)), "the blockhash was not refreshed");
       check(signed.subarray(132).equals(Buffer.from(message.subarray(132))), "the instructions changed");
       return `${proposed.summary}; signed ${tx.signature}, fresh blockhash, instructions unchanged`;
+    });
+  },
+  async typed() {
+    await step("an EVM dApp's EIP-712 message: owners sign, rule delay, the vault signs the digest it computed", async () => {
+      const account = await api<{ wallets: Array<{ network: string; chain_id: number | null; address: string | null }> }>(`/accounts/${state.accountId}`);
+      const evm = account.wallets.find((wallet) => wallet.network === "eip155:84532" && wallet.address);
+      check(evm, "no EVM address on Base Sepolia");
+      const deadline = Math.floor(Date.now() / 1000) + 3_600;
+      const typed = {
+        domain: { name: "Permit2", chainId: 84532, verifyingContract: "0x000000000022D473030F116dDEE9F6B43aC78BA3" },
+        types: {
+          PermitDetails: [{ name: "token", type: "address" }, { name: "amount", type: "uint160" }, { name: "expiration", type: "uint48" }, { name: "nonce", type: "uint48" }],
+          PermitSingle: [{ name: "details", type: "PermitDetails" }, { name: "spender", type: "address" }, { name: "sigDeadline", type: "uint256" }],
+        },
+        primaryType: "PermitSingle",
+        message: { details: { token: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", amount: "1000000", expiration: String(deadline), nonce: "0" }, spender: "0x000000000000000000000000000000000000dEaD", sigDeadline: String(deadline) },
+      } as const;
+      const before = (await api<{ data: Array<{ sequence: number }> }>(`/accounts/${state.accountId}/typed-data`)).data[0]?.sequence ?? 0;
+      const proposed = await api<{ id: string; summary: string }>(`/accounts/${state.accountId}/typed-data`, { method: "POST", json: { title: "E2E dApp", typed_data: JSON.stringify(typed) } });
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      type Kept = { sequence: number; state: string; signature: string | null; digest: string };
+      const list = await until("signed EIP-712 message", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 600);
+      const kept = list.data.find((item) => item.sequence > before)!;
+      const signer = await recoverTypedDataAddress({ ...typed, signature: kept.signature as `0x${string}` } as never);
+      check(signer.toLowerCase() === evm.address!.toLowerCase(), `recovered ${signer}, not ${evm.address}`);
+      return `${proposed.summary}; signature recovers to ${signer}`;
     });
   },
   async payees() {
