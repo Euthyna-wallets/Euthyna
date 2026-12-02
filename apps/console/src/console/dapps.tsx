@@ -8,6 +8,7 @@
  * WalletKit lives once for the whole console (sessions survive page changes) and is loaded only
  * when a person first connects a dApp, or when sessions already exist in this browser.
  */
+import { useQuery } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { consoleApi, type Action, type Account } from "./api.js";
@@ -25,6 +26,24 @@ export const EVENTS = ["accountsChanged", "chainChanged"];
 /** The account's EVM wallets as WalletConnect names them (CAIP-10), each on its own chain. */
 export function evmAccountsOf(wallets: Account["wallets"]): string[] {
   return wallets.filter((wallet) => /^eip155:[0-9]+$/.test(wallet.network) && wallet.address).map((wallet) => `${wallet.network}:${wallet.address!.toLowerCase()}`);
+}
+
+/** The EVM chains a dApp asks for in its proposal, required or optional. */
+export function askedEvmChains(proposal: { requiredNamespaces?: Record<string, { chains?: string[] }>; optionalNamespaces?: Record<string, { chains?: string[] }> }): string[] {
+  const all = [...Object.entries(proposal.requiredNamespaces ?? {}), ...Object.entries(proposal.optionalNamespaces ?? {})]
+    .flatMap(([key, namespace]) => (key.includes(":") ? [key] : (namespace.chains ?? [])));
+  return [...new Set(all.filter((chain) => /^eip155:[0-9]+$/.test(chain)))];
+}
+
+/**
+ * The accounts a session offers: the account's EVM address (one for every EVM chain) on each chain
+ * the dApp asks for. It sends only where the account has a wallet; elsewhere a request is refused.
+ */
+export function sessionAccounts(wallets: Account["wallets"], asked: string[]): string[] {
+  const address = wallets.find((wallet) => /^eip155:[0-9]+$/.test(wallet.network) && wallet.address)?.address?.toLowerCase();
+  if (!address) return [];
+  const own = evmAccountsOf(wallets).map((account) => account.split(":").slice(0, 2).join(":"));
+  return [...new Set([...asked, ...own])].map((chain) => `${chain}:${address}`);
 }
 
 /** A WalletConnect v2 pairing link, as a dApp shows it (`wc:…@2?…`). */
@@ -197,12 +216,18 @@ export function DappsProvider({ children }: { children: ReactNode }) {
       if (!instance || !proposal || !accountId) return;
       const { buildApprovedNamespaces } = await import("@walletconnect/utils");
       const account = await consoleApi.account(accountId);
-      const accounts = evmAccountsOf(account.wallets);
+      const accounts = sessionAccounts(account.wallets, askedEvmChains(rawProposal.current as never));
       if (!accounts.length) throw new Error("This account has no EVM wallet yet");
-      const namespaces = buildApprovedNamespaces({
-        proposal: rawProposal.current as never,
-        supportedNamespaces: { eip155: { chains: [...new Set(accounts.map((item) => item.split(":").slice(0, 2).join(":")))], methods: [...SEND_METHODS, ...SIGN_METHODS], events: EVENTS, accounts } },
-      });
+      const chains = [...new Set(accounts.map((item) => item.split(":").slice(0, 2).join(":")))];
+      let namespaces;
+      try {
+        namespaces = buildApprovedNamespaces({
+          proposal: rawProposal.current as never,
+          supportedNamespaces: { eip155: { chains, methods: [...SEND_METHODS, ...SIGN_METHODS], events: EVENTS, accounts } },
+        });
+      } catch {
+        throw new Error("This dApp asks for something other than EVM chains (or methods Euthyna does not offer): it cannot connect to this account");
+      }
       const session = await instance.approveSession({ id: proposal.id, namespaces });
       rememberAccount(session.topic, accountId);
       setProposal(null);
@@ -315,7 +340,7 @@ function DappDialogs() {
           </div>
           <div className="kl-stack">
             <span className="kl-small">{proposal.url}</span>
-            <span className="kl-small kl-muted">It will see this account's EVM addresses and may ask to send transactions; the owners sign each one.</span>
+            <span className="kl-small kl-muted">It will see this account's EVM address and may ask to send transactions; the owners sign each one. Only the networks where the account has a wallet can send.</span>
             <ErrorLine error={error} />
             <div className="kl-row">
               <Button variant="primary" onClick={() => void dapps.approve().catch(setError)}>
@@ -349,6 +374,11 @@ function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] })
     } catch (cause) {
       invalid = cause instanceof Error ? cause.message : String(cause);
     }
+  }
+  const account = useQuery({ queryKey: ["c-account", request.accountId], queryFn: () => consoleApi.account(request.accountId!), enabled: Boolean(request.accountId && transaction) });
+  if (transaction && account.data && !evmAccountsOf(account.data.wallets).some((item) => item.startsWith(`${request.chainId}:`))) {
+    invalid = `This account has no wallet on ${request.chainId}: the transaction cannot be sent from here. Its wallets: ${evmAccountsOf(account.data.wallets).map((item) => item.split(":").slice(0, 2).join(":")).join(", ") || "none"}.`;
+    transaction = null;
   }
   const lines = invalid ? [invalid] : describeRequest(request.method, transaction);
 
@@ -400,7 +430,8 @@ function RequestDialog({ request }: { request: Parameters<Dapps["answer"]>[0] })
     setNote("Still waiting: the dApp may have given up, the transaction still follows its course in Requests and the Journal.");
   }
   const refuse = () => {
-    void dapps.answer(request, { error: transaction ? "Refused by the account" : "Euthyna does not sign messages", code: transaction ? 4001 : 4200 });
+    const signing = !SEND_METHODS.includes(request.method);
+    void dapps.answer(request, { error: invalid ?? (signing ? "Euthyna does not sign messages" : "Refused by the account"), code: signing ? 4200 : 4001 });
     dapps.done(request);
   };
 

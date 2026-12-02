@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { describeRequest, evmAccountsOf, isPairingUri, sentTransaction, transactionOf } from "./dapps.js";
+import { askedEvmChains, describeRequest, evmAccountsOf, isPairingUri, sentTransaction, sessionAccounts, transactionOf } from "./dapps.js";
 
 const from = "0xC243D89B52699392629da5120eECef08a71780e1";
 
@@ -41,5 +41,21 @@ describe("WalletConnect for the account's wallets", () => {
     expect(sentTransaction(operations, "eip155:84532", "2026-12-02T10:00:00Z", new Set())?.reference).toBe("dao:2");
     expect(sentTransaction(operations, "eip155:84532", "2026-12-02T10:00:00Z", new Set(["dao:2"]))?.reference).toBe("dao:3");
     expect(sentTransaction(operations, "eip155:8453", "2026-12-02T10:00:00Z", new Set())).toBeNull();
+  });
+});
+
+describe("a dApp asking for other chains than the account's", () => {
+  const wallets = [
+    { network: "near:testnet", chain_id: null, address: "acme.testnet", label: null, status: "active" },
+    { network: "eip155:84532", chain_id: 84532, address: from, label: null, status: "active" },
+  ] as never;
+  it("reads the EVM chains a dApp asks for, required or optional, in either form", () => {
+    expect(askedEvmChains({ optionalNamespaces: { eip155: { chains: ["eip155:1", "eip155:8453"] }, solana: { chains: ["solana:x"] } }, requiredNamespaces: { "eip155:42161": {} } })).toEqual(["eip155:42161", "eip155:1", "eip155:8453"]);
+    expect(askedEvmChains({})).toEqual([]);
+  });
+  it("offers the account's one EVM address on every chain asked, and on its own", () => {
+    // Aave asks for mainnets only; the account's wallet is on Base Sepolia.
+    expect(sessionAccounts(wallets, ["eip155:1", "eip155:8453"])).toEqual([`eip155:1:${from.toLowerCase()}`, `eip155:8453:${from.toLowerCase()}`, `eip155:84532:${from.toLowerCase()}`]);
+    expect(sessionAccounts([] as never, ["eip155:1"])).toEqual([]);
   });
 });
