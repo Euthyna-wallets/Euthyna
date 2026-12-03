@@ -38,6 +38,7 @@ import { OmniRolesError, OmniRolesService } from "./omniroles.js";
 import { ownerTransactionView } from "./owner-transactions.js";
 import { ApiError } from "./public-api/errors.js";
 import { describeDaoTransactions } from "@euthyna/sdk/roles";
+import { esploraApi } from "./bitcoin.js";
 import { BASE_PROFILE, ETHEREUM_CHAIN_ID } from "./evm-chains.js";
 import { vaultNotices } from "./vault-notices.js";
 import { TtlCache } from "./ttl-cache.js";
@@ -105,6 +106,7 @@ const omniroles = new OmniRolesService(prisma, near, {
   daoFactoryId: env.DAO_FACTORY_ID,
   nomosId: env.NOMOS_ID,
   solanaRpcUrl: solanaEndpoints(env).join(","),
+  bitcoinApiUrl: env.BITCOIN_API_URL,
   txIndexerUrl: env.NEAR_TX_INDEXER_URL ?? (env.NEAR_NETWORK_ID === "mainnet" ? "https://tx.main.fastnear.com" : "https://tx.test.fastnear.com"),
   mpcContractId: env.MPC_CONTRACT_ID,
   artifactsDir: env.CONTRACT_ARTIFACTS_DIR,
@@ -373,6 +375,7 @@ const app = createApp({
       });
       return list.map((item) => ownerTransactionView(chain, item));
     },
+    bitcoin: esploraApi(env.BITCOIN_API_URL),
     async vaultView<T>(vault: string, method: string, args: Record<string, unknown>) {
       return await near.viewFunction<T>(vault, method, args).catch((error: unknown) => {
         if (/MethodNotFound|MethodResolveError/.test(String(error))) return null;

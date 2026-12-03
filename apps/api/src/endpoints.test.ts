@@ -54,10 +54,15 @@ describe("mainnet configuration", () => {
   it("names every chain's mainnet endpoints and every contract's mainnet account", () => {
     const chains = { NEAR_NETWORK_ID: "mainnet", NEAR_RPC_URL: "https://rpc.mainnet.fastnear.com", SOLANA_RPC_URL: "https://solana.example" };
     const accounts = { NOMOS_ID: "accounts.euthyna.near", MPC_CONTRACT_ID: "v1.signer", DAO_FACTORY_ID: "sputnik-dao.near" };
-    expect(() => loadEnv({ ...base, ...chains, ...accounts })).toThrow(/BASE_RPC_URL/);
-    expect(() => loadEnv({ ...base, ...chains, ...accounts, BASE_RPC_URL: "https://sepolia.base.org", ETHEREUM_RPC_URL: "https://eth.example" })).toThrow(/BASE_RPC_URL/);
-    expect(() => loadEnv({ ...base, ...chains, ...accounts, BASE_RPC_URL: "https://base.example" })).toThrow(/ETHEREUM_RPC_URL/);
-    const rpc = { BASE_RPC_URL: "https://base.example", ETHEREUM_RPC_URL: "https://eth.example" };
+    const btc = { BITCOIN_API_URL: "https://btc.example/api" };
+    expect(() => loadEnv({ ...base, ...chains, ...btc, ...accounts })).toThrow(/BASE_RPC_URL/);
+    expect(() => loadEnv({ ...base, ...chains, ...btc, ...accounts, BASE_RPC_URL: "https://sepolia.base.org", ETHEREUM_RPC_URL: "https://eth.example" })).toThrow(/BASE_RPC_URL/);
+    expect(() => loadEnv({ ...base, ...chains, ...btc, ...accounts, BASE_RPC_URL: "https://base.example" })).toThrow(/ETHEREUM_RPC_URL/);
+    const evm = { BASE_RPC_URL: "https://base.example", ETHEREUM_RPC_URL: "https://eth.example" };
+    // Bitcoin's default is testnet4: mainnet names its own.
+    expect(() => loadEnv({ ...base, ...chains, ...evm, ...accounts })).toThrow(/BITCOIN_API_URL/);
+    expect(() => loadEnv({ ...base, ...chains, ...evm, ...accounts, BITCOIN_API_URL: "https://mempool.space/testnet4/api" })).toThrow(/BITCOIN_API_URL/);
+    const rpc = { ...evm, ...btc };
     // The defaults are testnet accounts: each is named for mainnet.
     expect(() => loadEnv({ ...base, ...chains, ...rpc })).toThrow(/NOMOS_ID \(euthyna-accounts\.testnet\) is a testnet account/);
     expect(() => loadEnv({ ...base, ...chains, ...rpc, ...accounts, MPC_CONTRACT_ID: undefined })).toThrow(/MPC_CONTRACT_ID/);

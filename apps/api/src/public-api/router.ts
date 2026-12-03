@@ -3,6 +3,7 @@ import { canonicalSigner } from "@euthyna/sdk/owner-actions";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
+import { BitcoinFundsError, layOut, type BitcoinApi } from "../bitcoin.js";
 import { BASE_CHAIN_ID, BASE_EXECUTOR } from "../evm-chains.js";
 
 import type { RateLimiter } from "../rate-limit.js";
@@ -14,7 +15,7 @@ import { createAccountSchema, creationRequestSchema, NEAR_APPS_LABEL, walletCall
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
-import { describeNearTransactions, describeSolanaTransactions, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
+import { describeNearTransactions, describeSolanaTransactions, type BitcoinTransactionRequest, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
 import { knownTypedData, readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
 import { heldOperationView, liveSignatureView, type HeldOnChain, type TypedOperationOnChain } from "./holds.js";
@@ -54,6 +55,8 @@ export interface PublicApiDependencies {
   ownerTransactions?: (vault: string, chain: "solana" | "near" | "typed-data", before: number | null, limit: number) => Promise<Array<Record<string, unknown>>>;
   /** A view of a vault; null when its version has no such method. Absent: this server reads no vault. */
   vaultView?: <T>(vault: string, method: string, args: Record<string, unknown>) => Promise<T | null>;
+  /** Bitcoin's coins and fees, for the owners' sends. */
+  bitcoin?: BitcoinApi;
   /** Whether the vault's version takes owners' Solana and NEAR transactions; absent: not checked. */
   ownerTransactionsSupported?: (vault: string, method?: string) => Promise<boolean>;
   limiter: RateLimiter;
@@ -695,6 +698,98 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       };
     }));
   app.get("/accounts/:account_id/typed-data", right("read"), (context) => ownerTransactionList(context, "typed-data"));
+
+  // Bitcoin (vault version 17): the account's native SegWit address is that of its EVM key; the
+  // owners send from it. The server chooses the coins and the fee; the owners' wallets show where
+  // each amount goes, and the vault signs exactly that.
+  const bitcoinOf = async (context: PublicContext) => {
+    const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+    if (!account) throw new ApiError(404, "not_found", "No such account");
+    const wallet = account.wallets.find((item) => item.network.startsWith("eip155:") && item.address && item.chain_id);
+    if (!wallet) throw new ApiError(409, "wallet_missing", "The account's Bitcoin address comes from its EVM key: request an EVM wallet first");
+    const address = await vaultView()<string>(account.vault, "get_bitcoin_address", { chain_id: wallet.chain_id });
+    if (!address) throw new ApiError(409, "vault_outdated", "Bitcoin needs vault version 17: move the account to the latest version first");
+    return { account, chainId: wallet.chain_id!, address };
+  };
+  const bitcoinApi = () => {
+    if (!deps.bitcoin) throw new ApiError(503, "unavailable", "This server reads no Bitcoin network");
+    return deps.bitcoin;
+  };
+  app.get("/accounts/:account_id/bitcoin", right("read"), async (context) => {
+    const { address } = await bitcoinOf(context);
+    const coins = await bitcoinApi().utxos(address).catch(() => {
+      throw new ApiError(502, "upstream_unavailable", "The Bitcoin network could not be read");
+    });
+    const sum = (list: typeof coins) => String(list.reduce((total, coin) => total + coin.value, 0));
+    return context.json({
+      network: creation().network === "mainnet" ? "bitcoin" : "bitcoin-testnet4",
+      address,
+      balance_sats: sum(coins.filter((coin) => coin.confirmed)),
+      unconfirmed_sats: sum(coins.filter((coin) => !coin.confirmed)),
+      coins: coins.length,
+    });
+  });
+  app.get("/accounts/:account_id/bitcoin-transactions", right("read"), async (context) => {
+    const { account } = await bitcoinOf(context);
+    const cursor = context.req.query("cursor");
+    if (cursor !== undefined && !/^[1-9][0-9]{0,15}$/.test(cursor)) throw new ApiError(400, "invalid_request", "cursor: a sequence number");
+    const size = limit(context.req.query("limit"));
+    type Kept = { sequence: number; state: string; inputs: unknown[]; outputs: Array<{ address: string; value: string }>; fee: string; signatures: Array<string | null>; execute_after_ns: string; expires_at_ns: string; signed_transaction: string | null; txid: string | null };
+    const list = (await vaultView()<Kept[]>(account.vault, "list_owner_bitcoin_transactions", { before: cursor ? Number(cursor) : null, limit: size })) ?? [];
+    const data = list.map((tx) => ({
+      sequence: tx.sequence,
+      state: tx.state === "Signed" ? "signed" : tx.state === "Signing" ? "signing" : "scheduled",
+      outputs: tx.outputs,
+      fee_sats: tx.fee,
+      inputs: tx.inputs.length,
+      inputs_signed: tx.signatures.filter(Boolean).length,
+      txid: tx.txid,
+      signed_transaction: tx.signed_transaction ? Buffer.from(tx.signed_transaction, "base64").toString("hex") : null,
+      execute_after: new Date(Number(BigInt(tx.execute_after_ns) / 1_000_000n)).toISOString(),
+      expires_at: new Date(Number(BigInt(tx.expires_at_ns) / 1_000_000n)).toISOString(),
+    }));
+    const last = data.at(-1);
+    return context.json({ data, next_cursor: data.length === size && last && last.sequence > 1 ? String(last.sequence) : null });
+  });
+  app.post("/accounts/:account_id/bitcoin-transactions", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const body = parse(raw, z.strictObject({
+        payments: z.array(z.strictObject({ to: z.string().min(14).max(90), amount_sats: z.string().regex(/^[1-9][0-9]{0,15}$/) })).min(1).max(7),
+        fee_rate: z.number().min(1).max(1_000).optional(),
+        title: z.string().trim().min(1).max(120).optional(),
+      }));
+      const { account, chainId, address } = await bitcoinOf(context);
+      const scriptOf = async (to: string, field: string) => {
+        const script = await vaultView()<string>(account.vault, "bitcoin_script", { address: to });
+        if (!script) throw new ApiError(400, "invalid_request", `${field}: not a Bitcoin address of this network`);
+        return script;
+      };
+      const payments = await Promise.all(body.payments.map(async (payment, index) => {
+        const value = Number(payment.amount_sats);
+        if (value < 294) throw new ApiError(400, "invalid_request", `payments[${index}].amount_sats: under the network's minimum (294)`);
+        return { address: payment.to, value, script: await scriptOf(payment.to, `payments[${index}].to`) };
+      }));
+      const api = bitcoinApi();
+      const [coins, rate, changeScript] = await Promise.all([api.utxos(address), body.fee_rate ?? api.feeRate(), scriptOf(address, "address")]).catch((error: unknown) => {
+        if (error instanceof ApiError) throw error;
+        throw new ApiError(502, "upstream_unavailable", "The Bitcoin network could not be read");
+      });
+      let laid;
+      try {
+        laid = layOut(coins, payments, address, changeScript, rate);
+      } catch (error) {
+        if (error instanceof BitcoinFundsError) throw new ApiError(409, "insufficient_funds", error.message);
+        throw error;
+      }
+      const transaction: BitcoinTransactionRequest = {
+        chain_id: chainId,
+        inputs: laid.inputs.map((coin) => ({ txid: coin.txid, vout: coin.vout, value: String(coin.value) })),
+        outputs: laid.outputs.map((output) => ({ address: output.address, value: String(output.value) })),
+      };
+      const total = payments.reduce((sum, payment) => sum + payment.value, 0);
+      const summary = `${body.title ? `${body.title}: ` : ""}Send ${(total / 1e8).toFixed(8)} BTC to ${payments.length === 1 ? payments[0]!.address : `${payments.length} addresses`} (fee ${(laid.fee / 1e8).toFixed(8)} BTC)`;
+      return { kind: "account.bitcoin_transaction", summary: summary.slice(0, 200), calls: [{ method: "submit_bitcoin_transactions", transactions: [transaction] }] };
+    }));
 
   // What an EVM dApp asks with `personal_sign` (EIP-191): the owners read the message itself, the
   // vault hashes it and signs it with the account's EVM key (version 15). Hex is bytes, as wallets read it.

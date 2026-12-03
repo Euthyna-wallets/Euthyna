@@ -74,6 +74,7 @@ import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, kecc
 import { chainClient, estimateCalls, GasEstimateError, rpcUrls, type GasCall } from "./evm-gas.js";
 import type { NearClient } from "./near.js";
 import { BASE_CHAIN_ID, BASE_EXECUTOR, BASE_PROFILE, ETHEREUM_CHAIN_ID, evmExplorer, nearExplorer, SERVER_NET } from "./evm-chains.js";
+import { esploraApi } from "./bitcoin.js";
 import { inBackground } from "./rpc-limiter.js";
 import { withTimeout } from "./rpc-pool.js";
 import type { NoticeReason } from "./vault-notices.js";
@@ -134,6 +135,8 @@ export interface OmniRolesConfig {
   nomosId: string;
   /** Solana RPC for the company's Solana wallet balance (devnet by default). */
   solanaRpcUrl?: string;
+  /** An Esplora API for Bitcoin (the owners' sends). Absent: signed transactions are not broadcast. */
+  bitcoinApiUrl?: string;
   /** Public NEAR transaction index (FastNEAR tx API): activity read from the vault's logs. */
   txIndexerUrl?: string;
   mpcContractId: string;
@@ -585,7 +588,7 @@ export class OmniRolesService {
     private readonly config: OmniRolesConfig,
     private readonly chain: OmniRolesChain = new RpcOmniRolesChain(config.baseRpcUrl, config.extraRpcUrls),
   ) {
-    this.ownerTransactions = new OwnerTransactions(near, solanaRpc(config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl));
+    this.ownerTransactions = new OwnerTransactions(near, solanaRpc(config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl), undefined, undefined, undefined, config.bitcoinApiUrl ? esploraApi(config.bitcoinApiUrl) : null);
   }
 
   // -------------------------------------------------------------------------

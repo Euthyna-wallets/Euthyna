@@ -293,6 +293,9 @@ const drafted: Array<{ vault: string; transactions: unknown[] }> = [];
 const outdatedVaults = new Set<string>();
 /** Vaults at version 15 (personal messages, several Solana signers). */
 const version15Vaults = new Set<string>();
+const version17Vaults = new Set<string>();
+const BTC_ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+const bitcoinCoins = [{ txid: "11".repeat(32), vout: 1, value: 80_000, confirmed: true }, { txid: "22".repeat(32), vout: 0, value: 5_000, confirmed: false }];
 
 async function setup() {
   const keys = new MemoryKeys();
@@ -313,7 +316,21 @@ async function setup() {
       return { drafts: transactions.map((transaction) => ({ chainId: transaction.chainId, to: transaction.to as `0x${string}`, value: transaction.value ?? "0", data: (transaction.data ?? "0x") as `0x${string}`, gasLimit: "60000", maxFeePerGas: "2000000000", maxPriorityFeePerGas: "1000000" })), title: "Call 0x1111…1111 on Base Sepolia", details: [] };
     },
     ownerTransactionsSupported: async (vault: string) => !outdatedVaults.has(vault),
-    vaultView: async <T,>(vault: string, method: string) => (method === "get_typed_data_min_prices" && version15Vaults.has(vault) ? [] : null) as T | null,
+    vaultView: async <T,>(vault: string, method: string, args?: Record<string, unknown>) => {
+      if (method === "get_typed_data_min_prices" && version15Vaults.has(vault)) return [] as T;
+      if (!version17Vaults.has(vault)) return null;
+      if (method === "get_bitcoin_address") return BTC_ADDRESS as T;
+      // The vault's own reading of an address: its script, or nothing.
+      if (method === "bitcoin_script") return (String(args?.address).startsWith("tb1q") ? `0014${"ab".repeat(20)}` : null) as T | null;
+      if (method === "list_owner_bitcoin_transactions") return [{ sequence: 3, state: "Signing", inputs: [{}, {}], outputs: [{ address: "tb1qpayee", value: "50000" }], fee: "141", signatures: ["c2ln", null], execute_after_ns: "1764586800000000000", expires_at_ns: "1764673200000000000", signed_transaction: null, txid: "cd".repeat(32) }] as T;
+      return null;
+    },
+    bitcoin: {
+      utxos: async () => bitcoinCoins,
+      feeRate: async () => 2,
+      broadcast: async () => "",
+      status: async () => ({ known: false, confirmed: false }),
+    },
     vaultVersions: async () => vaultVersionsView([
       { code_hash: "54n3Tt1xQbW3mRrW2y7zQ5Y8pX7c9Vd4eF2gH3jK4mN", size: 851_000, notes: "", published_at_ns: "1764500000000000000" },
       { code_hash: "CRXyDD3FY3ZeknZVCNpvLzJgM4sy6D5iJPkQC5RaUE9E", size: 1_148_180, notes: "audit fixes", published_at_ns: "1764586800000000000" },
@@ -529,6 +546,48 @@ describe("public API v1", () => {
       expect(actions.created.at(-1)).toMatchObject({ calls: [{ method: "submit_solana_transactions", messages: [Buffer.from(message).toString("base64")] }] });
     } finally {
       version15Vaults.clear();
+    }
+  });
+
+  it("reads the account's Bitcoin address and proposes a send from its confirmed coins", async () => {
+    const { call, admin, reader, actions } = await setup();
+    const send = (idem: string, body: unknown) => call("/accounts/a1/bitcoin-transactions", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const old = await call("/accounts/a1/bitcoin", { key: reader });
+    expect(old.status).toBe(409);
+    expect(((await old.json()) as { error: { code: string } }).error.code).toBe("vault_outdated");
+    version17Vaults.add("a1-vault.testnet");
+    try {
+      const read = await call("/accounts/a1/bitcoin", { key: reader });
+      expect(read.status).toBe(200);
+      expect(await read.json()).toEqual({ network: "bitcoin-testnet4", address: BTC_ADDRESS, balance_sats: "80000", unconfirmed_sats: "5000", coins: 2 });
+      const made = await send("btc-000001", { payments: [{ to: "tb1qpayee0000000", amount_sats: "50000" }], title: "Supplier" });
+      expect(made.status).toBe(202);
+      const created = actions.created.at(-1) as unknown as { kind: string; summary: string; calls: Array<{ method: string; transactions: Array<{ chain_id: number; inputs: Array<{ txid: string; vout: number; value: string }>; outputs: Array<{ address: string; value: string }> }> }> };
+      expect(created.kind).toBe("account.bitcoin_transaction");
+      expect(created.summary).toContain("Supplier: Send 0.00050000 BTC to tb1qpayee0000000");
+      const tx = created.calls[0]!.transactions[0]!;
+      expect(created.calls[0]!.method).toBe("submit_bitcoin_transactions");
+      // Only the confirmed coin is spent; the change comes back to the account; the rest is the fee.
+      expect(tx.inputs).toEqual([{ txid: "11".repeat(32), vout: 1, value: "80000" }]);
+      expect(tx.outputs[0]).toEqual({ address: "tb1qpayee0000000", value: "50000" });
+      expect(tx.outputs[1]!.address).toBe(BTC_ADDRESS);
+      const fee = 80_000 - 50_000 - Number(tx.outputs[1]!.value);
+      expect(fee).toBeGreaterThan(0);
+      expect(fee).toBeLessThan(1_000);
+      // More than the confirmed coins hold, an address of another network, an amount under the minimum.
+      const short = await send("btc-000002", { payments: [{ to: "tb1qpayee0000000", amount_sats: "80000" }] });
+      expect(short.status).toBe(409);
+      expect(((await short.json()) as { error: { code: string } }).error.code).toBe("insufficient_funds");
+      expect((await send("btc-000003", { payments: [{ to: "bc1qpayee0000000", amount_sats: "50000" }] })).status).toBe(400);
+      expect((await send("btc-000004", { payments: [{ to: "tb1qpayee0000000", amount_sats: "293" }] })).status).toBe(400);
+      expect((await send("btc-000005", { payments: [] })).status).toBe(400);
+      // A reader proposes nothing.
+      expect((await call("/accounts/a1/bitcoin-transactions", { method: "POST", key: reader, body: JSON.stringify({ payments: [{ to: "tb1qpayee0000000", amount_sats: "50000" }] }), headers: { "idempotency-key": "btc-000006" } })).status).toBe(403);
+      const list = await call("/accounts/a1/bitcoin-transactions", { key: reader });
+      expect(list.status).toBe(200);
+      expect(await list.json()).toEqual({ data: [{ sequence: 3, state: "signing", outputs: [{ address: "tb1qpayee", value: "50000" }], fee_sats: "141", inputs: 2, inputs_signed: 1, txid: "cd".repeat(32), signed_transaction: null, execute_after: "2025-12-01T11:00:00.000Z", expires_at: "2025-12-02T11:00:00.000Z" }], next_cursor: null });
+    } finally {
+      version17Vaults.clear();
     }
   });
 

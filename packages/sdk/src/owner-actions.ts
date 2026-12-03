@@ -23,6 +23,28 @@ export function knownTypedDataText(message: KnownTypedData): string {
   return `Sign an EIP-2612 permit on chain ${m.chain_id}: ${hex0x(m.spender)} may spend ${BigInt(m.value)} of token ${hex0x(m.token)} (${m.name} version ${m.version}) until ${BigInt(m.deadline)}; nonce ${BigInt(m.nonce)}`;
 }
 
+/** A Bitcoin transaction as the vault takes it (version 17): the account's coins spent, where each amount goes. Amounts in satoshis, as text. */
+export type BitcoinTransactionRequest = {
+  /** The EVM wallet whose key signs. */
+  chain_id: number;
+  inputs: Array<{ txid: string; vout: number; value: string }>;
+  outputs: Array<{ address: string; value: string }>;
+};
+
+const btc = (sats: bigint) => `${sats / 100_000_000n}.${(sats % 100_000_000n).toString().padStart(8, "0")} BTC`;
+
+/** What an owner reads for a Bitcoin transaction: exactly the vault's (`bitcoin_transaction_text`). */
+export function bitcoinTransactionText(request: BitcoinTransactionRequest): string {
+  const totalIn = request.inputs.reduce((sum, input) => sum + BigInt(input.value), 0n);
+  const totalOut = request.outputs.reduce((sum, output) => sum + BigInt(output.value), 0n);
+  const fee = totalIn > totalOut ? totalIn - totalOut : 0n;
+  return [
+    "Send bitcoin from the account:",
+    ...request.outputs.map((output) => `- ${btc(BigInt(output.value))} to ${output.address}`),
+    `Network fee ${btc(fee)}, from ${request.inputs.length} coin${request.inputs.length === 1 ? "" : "s"} worth ${btc(totalIn)}`,
+  ].join("\n");
+}
+
 /** A message for `personal_sign` (EIP-191), as the vault takes it (version 15): its bytes in base64. */
 export type PersonalMessage = { chain_id: number; message: string };
 
@@ -239,6 +261,11 @@ export function ownerActionText(input: OwnerActionInClear): string {
         continue;
       }
       // A personal message reads as its text (version 15).
+      if (call.method === "submit_bitcoin_transactions") {
+        const bitcoin = JSON.parse(args) as { transactions: BitcoinTransactionRequest[] };
+        for (const transaction of bitcoin.transactions) lines.push(bitcoinTransactionText(transaction));
+        continue;
+      }
       if (call.method === "submit_personal_messages") {
         const personal = JSON.parse(args) as { messages: PersonalMessage[] };
         for (const message of personal.messages) lines.push(personalMessageText(message));

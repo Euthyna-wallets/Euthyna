@@ -1,7 +1,7 @@
 use super::*;
 use near_sdk::serde_json::{from_value, json};
 use near_sdk::{test_utils::VMContextBuilder, testing_env};
-fn context(caller: &str, now: u64) {
+pub(crate) fn context(caller: &str, now: u64) {
     testing_env!(
         VMContextBuilder::new()
             .current_account_id("vault.testnet".parse().unwrap())
@@ -12,7 +12,7 @@ fn context(caller: &str, now: u64) {
             .build()
     );
 }
-fn fixture(guard_required: bool, unlimited: bool) -> (Vault, OperationId) {
+pub(crate) fn fixture(guard_required: bool, unlimited: bool) -> (Vault, OperationId) {
     near_sdk::mock::with_mocked_blockchain(|b| {
         b.take_storage();
     });

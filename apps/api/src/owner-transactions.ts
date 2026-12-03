@@ -17,6 +17,8 @@
  */
 import { base58Encode, type SolanaRpc } from "@euthyna/sdk";
 
+import type { BitcoinApi } from "./bitcoin.js";
+
 type OwnerTx = {
   sequence: number;
   state: "Scheduled" | "Signing" | "Signed";
@@ -26,6 +28,7 @@ type OwnerTx = {
   signed_transaction: string | null;
 };
 type SolanaTx = OwnerTx & { signature: string | null };
+type BitcoinTx = { sequence: number; state: "Scheduled" | "Signing" | "Signed"; execute_after_ns: string; expires_at_ns: string; signatures: Array<string | null>; asked_at_ns: string[]; signed_transaction: string | null; txid: string | null };
 type NearTx = OwnerTx & { hash: string | null };
 type HeldKind = "TypedData" | "Hyperliquid" | "NearTransfer" | "Solana" | "SolanaProgram" | { NearCall: { gas_tgas: number } };
 type Held = { op_id: number[]; kind: HeldKind; needs_cosign: boolean; cosigned_by: string | null; release_after_ns: string; expires_at_ns: string };
@@ -77,15 +80,62 @@ export class OwnerTransactions {
     private readonly log: (event: string, fields: Record<string, unknown>) => void = (event, fields) => console.log(JSON.stringify({ event, ...fields })),
     private readonly now: () => number = () => Date.now(),
     private readonly cow: CowPost = cowDelete,
+    /** Where signed Bitcoin transactions are sent. Absent: they are signed and left to their reader. */
+    private readonly bitcoin: BitcoinApi | null = null,
   ) {}
+  /** Bitcoin transactions sent, by vault and sequence. */
+  private readonly broadcast = new Set<string>();
 
   /** Kept for callers: nothing is remembered about a vault's version any more. */
   forget(_vault: string): void {}
 
   async follow(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
-    const [solana, near, typed, holds] = await Promise.all([this.followSolana(vault), this.followNear(vault), this.followTypedData(vault), this.followHolds(vault)]);
+    const [solana, near, typed, holds, bitcoin] = await Promise.all([this.followSolana(vault), this.followNear(vault), this.followTypedData(vault), this.followHolds(vault), this.followBitcoin(vault)]);
     await this.followCancellations(vault);
-    return { hashes: [...solana.hashes, ...near.hashes, ...typed.hashes, ...holds.hashes], nextDueNs: [...solana.nextDueNs, ...near.nextDueNs, ...typed.nextDueNs, ...holds.nextDueNs] };
+    return { hashes: [...solana.hashes, ...near.hashes, ...typed.hashes, ...holds.hashes, ...bitcoin.hashes], nextDueNs: [...solana.nextDueNs, ...near.nextDueNs, ...typed.nextDueNs, ...holds.nextDueNs, ...bitcoin.nextDueNs] };
+  }
+
+  /**
+   * The owners' Bitcoin transactions (vault version 17): each input is sent to MPC once the
+   * transaction may start (again two minutes later if no signature came back), and the signed
+   * transaction is broadcast once, unless the network already knows it.
+   */
+  private async followBitcoin(vault: string): Promise<{ hashes: string[]; nextDueNs: bigint[] }> {
+    const list = await this.list<BitcoinTx>(vault, "list_owner_bitcoin_transactions");
+    const hashes: string[] = [];
+    const nextDueNs: bigint[] = [];
+    const now = this.nowNs();
+    for (const tx of list) {
+      const key = `${vault}:${tx.sequence}`;
+      if (tx.state === "Signed") {
+        if (!this.bitcoin || this.broadcast.has(key) || !tx.signed_transaction || !tx.txid) continue;
+        try {
+          if (!(await this.bitcoin.status(tx.txid)).known) await this.bitcoin.broadcast(Buffer.from(tx.signed_transaction, "base64").toString("hex"));
+          this.broadcast.add(key);
+          this.log("owner_tx.bitcoin_broadcast", { vault, sequence: tx.sequence, txid: tx.txid });
+        } catch (error) {
+          // A coin already spent, or the API out of reach: said, and tried again later while it may still be valid.
+          this.log("owner_tx.bitcoin_broadcast_failed", { vault, sequence: tx.sequence, txid: tx.txid, message: String(error).slice(0, 200) });
+          if (now <= BigInt(tx.expires_at_ns)) nextDueNs.push(now + 6n * FOLLOW_NS);
+          else this.broadcast.add(key);
+        }
+        continue;
+      }
+      if (now > BigInt(tx.expires_at_ns)) continue;
+      if (BigInt(tx.execute_after_ns) > now) {
+        nextDueNs.push(BigInt(tx.execute_after_ns));
+        continue;
+      }
+      for (const [index, signature] of tx.signatures.entries()) {
+        if (signature) continue;
+        const asked = Number(BigInt(tx.asked_at_ns[index] ?? "0") / 1_000_000n);
+        if (asked !== 0 && this.now() - asked < TYPED_RESIGN_AFTER_MS) continue;
+        hashes.push(await this.near.callFunction(vault, "start_owner_bitcoin_input", { sequence: tx.sequence, index }, START_GAS, "0"));
+        this.log("owner_tx.bitcoin_input_started", { vault, sequence: tx.sequence, index });
+      }
+      nextDueNs.push(now + FOLLOW_NS);
+    }
+    return { hashes, nextDueNs };
   }
 
   /** Held agent operations: released once co-signed (if asked) and due, dropped once expired. */

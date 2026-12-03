@@ -1033,6 +1033,157 @@ paths:
           $ref: '#/components/responses/Error'
         5XX:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/bitcoin:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: getBitcoin
+      summary: The account's Bitcoin address and balance
+      description: |
+        The account's native SegWit address (P2WPKH, `bc1q…`, `tb1q…` on testnet4) is
+        the address of the key its EVM address comes from: it exists as soon as the
+        account has an EVM wallet. Needs vault version 17 (`vault_outdated`).
+      x-rights: [read]
+      responses:
+        '200':
+          description: The address and what it holds
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [network, address, balance_sats, unconfirmed_sats, coins]
+                properties:
+                  network:
+                    type: string
+                    enum: [bitcoin, bitcoin-testnet4]
+                  address:
+                    type: string
+                  balance_sats:
+                    type: string
+                    description: Confirmed coins, in satoshis.
+                  unconfirmed_sats:
+                    type: string
+                  coins:
+                    type: integer
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/bitcoin-transactions:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: listBitcoinTransactions
+      summary: List the owners' Bitcoin transactions
+      description: Newest first. `signed` carries the transaction id and the transaction itself (hex); Euthyna broadcasts it.
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of transactions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [sequence, state, outputs, fee_sats, inputs, inputs_signed, txid, signed_transaction, execute_after, expires_at]
+                      properties:
+                        sequence:
+                          type: integer
+                        state:
+                          type: string
+                          enum: [scheduled, signing, signed]
+                        outputs:
+                          type: array
+                          items:
+                            type: object
+                            required: [address, value]
+                            properties:
+                              address:
+                                type: string
+                              value:
+                                type: string
+                        fee_sats:
+                          type: string
+                        inputs:
+                          type: integer
+                        inputs_signed:
+                          type: integer
+                        txid:
+                          type: [string, 'null']
+                        signed_transaction:
+                          type: [string, 'null']
+                        execute_after:
+                          type: string
+                          format: date-time
+                        expires_at:
+                          type: string
+                          format: date-time
+                  next_cursor:
+                    type: [string, 'null']
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Owners]
+      operationId: proposeBitcoinTransaction
+      summary: Send bitcoin from the account
+      description: |
+        An owner action. Euthyna chooses the account's confirmed coins (the largest
+        first, at most 8) and the fee, and returns the change to the account. The
+        owners' wallets show where each amount goes and the fee; the vault computes
+        each input's BIP-143 signature hash itself, NEAR MPC signs it, and Euthyna
+        broadcasts the transaction. Destinations: native SegWit, Taproot, P2PKH and
+        P2SH addresses of the server's network. The fee is at most 0.01 BTC.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [payments]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                payments:
+                  type: array
+                  minItems: 1
+                  maxItems: 7
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [to, amount_sats]
+                    properties:
+                      to:
+                        type: string
+                      amount_sats:
+                        type: string
+                        description: Satoshis, at least 294.
+                fee_rate:
+                  type: number
+                  description: Satoshis per virtual byte, 1 to 1000. Absent, the network's estimate for about an hour.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/delegation:
     parameters:
       - $ref: '#/components/parameters/AccountId'

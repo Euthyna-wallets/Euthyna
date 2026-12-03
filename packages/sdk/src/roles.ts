@@ -10,8 +10,8 @@
  * Browser-safe: depends on viem only.
  */
 import { returnsToAccount } from "./protocols.js";
-import { knownTypedDataText, personalMessage, personalMessageText, type KnownTypedData, type PersonalMessage } from "./owner-actions.js";
-export { knownTypedDataText, personalMessage, personalMessageText, type KnownTypedData, type PersonalMessage };
+import { bitcoinTransactionText, knownTypedDataText, personalMessage, personalMessageText, type BitcoinTransactionRequest, type KnownTypedData, type PersonalMessage } from "./owner-actions.js";
+export { bitcoinTransactionText, knownTypedDataText, personalMessage, personalMessageText, type BitcoinTransactionRequest, type KnownTypedData, type PersonalMessage };
 import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "./solana.js";
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, parseUnits, sha256, toBytes, toFunctionSelector, toHex, type AbiFunction, type AbiParameter, type Hex } from "viem";
 
@@ -1388,6 +1388,8 @@ export type VaultCall =
   | { method: "submit_known_typed_data"; messages: KnownTypedData[] }
   /** Messages the account's EVM key signs as `personal_sign` does (EIP-191), read as text by the owners (version 15). */
   | { method: "submit_personal_messages"; messages: PersonalMessage[] }
+  /** Bitcoin the owners send from the account's native SegWit address (version 17). */
+  | { method: "submit_bitcoin_transactions"; transactions: BitcoinTransactionRequest[] }
   /** EIP-712 messages signed by the account's EVM key after the rule delay (hashes in base64). */
   | { method: "submit_typed_data"; messages: TypedDataDraft[] }
   /** The account's NEAR address for dApps: an implicit account whose key NEAR MPC derives. */
@@ -1446,6 +1448,8 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
             ? { op_id: call.opId }
             : call.method === "veto_rule_change"
             ? { queue_id: call.queueId }
+            : call.method === "submit_bitcoin_transactions"
+            ? { transactions: call.transactions }
             : call.method === "submit_known_typed_data" || call.method === "submit_personal_messages"
             ? { messages: call.messages }
             : call.method === "submit_typed_data"
@@ -1461,7 +1465,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
       deposit: "0",
       gas: call.method === "request_wallet" || call.method === "request_solana_wallet" || call.method === "request_near_wallet"
         ? WALLET_GAS
-        : call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
+        : call.method === "submit_bitcoin_transactions" || call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
     };
   });
   return {
@@ -1893,6 +1897,7 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "co_sign_held" || action.method_name === "co_sign") return { method: action.method_name, opId: args.op_id as number[] };
     if (action.method_name === "veto_rule_change") return { method: "veto_rule_change", queueId: args.queue_id as number[] };
     if (action.method_name === "submit_known_typed_data") return { method: "submit_known_typed_data", messages: args.messages as KnownTypedData[] };
+    if (action.method_name === "submit_bitcoin_transactions") return { method: "submit_bitcoin_transactions", transactions: args.transactions as BitcoinTransactionRequest[] };
     if (action.method_name === "submit_personal_messages") return { method: "submit_personal_messages", messages: args.messages as PersonalMessage[] };
     if (action.method_name === "submit_typed_data") {
       const messages = (args.messages as Array<{ chain_id: number; domain_separator: string; struct_hash: string }>).map((message) => ({ chainId: Number(message.chain_id), domainSeparator: String(message.domain_separator), structHash: String(message.struct_hash) }));
@@ -2387,6 +2392,7 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "co_sign_held") return { title: `Co-sign the held operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough: it then starts once its role's delay has passed."] };
   if (call.method === "co_sign") return { title: `Co-sign the operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough."] };
   if (call.method === "veto_rule_change") return { title: `Veto the rule change ${hexOf(call.queueId)}`, details: ["It will not apply."] };
+  if (call.method === "submit_bitcoin_transactions") return { title: `Send ${call.transactions.length === 1 ? "a Bitcoin transaction" : `${call.transactions.length} Bitcoin transactions`} from the account`, details: call.transactions.map(bitcoinTransactionText) };
   if (call.method === "submit_personal_messages") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (personal_sign) with the account's EVM address`, details: call.messages.map(personalMessageText) };
   if (call.method === "submit_known_typed_data") return { title: `Sign ${call.messages.length} EIP-712 message${call.messages.length > 1 ? "s" : ""}`, details: call.messages.map(knownTypedDataText) };
   if (call.method === "revoke_typed_data") return { title: `Revoke the signatures ${call.member} may still use`, details: ["Its CoW orders get a cancellation signed by the account; its Permit2 approvals are listed for a lockdown. One owner is enough."] };
