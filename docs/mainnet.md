@@ -23,8 +23,9 @@ settle. It was already so on Sepolia.
 - It refuses to start unless `NEAR_RPC_URL`, `SOLANA_RPC_URL`, `BASE_RPC_URL` and `ETHEREUM_RPC_URL`
   name mainnet endpoints and `NOMOS_ID`, `MPC_CONTRACT_ID`, `DAO_FACTORY_ID` and the relayer are
   mainnet accounts. No public endpoint is used as a fallback.
-- Delegated mode (EIP-7702) is closed until `EuthynaExecutor` is deployed on Base and its address
-  added to `EUTHYNA_EXECUTORS` (packages/sdk/src/roles.ts).
+- Delegated mode (EIP-7702) uses `EuthynaExecutor` on Base, `0xAD20b890eABbF6087Bde1deEa68DbA7201D3Ac22`
+  (deployed on 3 December 2026, transaction `0x5b1539da1e01d5ccd467cd328cc3d860a6597e0efcfbef968b5ef4a0508540a2`;
+  its code equals the executor tested on Base Sepolia).
 - Kits and the token-named role blocks stay testnet-only: mainnet roles are written with contract
   calls (`evm-call`, `near-call`, `solana-program`, `evm-signatures`, `hyperliquid`).
 - The gas tank runs when `BASE_GAS_TANK_PRIVATE_KEY` is set: it then gives **real ETH** to wallets,
@@ -48,7 +49,7 @@ Costs are paid by the operator.
    `creation.hex` is the creation code of `contracts/evm/executor` (solc 0.8.38, as foundry.toml);
    its runtime code is byte for byte the executor tested on Base Sepolia (`0x76bb…75ed`). Done on
    Base Sepolia on 3 December 2026 from an account's own wallet: same address, same code.
-   Then add the address to `EUTHYNA_EXECUTORS[8453]` and release.
+   **Done on Base on 3 December 2026.**
 4. **Endpoints.** Paid RPC for NEAR, Base, Ethereum and Solana (docs/rpc.md).
 5. **Server.** New Fly apps and PostgreSQL. Secrets:
 
