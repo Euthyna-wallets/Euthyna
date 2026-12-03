@@ -265,6 +265,9 @@ mod attested {
         let message = crate::foreign::attestation_message(vault, id, chain, hash, false);
         Base64VecU8(key.sign(&message).to_bytes().to_vec())
     }
+    fn accepted(outcome: PromiseOrValue<bool>) -> bool {
+        matches!(outcome, PromiseOrValue::Value(true))
+    }
     fn hex_key(key: &SigningKey) -> Result<Option<String>, PromiseError> {
         Ok(Some(hex::encode(key.verifying_key().to_bytes())))
     }
@@ -276,8 +279,22 @@ mod attested {
         let vault = env::current_account_id().to_string();
         let good = attest(&key, &vault, &id, ETHEREUM, &hash);
         // Nomos names no key, or cannot be read: nothing is accepted.
-        assert!(!v.on_attester_key(id, false, hash, good.clone(), Ok(None)));
-        assert!(!v.on_attester_key(id, false, hash, good.clone(), Err(PromiseError::Failed)));
+        assert!(!accepted(v.on_attester_key(
+            id,
+            false,
+            hash,
+            good.clone(),
+            true,
+            Ok(None)
+        )));
+        assert!(!accepted(v.on_attester_key(
+            id,
+            false,
+            hash,
+            good.clone(),
+            true,
+            Err(PromiseError::Failed)
+        )));
         // Another key, vault, chain, transaction, or the cancellation in place of the transaction.
         let other = SigningKey::from_bytes(&[8; 32]);
         for bad in [
@@ -287,16 +304,44 @@ mod attested {
             attest(&key, &vault, &id, ETHEREUM, &[9; 32]),
             attest(&key, &vault, &[9; 32], ETHEREUM, &hash),
         ] {
-            assert!(!v.on_attester_key(id, false, hash, bad, hex_key(&key)));
+            assert!(!accepted(v.on_attester_key(
+                id,
+                false,
+                hash,
+                bad,
+                true,
+                hex_key(&key)
+            )));
         }
-        assert!(!v.on_attester_key(id, false, [9; 32], good.clone(), hex_key(&key)));
-        assert!(!v.on_attester_key(id, true, hash, good.clone(), hex_key(&key)));
+        assert!(!accepted(v.on_attester_key(
+            id,
+            false,
+            [9; 32],
+            good.clone(),
+            true,
+            hex_key(&key)
+        )));
+        assert!(!accepted(v.on_attester_key(
+            id,
+            true,
+            hash,
+            good.clone(),
+            true,
+            hex_key(&key)
+        )));
         assert_eq!(
             v.operations.get(&id).unwrap().state,
             OperationState::PossiblySigned
         );
         // The attestation itself: confirmed, the wallet is free, the budget is spent.
-        assert!(v.on_attester_key(id, false, hash, good.clone(), hex_key(&key)));
+        assert!(accepted(v.on_attester_key(
+            id,
+            false,
+            hash,
+            good.clone(),
+            true,
+            hex_key(&key)
+        )));
         assert_eq!(
             v.operations.get(&id).unwrap().state,
             OperationState::Confirmed
@@ -304,7 +349,14 @@ mod attested {
         assert_eq!(v.allowances.get(&[5; 32]).unwrap().balance.0, 90);
         assert!(v.wallets.get(&ETHEREUM).unwrap().active_operation.is_none());
         // Once more: nothing.
-        assert!(!v.on_attester_key(id, false, hash, good, hex_key(&key)));
+        assert!(!accepted(v.on_attester_key(
+            id,
+            false,
+            hash,
+            good,
+            true,
+            hex_key(&key)
+        )));
     }
 
     /// The same bytes as apps/api/src/attestation.test.ts.
@@ -329,6 +381,55 @@ mod attested {
         let (mut v, id) = fixture(false, false);
         signed(&mut v, id);
         let _ = v.settle_attested(id, Base64VecU8(vec![0; 64]), false);
+    }
+
+    #[test]
+    fn a_parent_that_cannot_answer_sends_testnet_to_its_registry_once_and_mainnet_nowhere() {
+        let (mut v, id, hash) = on_ethereum();
+        let signature = Base64VecU8(vec![0; 64]);
+        let asked = |outcome: PromiseOrValue<bool>| matches!(outcome, PromiseOrValue::Promise(_));
+        // Testnet, first answer missing: the registry is asked.
+        assert!(asked(v.on_attester_key(
+            id,
+            false,
+            hash,
+            signature.clone(),
+            false,
+            Err(PromiseError::Failed)
+        )));
+        assert!(
+            near_sdk::test_utils::get_created_receipts()
+                .iter()
+                .any(|receipt| receipt.receiver_id.as_str() == "euthyna-attester.testnet")
+        );
+        // Its answer missing too: nothing more.
+        assert!(!asked(v.on_attester_key(
+            id,
+            false,
+            hash,
+            signature.clone(),
+            true,
+            Err(PromiseError::Failed)
+        )));
+        // A parent that answers "no key" is believed.
+        assert!(!asked(v.on_attester_key(
+            id,
+            false,
+            hash,
+            signature.clone(),
+            false,
+            Ok(None)
+        )));
+        // Mainnet's Nomos names the key itself: no other account is ever asked.
+        v.settlement_config.mainnet = true;
+        assert!(!asked(v.on_attester_key(
+            id,
+            false,
+            hash,
+            signature,
+            false,
+            Err(PromiseError::Failed)
+        )));
     }
 
     #[test]
