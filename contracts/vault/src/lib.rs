@@ -58,6 +58,13 @@ const MAX_COUNCIL: usize = 16;
 const MIGRATE_GAS: Gas = Gas::from_tgas(30);
 const UPGRADE_MIN_GAS: Gas = Gas::from_tgas(250);
 
+/// Nomos, the account this vault is a sub-account of: it names the attester's key.
+#[allow(dead_code)]
+#[ext_contract(ext_nomos)]
+trait ExtNomos {
+    fn attester_key(&self) -> Option<String>;
+}
+
 #[allow(dead_code)]
 #[ext_contract(ext_mpc)]
 trait ExtMpc {
@@ -88,6 +95,13 @@ trait ExtSelf {
         tx_hash: [u8; 32],
         expected_payload_hash: [u8; 32],
     );
+    fn on_attester_key(
+        &mut self,
+        op_id: OperationId,
+        cancellation: bool,
+        tx_hash: [u8; 32],
+        signature: Base64VecU8,
+    ) -> bool;
     fn on_delegation_signature(&mut self, chain_id: u64, digest: [u8; 32]);
     fn on_settle_sponsored_verified(&mut self, op_id: OperationId, expected_payload_hash: [u8; 32]);
 }

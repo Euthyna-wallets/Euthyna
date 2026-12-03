@@ -324,6 +324,10 @@ export class NearClient {
   async settle(vaultAccountId: string, opId: number[], blockHash: Hex, cancellation = false): Promise<string> {
     return this.functionCall(vaultAccountId, cancellation ? "settle_cancellation" : "settle", { op_id: opId, block_hash: Array.from(hexToBytes(blockHash)) }, "70000000000000");
   }
+  /** For a chain MPC does not attest: the vault checks the attester's signature against Nomos's key. */
+  async settleAttested(vaultAccountId: string, opId: number[], signature: string, cancellation = false): Promise<string> {
+    return this.functionCall(vaultAccountId, "settle_attested", { op_id: opId, signature, cancellation }, "60000000000000");
+  }
   async settleSponsored(vaultAccountId: string, opId: number[], log: { txHash: Hex; blockHash: Hex; blockNumber: bigint; transactionIndex: number; logIndex: number }): Promise<string> {
     return this.functionCall(vaultAccountId, "settle_sponsored", {
       op_id: opId,

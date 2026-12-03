@@ -12,6 +12,7 @@ import { createBaseRelayer, createChainRelayers } from "./relayer.js";
 import { keepDelegated } from "./delegation-keeper.js";
 import { followCompanies } from "./chain-follower.js";
 import { vaultNotices } from "./vault-notices.js";
+import { attesterOf } from "./attestation.js";
 import { BASE_CHAIN_ID } from "./evm-chains.js";
 import { SolanaFollower } from "./solana-follower.js";
 import { solanaRpc } from "@euthyna/sdk/solana";
@@ -26,6 +27,7 @@ const worker = new OperationWorker(
   {
     pollIntervalMs: env.WORKER_POLL_INTERVAL_MS,
     confirmations: env.WORKER_CONFIRMATIONS,
+    ...(env.ATTESTER_PRIVATE_KEY ? { attester: attesterOf(env.ATTESTER_PRIVATE_KEY) } : {}),
     leaseMs: env.WORKER_LEASE_MS,
     stuckBlocks: env.WORKER_STUCK_BLOCKS,
     broadcastTimeoutMs: env.WORKER_BROADCAST_TIMEOUT_MS,
