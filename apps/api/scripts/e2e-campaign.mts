@@ -593,7 +593,7 @@ Object.assign(steps, {
     // Each charges its budget (A-05), so each is above the role's delay threshold of 0: held.
     const protocolBlocks = [
       { kind: "near-call", contract: "wrap.testnet", method: "ft_metadata", conditions: [], maxDeposit: "0", maxGasTgas: 10, budget: { amount: "100", periodDays: 1 }, chargeFrom: { arg: ["amount"] } },
-      // Memo data "e2e" then eight ASCII digits, read as the u64 charged (a valid UTF-8 memo).
+      // Memo data "e2e" then eight bytes read as the u64 charged: 5, so that a day's budget lasts many runs (a valid UTF-8 memo).
       { kind: "solana-program", program: MEMO, discriminator: "0x653265", dataLen: 11, accounts: [], data: [], budget: { amount: "10000000000000000000", periodDays: 1 }, chargeOffset: 3 },
       { kind: "hyperliquid", assets: [0], reduceOnly: false, maxSize: "1", maxNotionalUsd: "100", maxLeverage: 1, allowCancel: true, budget: { amount: "1000", periodDays: 1 } },
     ];
@@ -627,7 +627,7 @@ Object.assign(steps, {
 
     await step("SDK: a Solana Memo instruction is held, then signed with a fresh blockhash by the account's Solana key", async () => {
       const agent = await client(PROTOCOLS);
-      const instruction = { program: Array.from(base58Decode(MEMO)), accounts: [], data: Buffer.from("e2e00000005").toString("base64") };
+      const instruction = { program: Array.from(base58Decode(MEMO)), accounts: [], data: Buffer.concat([Buffer.from("e2e"), Buffer.from([5, 0, 0, 0, 0, 0, 0, 0])]).toString("base64") };
       const result = await agent.solanaProgram({ instructions: [instruction], reference: `e2e-memo-${Date.now()}` }) as Record<string, unknown>;
       check(result.outcome === "held", `not held: ${JSON.stringify(result).slice(0, 200)}`);
       await released(String(result.opId));
