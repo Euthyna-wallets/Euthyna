@@ -299,7 +299,7 @@ Object.assign(steps, {
       type Kept = { sequence: number; state: string; hash: string | null };
       const list = await until("signed NEAR transaction", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/near-transactions`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 600);
       const tx = list.data.find((item) => item.sequence > before)!;
-      const status = await until("NEAR transaction landed", () => near("tx", { tx_hash: tx.hash, sender_account_id: wallet.address, wait_until: "NONE" }), (now) => Boolean(now.result?.status), 180);
+      const status = await until("NEAR transaction landed", () => near("tx", { tx_hash: tx.hash, sender_account_id: wallet.address, wait_until: "NONE" }), (now) => /SuccessValue|Failure/.test(JSON.stringify(now.result?.status ?? "")), 180);
       check(JSON.stringify(status.result!.status).includes("SuccessValue"), `status ${JSON.stringify(status.result!.status)}`);
       return `${proposed.summary}; transaction ${tx.hash} from ${wallet.address}, executed`;
     });

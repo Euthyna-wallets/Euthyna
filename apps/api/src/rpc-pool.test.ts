@@ -1,4 +1,6 @@
-import { KeyPair } from "near-api-js";
+import { createHash } from "node:crypto";
+
+import { KeyPair, transactions, utils } from "near-api-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NearClient } from "./near.js";
@@ -82,14 +84,41 @@ describe("RPC pool", () => {
       return Promise.resolve(answer({ jsonrpc: "2.0", id: 1, result: { ok: true } }));
     }));
     const pool = new RpcPool(["https://paid.example/key", "https://a.example"]);
-    const provider = new PooledJsonRpcProvider(pool, { read: 30, send: 30 });
+    const provider = new PooledJsonRpcProvider(pool, { read: 30, send: 30, follow: 60 });
     await expect(provider.sendJsonRpc("query", {})).resolves.toEqual({ ok: true });
     expect(urls).toEqual(["https://paid.example/key", "https://a.example"]);
     expect(pool.resting("https://paid.example/key")).toBe(true);
 
     urls.length = 0;
-    const fresh = new PooledJsonRpcProvider(new RpcPool(["https://paid.example/key", "https://a.example"]), { read: 30, send: 30 });
-    await expect(fresh.sendJsonRpc("send_tx", ["AAAA"])).rejects.toBeInstanceOf(RpcTimeout);
+    // A send that cannot be read as a transaction: it fails, and is sent nowhere else.
+    const fresh = new PooledJsonRpcProvider(new RpcPool(["https://paid.example/key", "https://a.example"]), { read: 30, send: 30, follow: 60 });
+    await expect(fresh.sendJsonRpc("send_tx", { signed_tx_base64: "AAAA" })).rejects.toBeInstanceOf(RpcTimeout);
     expect(urls).toEqual(["https://paid.example/key"]);
+  });
+
+  it("asks for the outcome of a send that got no answer, by its hash, without sending it again", async () => {
+    const key = KeyPair.fromRandom("ed25519");
+    const tx = transactions.createTransaction("relayer.testnet", key.getPublicKey(), "vault.testnet", 7, [transactions.transfer(1n)], new Uint8Array(32).fill(3));
+    const hash = createHash("sha256").update(transactions.encodeTransaction(tx)).digest();
+    const signed = new transactions.SignedTransaction({ transaction: tx, signature: new transactions.Signature({ keyType: 0, data: key.sign(hash).signature }) });
+    const calls: Array<{ url: string; method: string; params: unknown }> = [];
+    let asked = 0;
+    vi.stubGlobal("fetch", vi.fn((url: string, init: { body: string }) => {
+      const body = JSON.parse(init.body) as { method: string; params: unknown };
+      calls.push({ url, method: body.method, params: body.params });
+      if (body.method === "send_tx") return new Promise<Response>(() => undefined);
+      asked += 1;
+      // Unknown at first (not yet seen by this node), then its outcome.
+      if (asked === 1) return Promise.resolve(answer({ jsonrpc: "2.0", id: 1, error: { name: "HANDLER_ERROR", cause: { name: "UNKNOWN_TRANSACTION" }, code: -32000, message: "Server error", data: "Transaction doesn't exist" } }));
+      return Promise.resolve(answer({ jsonrpc: "2.0", id: 1, result: { status: { SuccessValue: "" } } }));
+    }));
+    const provider = new PooledJsonRpcProvider(new RpcPool(["https://paid.example/key", "https://a.example"]), { read: 500, send: 30, follow: 2_000 });
+    const outcome = await provider.sendJsonRpc("send_tx", { signed_tx_base64: Buffer.from(signed.encode()).toString("base64"), wait_until: "FINAL" });
+    expect(outcome).toEqual({ status: { SuccessValue: "" } });
+    expect(calls.filter((call) => call.method === "send_tx")).toHaveLength(1);
+    const follow = calls.filter((call) => call.method === "tx");
+    expect(follow.length).toBe(2);
+    expect(follow[0]!.url).toBe("https://a.example");
+    expect(follow[0]!.params).toEqual({ tx_hash: utils.serialize.base_encode(hash), sender_account_id: "relayer.testnet", wait_until: "FINAL" });
   });
 });

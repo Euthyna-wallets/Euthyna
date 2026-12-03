@@ -8,7 +8,9 @@
  * answer, from any endpoint.
  */
 import { rpcUsage } from "./rpc-usage.js";
-import { KeyPair, keyStores, Near, providers, type Account } from "near-api-js";
+import { createHash } from "node:crypto";
+
+import { KeyPair, keyStores, Near, providers, transactions, utils, type Account } from "near-api-js";
 
 const RATE_REST_FIRST_MS = 30_000;
 /**
@@ -112,7 +114,7 @@ export class RpcPool {
 export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
   private readonly byUrl = new Map<string, providers.JsonRpcProvider>();
 
-  constructor(private readonly pool: RpcPool, private readonly timeouts: { read: number; send: number } = { read: READ_TIMEOUT_MS, send: SEND_TIMEOUT_MS }) {
+  constructor(private readonly pool: RpcPool, private readonly timeouts: { read: number; send: number; follow: number } = { read: READ_TIMEOUT_MS, send: SEND_TIMEOUT_MS, follow: 60_000 }) {
     super({ url: pool.urls[0]! });
   }
 
@@ -123,6 +125,26 @@ export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
       this.byUrl.set(url, provider);
     }
     return provider;
+  }
+
+  /**
+   * The outcome of a transaction whose send got no answer: read by its hash for up to a minute,
+   * on the endpoints that answer. Null when the chain does not know it.
+   */
+  private async outcomeOf<T>(method: string, params: object): Promise<T | null> {
+    const sent = sentTransaction(method, params);
+    if (!sent) return null;
+    const until = Date.now() + this.timeouts.follow;
+    for (;;) {
+      try {
+        return await this.sendJsonRpc<T>("tx", { tx_hash: sent.hash, sender_account_id: sent.signerId, wait_until: sent.waitUntil });
+      } catch (error) {
+        const text = `${String((error as Error).message ?? error)} ${JSON.stringify((error as { cause?: unknown }).cause ?? "")}`;
+        // Not there yet (or still running, for the endpoint's own timeout): asked again.
+        if (Date.now() >= until || !/UNKNOWN_TRANSACTION|TIMEOUT_ERROR|Timeout|doesn't exist|gave no answer|every endpoint refused/i.test(text)) return null;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(3_000, this.timeouts.follow / 4)));
+      }
+    }
   }
 
   async sendJsonRpc<T>(method: string, params: object): Promise<T> {
@@ -140,8 +162,11 @@ export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
       } catch (error) {
         if (error instanceof RpcTimeout) {
           this.pool.rest(url, "down");
-          if (isSend(method)) throw error;
-          continue;
+          if (!isSend(method)) continue;
+          // Never resent: it may have been accepted. Its outcome is asked for by its hash, elsewhere.
+          const outcome = await this.outcomeOf<T>(method, params).catch(() => null);
+          if (outcome !== null) return outcome;
+          throw error;
         }
         const cause = (error as { cause?: unknown }).cause;
         const text = `${String((error as Error).message ?? error)} ${JSON.stringify(cause ?? "")}`;
@@ -150,6 +175,20 @@ export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
         this.pool.rest(url, reason);
       }
     }
+  }
+}
+
+/** A signed transaction's hash and signer, from what `send_tx` or `broadcast_tx_*` was given. */
+export function sentTransaction(method: string, params: object): { hash: string; signerId: string; waitUntil: string } | null {
+  const base64 = method === "send_tx" ? (params as { signed_tx_base64?: unknown }).signed_tx_base64 : (params as unknown[])[0];
+  if (typeof base64 !== "string") return null;
+  try {
+    const signed = transactions.SignedTransaction.decode(Buffer.from(base64, "base64"));
+    const hash = utils.serialize.base_encode(createHash("sha256").update(transactions.encodeTransaction(signed.transaction)).digest());
+    const waitUntil = method === "send_tx" ? String((params as { wait_until?: unknown }).wait_until ?? "EXECUTED_OPTIMISTIC") : "EXECUTED_OPTIMISTIC";
+    return { hash, signerId: signed.transaction.signerId, waitUntil };
+  } catch {
+    return null;
   }
 }
 
