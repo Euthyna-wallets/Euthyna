@@ -225,6 +225,8 @@ describe("OmniRoles SDK", () => {
       "release_solana_program_unconfirmed",
       "execute_hyperliquid",
       "sign_typed_data",
+      "execute_bitcoin",
+      "start_owner_bitcoin_input",
     ]);
   });
 
