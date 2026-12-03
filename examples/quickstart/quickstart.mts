@@ -11,7 +11,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 const API = process.env.EUTHYNA_API ?? "https://api.euthyna.io/v1";
 const KEY = process.env.EUTHYNA_KEY;
-if (!KEY) throw new Error("EUTHYNA_KEY: an integrator key with the admin right (console, Settings, API keys)");
+if (!KEY) throw new Error("EUTHYNA_KEY: an integrator key with the admin right (console, Developers, API keys)");
 
 const ownerKey = (process.env.OWNER_KEY ?? generatePrivateKey()) as `0x${string}`;
 const owner = privateKeyToAccount(ownerKey);
