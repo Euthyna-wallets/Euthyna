@@ -1,4 +1,6 @@
-import { BASE_SEPOLIA, compileRole, type RoleBlock, type RuleChange } from "@euthyna/sdk/roles";
+import { compileRole, type RoleBlock, type RuleChange } from "@euthyna/sdk/roles";
+
+import { BASE_PROFILE as BASE_SEPOLIA } from "../evm-chains.js";
 import { z } from "zod";
 
 import { ApiError } from "./errors.js";

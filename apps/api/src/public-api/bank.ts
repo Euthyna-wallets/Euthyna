@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { PrismaClient } from "@euthyna/db";
-import { BASE_SEPOLIA, type BankConfig, type RuleChange } from "@euthyna/sdk/roles";
+import { type BankConfig, type RuleChange } from "@euthyna/sdk/roles";
+
+import { BASE_PROFILE as BASE_SEPOLIA } from "../evm-chains.js";
 import { z } from "zod";
 
 import { type NoahBusiness, type NoahClient, NoahError, type NoahIndividual } from "../bank/noah.js";

@@ -3,6 +3,8 @@ import { canonicalSigner } from "@euthyna/sdk/owner-actions";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
+import { BASE_CHAIN_ID, BASE_EXECUTOR } from "../evm-chains.js";
+
 import type { RateLimiter } from "../rate-limit.js";
 import type { AccountDirectory } from "./accounts.js";
 import type { OperationDirectory } from "./operations.js";
@@ -12,7 +14,7 @@ import { createAccountSchema, creationRequestSchema, NEAR_APPS_LABEL, walletCall
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
-import { describeNearTransactions, describeSolanaTransactions, EUTHYNA_EXECUTOR, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
+import { describeNearTransactions, describeSolanaTransactions, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
 import { knownTypedData, readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
 import { heldOperationView, liveSignatureView, type HeldOnChain, type TypedOperationOnChain } from "./holds.js";
@@ -731,7 +733,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   // Delegated mode (EIP-7702) on the account's EVM wallet: the owners turn it on (the wallet's
   // code points to EuthynaExecutor and Euthyna's relayer pays its gas) or off (from vault version 15
   // the vault signs an authorization to the zero address, which clears the wallet's code).
-  const DELEGATED_CHAIN = 84532;
+  const DELEGATED_CHAIN = BASE_CHAIN_ID;
   app.get("/accounts/:account_id/delegation", right("read"), async (context) => {
     const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
     if (!account) throw new ApiError(404, "not_found", "No such account");
@@ -744,12 +746,13 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       const { enabled } = parse(raw, z.strictObject({ enabled: z.boolean() }));
       const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
       if (!account) throw new ApiError(404, "not_found", "No such account");
-      if (creation().network !== "testnet") throw new ApiError(409, "unavailable", "Delegated mode is on Base Sepolia only for now");
-      if (!account.wallets.some((wallet) => wallet.chain_id === DELEGATED_CHAIN && wallet.address)) throw new ApiError(409, "wallet_missing", "The account has no wallet on Base Sepolia");
-      const executor = enabled ? Array.from(Buffer.from(EUTHYNA_EXECUTOR.slice(2), "hex")) : null;
+      // Turning it off is always possible; on, only where the executor is deployed.
+      if (enabled && !BASE_EXECUTOR) throw new ApiError(409, "unavailable", "Delegated mode is not open on this network yet");
+      if (!account.wallets.some((wallet) => wallet.chain_id === DELEGATED_CHAIN && wallet.address)) throw new ApiError(409, "wallet_missing", "The account has no wallet on Base");
+      const executor = enabled ? Array.from(Buffer.from(BASE_EXECUTOR!.slice(2), "hex")) : null;
       return {
         kind: "account.delegation",
-        summary: enabled ? "Turn delegated mode on: Euthyna's relayer pays the wallet's gas on Base Sepolia (EIP-7702)" : "Turn delegated mode off on Base Sepolia: the wallet pays its own gas and its code is cleared",
+        summary: enabled ? "Turn delegated mode on: Euthyna's relayer pays the wallet's gas on Base (EIP-7702)" : "Turn delegated mode off on Base: the wallet pays its own gas and its code is cleared",
         changes: [{ SetEvmExecutor: { chain_id: DELEGATED_CHAIN, executor } }],
       };
     }));

@@ -73,8 +73,9 @@ describe("testnet gas tank", () => {
     expect(sent).toEqual([]);
   });
 
-  it("refuses to run on a mainnet", () => {
-    expect(() => new GasTank(generatePrivateKey(), url, 8453, 1n)).toThrow(/testnets only/);
+  it("runs on the chains the server serves, Base mainnet included, and on no other", () => {
+    expect(new GasTank(generatePrivateKey(), url, 8453, 1n).address).toMatch(/^0x/);
+    expect(() => new GasTank(generatePrivateKey(), url, 10, 1n)).toThrow(/does not know chain 10/);
   });
 
   it("gives two relays sent at once two nonces, even when the RPC has not seen the first", async () => {

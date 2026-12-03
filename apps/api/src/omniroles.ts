@@ -73,6 +73,7 @@ import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, kecc
 
 import { chainClient, estimateCalls, GasEstimateError, rpcUrls, type GasCall } from "./evm-gas.js";
 import type { NearClient } from "./near.js";
+import { BASE_CHAIN_ID, BASE_EXECUTOR, BASE_PROFILE, ETHEREUM_CHAIN_ID, evmExplorer, nearExplorer, SERVER_NET } from "./evm-chains.js";
 import { inBackground } from "./rpc-limiter.js";
 import { withTimeout } from "./rpc-pool.js";
 import type { NoticeReason } from "./vault-notices.js";
@@ -303,7 +304,7 @@ export class RpcOmniRolesChain implements OmniRolesChain {
   private readonly configured: Record<number, string>;
 
   constructor(rpcUrl: string, rpcUrls: Record<number, string> = {}) {
-    this.configured = { 84532: rpcUrl, ...rpcUrls };
+    this.configured = { [BASE_CHAIN_ID]: rpcUrl, ...rpcUrls };
   }
 
   private client(chainId: number): PublicClient {
@@ -376,7 +377,7 @@ export class RpcOmniRolesChain implements OmniRolesChain {
   }
 
   async balances(address: Hex, profile: ChainProfile) {
-    const client = this.client(84532);
+    const client = this.client(profile.chainId);
     const eth = await client.getBalance({ address });
     const tokens = await Promise.all(profile.tokens.map(async (token) => {
       const amount = await client
@@ -517,9 +518,9 @@ type DaoProposal = {
   submission_time: string;
 };
 
-const PROFILE = BASE_SEPOLIA;
+const PROFILE = BASE_PROFILE;
 /** EVM chains the console offers for DAO transactions. */
-const SUPPORTED_CHAINS = [84532, 11155111];
+const SUPPORTED_CHAINS = [BASE_CHAIN_ID, ETHEREUM_CHAIN_ID];
 const NANOS_PER_MS = 1_000_000n;
 const ONE_NEAR = 1_000_000_000_000_000_000_000_000n;
 
@@ -822,7 +823,10 @@ export class OmniRolesService {
         rule_delay_ns: this.config.ruleDelayNs,
         rule_expiration_ns: this.config.ruleExpirationNs,
         council,
-        settlement_config: null,
+        // The vault maps chains and finality by network: on mainnet it must be told so (its default is testnet).
+        settlement_config: SERVER_NET === "mainnet"
+          ? { cancel_after_ns: "3600000000000", unconfirmed_after_ns: "21600000000000", foreign_tx_domain_id: 3, mainnet: true }
+          : null,
         ...(multisig ? { owners: { owners: plan.ownerKeys, threshold: plan.threshold } } : {}),
       };
       // Nomos creates the vault with no access key, owned by the DAO, from the
@@ -1373,7 +1377,7 @@ export class OmniRolesService {
         chains.push({
           chain: PROFILE.name,
           address,
-          explorer: `https://sepolia.basescan.org/address/${address}`,
+          explorer: `${evmExplorer(PROFILE.chainId)}/address/${address}`,
           assets: [
             ...(Number(balances.eth) > 0 ? [{ symbol: "ETH", amount: balances.eth, where: "wallet" }] : []),
             ...balances.tokens.filter((token) => Number(token.amount) > 0).map((token) => ({ symbol: token.symbol, amount: token.amount, where: "wallet" })),
@@ -1398,7 +1402,7 @@ export class OmniRolesService {
       // NEP-141 tokens held by the vault account itself, and by the agents' spending cards.
       const nearAssets = await this.nearTokenHoldings(organizationId, treasury.vaultAccountId).catch(() => []);
       if (nearAssets.length) {
-        chains.push({ chain: "NEAR testnet", address: treasury.vaultAccountId, explorer: `https://testnet.nearblocks.io/address/${treasury.vaultAccountId}`, assets: nearAssets });
+        chains.push({ chain: SERVER_NET === "mainnet" ? "NEAR" : "NEAR testnet", address: treasury.vaultAccountId, explorer: `${nearExplorer()}/address/${treasury.vaultAccountId}`, assets: nearAssets });
       }
       // Indicative dollar values: testnet assets priced as their mainnet counterparts.
       const prices = await usdPrices().catch(() => ({} as Record<string, number>));
@@ -1511,7 +1515,8 @@ export class OmniRolesService {
   async sponsorProposal(organizationId: string, enable: boolean) {
     const treasury = await this.requireTreasury(organizationId);
     const chainId = treasury.baseChainId;
-    const executor = enable ? Array.from(hexToBytes(EUTHYNA_EXECUTOR as Hex)) : null;
+    if (enable && !BASE_EXECUTOR) throw new OmniRolesError(409, "unavailable", "Delegated mode is not open on this network yet");
+    const executor = enable ? Array.from(hexToBytes(BASE_EXECUTOR as Hex)) : null;
     const title = enable ? `Sponsor network fees on ${chainName(chainId)}` : `Stop sponsoring network fees on ${chainName(chainId)}`;
     return this.proposal(treasury, title, [{ method: "queue_rule_change", change: { SetEvmExecutor: { chain_id: chainId, executor } } }]);
   }
@@ -2639,7 +2644,7 @@ export class OmniRolesService {
           vaultState: op.state,
           nonce: null,
           evm: null,
-          near: { txHash: log.txHash, explorer: `https://testnet.nearblocks.io/txns/${log.txHash}` },
+          near: { txHash: log.txHash, explorer: `${nearExplorer()}/txns/${log.txHash}` },
           nearAuthorizationTxHash: log.txHash,
           vaultAccountId: treasury.vaultAccountId,
         });

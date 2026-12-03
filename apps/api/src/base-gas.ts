@@ -5,7 +5,9 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import { baseSepolia } from "viem/chains";
+import { base, baseSepolia } from "viem/chains";
+
+import { BASE_CHAIN_ID } from "./evm-chains.js";
 import { estimateL1Fee } from "viem/op-stack";
 
 export interface BaseGasCaps {
@@ -64,7 +66,7 @@ class ViemBaseGasGateway implements BaseGasGateway {
   private readonly client;
 
   constructor(rpcUrl: string | string[]) {
-    this.client = createPublicClient({ chain: baseSepolia, transport: evmTransport(rpcUrl) });
+    this.client = createPublicClient({ chain: BASE_CHAIN_ID === base.id ? base : baseSepolia, transport: evmTransport(rpcUrl) });
   }
 
   async feeHistory(): Promise<FeeHistorySnapshot> {

@@ -348,6 +348,37 @@ export const BASE_SEPOLIA: ChainProfile = {
   weth: "0x4200000000000000000000000000000000000006",
 };
 
+/**
+ * Base mainnet. Each address is read from its issuer's documentation and checked on chain on
+ * 3 December 2026 (symbol and decimals of the tokens; WETH9 and factory of the routers):
+ * USDC and EURC from developers.circle.com (contract addresses), SwapRouter02 and the V2 router
+ * from developers.uniswap.org (Base deployments), WETH is the OP Stack predeploy.
+ * No lending pool and no bridge yet: neither has been checked against its own documentation.
+ */
+export const BASE: ChainProfile = {
+  chainId: 8453,
+  name: "Base",
+  tokens: [
+    { address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", symbol: "USDC", decimals: 6 },
+    { address: "0x4200000000000000000000000000000000000006", symbol: "WETH", decimals: 18 },
+    { address: "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42", symbol: "EURC", decimals: 6 },
+  ],
+  protocols: {
+    "uniswap-v3": { name: "Uniswap V3", router: "0x2626664c2603336E57B271c5C0b26F421741e481" },
+    "uniswap-v2": { name: "Uniswap V2", router: "0x4752ba5DBc23f44D87826276BF6Fd6b1C372aD24" },
+  },
+  weth: "0x4200000000000000000000000000000000000006",
+};
+
+/** Base as a server's network has it: Base on mainnet, Base Sepolia on testnet. */
+export const baseProfile = (network: "mainnet" | "testnet"): ChainProfile => (network === "mainnet" ? BASE : BASE_SEPOLIA);
+
+/**
+ * EuthynaExecutor by chain: what a wallet delegates to in delegated mode. A chain without an entry
+ * has no delegated mode (the executor is not deployed there).
+ */
+export const EUTHYNA_EXECUTORS: Record<number, Hex> = { 84532: EUTHYNA_EXECUTOR };
+
 export const SELECTORS = {
   transfer: "0xa9059cbb",
   approve: "0x095ea7b3",

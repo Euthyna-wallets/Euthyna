@@ -1,19 +1,19 @@
 /**
- * Testnet gas sponsoring: a company wallet has no private key and starts with no ETH, so a judge
- * or a new company cannot pay a network fee. Just before a signed transaction is broadcast, the
+ * Gas sponsoring: a company wallet has no private key and starts with no ETH, so a new company
+ * cannot pay a network fee. Just before a signed transaction is broadcast, the
  * tank sends the wallet what that transaction needs (its gas limit times its max fee, plus its
  * value and a margin for the L1 fee), within a cap per wallet per day.
  *
- * Testnet only (Base Sepolia, Ethereum Sepolia). The tank's key moves only the tank's own test ETH:
+ * On whichever network the server serves, when its key is configured: on mainnet it gives real
+ * ETH, bounded per wallet and day. The tank's key moves only the tank's own ETH:
  * it can neither sign for a company wallet nor touch a vault.
  */
 import { evmTransport } from "./endpoints.js";
 import { createPublicClient, createWalletClient, parseTransaction, recoverTransactionAddress, type Address, type Chain, type Hex } from "viem";
 import { endOfUtcDay, MemoryQuota, type Quota } from "./quota.js";
 import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia, sepolia } from "viem/chains";
+import { VIEM_CHAINS } from "./evm-chains.js";
 
-const TESTNETS: Record<number, Chain> = { [baseSepolia.id]: baseSepolia, [sepolia.id]: sepolia };
 /** L1 data fee and price moves between quote and inclusion. */
 const MARGIN_WEI = 20_000_000_000_000n; // 0.00002 ETH
 
@@ -40,8 +40,8 @@ export class GasTank {
     /** Wei sent per wallet and UTC day: PostgreSQL in production, so a restart forgets none (A-12). */
     private readonly quota: Quota = new MemoryQuota(now),
   ) {
-    const chain = TESTNETS[chainId];
-    if (!chain) throw new Error(`the gas tank runs on testnets only, not chain ${chainId}`);
+    const chain: Chain | undefined = VIEM_CHAINS[chainId];
+    if (!chain) throw new Error(`the gas tank does not know chain ${chainId}`);
     this.chain = chain;
     this.account = privateKeyToAccount(privateKey);
     this.client = createPublicClient({ chain, transport: evmTransport(rpcUrl) });

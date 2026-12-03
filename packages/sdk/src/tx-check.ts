@@ -7,12 +7,12 @@
  */
 import { decodeFunctionData, getAddress, isAddress, isHex, parseAbi, type Hex } from "viem";
 
-import { BASE_SEPOLIA, describeCall, type ChainProfile } from "./roles.js";
+import { BASE, BASE_SEPOLIA, describeCall, type ChainProfile } from "./roles.js";
 
 /** What a market worker delivers (same shape as the gateway's deliver body). */
 export type TxCheckDelivery = { markdown: string; json: unknown };
 
-const PROFILES: Record<number, ChainProfile> = { [BASE_SEPOLIA.chainId]: BASE_SEPOLIA };
+const PROFILES: Record<number, ChainProfile> = { [BASE_SEPOLIA.chainId]: BASE_SEPOLIA, [BASE.chainId]: BASE };
 const CHAINS: Record<number, string> = { 1: "Ethereum", 8453: "Base", 84532: "Base Sepolia", 11155111: "Ethereum Sepolia", 42161: "Arbitrum One", 10: "OP Mainnet", 56: "BNB Smart Chain", 137: "Polygon" };
 /** Any allowance this large is, in practice, unlimited (uint256.max, uint160.max, 2^200...). */
 const UNLIMITED = 2n ** 128n;
