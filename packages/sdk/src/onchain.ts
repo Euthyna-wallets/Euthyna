@@ -1,4 +1,5 @@
 import { base58Encode, broadcast, latestBlockhash, SOLANA_DEVNET, signatureStatus, solanaAddress, solanaAsset, solanaHoldings, solanaRpc, solanaShortfall, solanaTokenOf, type SolanaProfile, token2022Decimals } from "./solana.js";
+import { BitcoinFundsError, layOut, type BitcoinApi } from "./bitcoin.js";
 import { bytesToHex, encodeFunctionData, erc20Abi, getAddress, hexToBytes, type Hex } from "viem";
 import { NEAR_TESTNET_TOKENS, Operator, type BankConfig, type BankPayout, type BankPermission, type SealedBeneficiary } from "./roles.js";
 import { omniRolesPaymentRequest, operationIdBytes, operationIdHex, type NearVaultGateway, type PaymentRequest, type InvoiceContext, type CallRequest, type OperationCheckResult } from "./index.js";
@@ -25,6 +26,8 @@ type NearOperationView = { op_id: number[]; state: string; created_at_ns: string
 const NEAR_TRANSFER_GAS = "100000000000000";
 /** OutLayer run (120 Tgas) + callback (40) + the vault's own checks. */
 const BANK_PAYOUT_GAS = "200000000000000";
+type BitcoinOperationView = { op_id: number[]; sequence: number; dropped: boolean };
+type BitcoinTransactionView = { state: string; inputs: unknown[]; fee: string; signatures: Array<string | null>; asked_at_ns: string[]; signed_transaction: string | null; txid: string | null };
 type SolanaOperationView = { op_id: number[]; state: string; signature: number[] | null; signed_transaction: number[] | null };
 /** An operation its role holds (vault version 13): waiting for a co-signer and/or a delay. */
 type HeldView = { needs_cosign: boolean; cosigned_by: string | null; release_after_ns: string; expires_at_ns: string };
@@ -543,6 +546,88 @@ export class OnchainAgentClient {
     await this.vault.action("settle_solana", { op_id: op.op_id }, "100000000000000");
     const settled = await this.vault.view<SolanaOperationView | null>("get_solana_operation_by_reference", { role, reference });
     return { state: settled?.state ?? "unknown", solana: "finalized" };
+  }
+
+  /**
+   * Pay a listed Bitcoin address from the account's native SegWit address (vault version 18). The
+   * vault checks the role, charges the amount and the fee to its budget, and signs the coins one
+   * by one; this picks the coins (confirmed ones, read from `api`), has each signed, and
+   * broadcasts. Amount in satoshis. `chainId` names the EVM wallet whose key is the address's.
+   * `inputs` and `change` replace the coins this would pick.
+   */
+  async bitcoinPayment(
+    input: { to: string; amount: string; reference: string; chainId: number; feeRate?: number; inputs?: Array<{ txid: string; vout: number; value: string }>; change?: string },
+    api: BitcoinApi,
+    waitMs = 180_000,
+  ) {
+    const { role, member } = this.vault.identity();
+    const view = <T>(method: string, args: Record<string, unknown>) => this.vault.view<T>(method, args);
+    const address = await view<string | null>("get_bitcoin_address", { chain_id: input.chainId }).catch((error: unknown) => {
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return null;
+      throw error;
+    });
+    if (!address) return { outcome: "refused" as const, reason: "the account has no Bitcoin address: it needs vault version 18 and an EVM wallet", refusedBy: "vault" as const };
+    let inputs = input.inputs;
+    let change = input.change ?? "0";
+    if (!inputs) {
+      const [script, changeScript] = await Promise.all([view<string | null>("bitcoin_script", { address: input.to }), view<string | null>("bitcoin_script", { address })]);
+      if (!script || !changeScript) return { outcome: "refused" as const, reason: "not a Bitcoin address of this network", refusedBy: "vault" as const };
+      try {
+        const laid = layOut(await api.utxos(address), [{ address: input.to, value: Number(input.amount), script }], address, changeScript, input.feeRate ?? (await api.feeRate()));
+        inputs = laid.inputs.map((coin) => ({ txid: coin.txid, vout: coin.vout, value: String(coin.value) }));
+        change = String(laid.change);
+      } catch (error) {
+        if (error instanceof BitcoinFundsError) return { outcome: "refused" as const, reason: "WALLET_UNDERFUNDED", detail: error.message, refusedBy: "wallet" as const };
+        throw error;
+      }
+    }
+    const request = { chain_id: input.chainId, inputs, to: input.to, amount: input.amount, change, reference: input.reference };
+    const check = await view<{ allowed: boolean; reason: string | null }>("check_bitcoin", { role, member, request });
+    if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
+    // check_bitcoin does not look at references: a reused one would panic in execute_bitcoin.
+    if (await view("get_bitcoin_operation_by_reference", { role, reference: input.reference })) {
+      return { outcome: "refused" as const, reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" as const };
+    }
+    let nearTransactionHash: string;
+    try {
+      nearTransactionHash = await this.vault.action("execute_bitcoin", { role, request }, "150000000000000");
+    } catch (error) {
+      if (/MethodNameMismatch|method_name/i.test(String(error))) {
+        return { outcome: "refused" as const, reason: "this agent's NEAR key predates Bitcoin payments: pair the agent again", refusedBy: "key" as const };
+      }
+      throw error;
+    }
+    this.wake();
+    const op = await view<BitcoinOperationView | null>("get_bitcoin_operation_by_reference", { role, reference: input.reference });
+    if (!op) throw new Error("the vault kept no Bitcoin operation for this reference");
+    const opId = bytesToHex(Uint8Array.from(op.op_id));
+    const held = await this.held(op.op_id);
+    if (held) return { outcome: "held" as const, opId, sequence: op.sequence, nearTransactionHash, ...held };
+    const read = () => view<BitcoinTransactionView | null>("get_owner_bitcoin_transaction", { sequence: op.sequence });
+    const deadline = Date.now() + waitMs;
+    let tx = await read();
+    while (tx && tx.state !== "Signed" && Date.now() < deadline) {
+      // The first coin went to MPC with the payment; anyone may send the others, and send one
+      // again a minute later if no signature came back.
+      const now = BigInt(Date.now()) * 1_000_000n;
+      for (const [index, signature] of tx.signatures.entries()) {
+        if (signature || (BigInt(tx.asked_at_ns[index] ?? "0") !== 0n && now - BigInt(tx.asked_at_ns[index]!) < 75_000_000_000n)) continue;
+        await this.vault.action("start_owner_bitcoin_input", { sequence: op.sequence, index }, "100000000000000").catch((error: unknown) => {
+          if (!/ERR_SIGNED_RECENTLY|ERR_ALREADY_SIGNED|MethodNameMismatch|method_name/i.test(String(error))) throw error;
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      tx = await read();
+    }
+    if (!tx?.signed_transaction || !tx.txid) return { outcome: "signing" as const, opId, sequence: op.sequence, nearTransactionHash, signed: tx?.signatures.filter(Boolean).length ?? 0, inputs: tx?.inputs.length ?? 0 };
+    const raw = bytesToHex(Uint8Array.from(atob(tx.signed_transaction), (c) => c.charCodeAt(0))).slice(2);
+    // Euthyna's worker may have sent it already: sending it twice changes nothing.
+    if (!(await api.status(tx.txid)).known) {
+      await api.broadcast(raw).catch(async (error: unknown) => {
+        if (!(await api.status(tx.txid!).catch(() => ({ known: false }))).known) throw error;
+      });
+    }
+    return { outcome: "sent" as const, opId, sequence: op.sequence, txid: tx.txid, fee: tx.fee, rawTransaction: raw, nearTransactionHash };
   }
 
   /**

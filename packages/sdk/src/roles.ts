@@ -73,6 +73,8 @@ export type RuleChange =
   | { Upgrade: { code_hash: string } }
   /** What the role may send on Solana; replaces the role's list. */
   | { SetSolanaPermissions: { role: string; permissions: SolanaPermission[] } }
+  /** Addresses the role may pay in bitcoin (vault version 18); replaces the role's list. */
+  | { SetBitcoinPermissions: { role: string; permissions: BitcoinPermission[] } }
   /** NEP-141 tokens the role may send from the vault account; replaces the role's list. */
   | { SetNearPermissions: { role: string; permissions: NearPermission[] } }
   /** NEAR contracts and methods the role may call as the vault; replaces the role's list. */
@@ -176,6 +178,8 @@ export function formatIban(iban: string): string {
 }
 
 export type SolanaPermission = { asset: "Sol" | { Spl: { mint: number[] } }; recipients: number[][]; allowance: number[] };
+/** Addresses a role may pay in bitcoin, the budget charged with amounts and fees, and the most one transaction pays in fee (satoshis). */
+export type BitcoinPermission = { recipients: string[]; allowance: number[]; max_fee: string };
 export type NearPermission = { token: string; receivers: string[]; allowance: number[]; min_per_transfer: string; max_per_transfer: string };
 
 /** A check on one JSON argument of a NEAR call. Values are JSON text: `"\"wrap.near\""` is a string. */
@@ -780,6 +784,12 @@ export type RoleBlock =
   | { kind: "lending"; protocol: LendingId; token: Hex; budget: Budget; maxApproval: string }
   /** Wrap ETH into WETH (budget in ETH) and unwrap it back, both in the wallet. */
   | { kind: "wrap"; budget: Budget }
+  /**
+   * Pay listed Bitcoin addresses from the account's native SegWit address (vault version 18).
+   * The budget is in BTC ("0.01") and is charged with each amount and its network fee; `maxFee`
+   * is the most one transaction may pay in fee, in BTC.
+   */
+  | { kind: "bitcoin-transfer"; recipients: Array<{ address: string; label: string }>; budget: Budget; maxFee: string }
   /** Send SOL or an SPL token on Solana to listed wallets (base58), within a budget. */
   | { kind: "solana-transfer"; token: string | null; recipients: Array<{ address: string; label: string }>; budget: Budget }
   /**
@@ -912,6 +922,8 @@ export type RoleDraft = {
    * Only vaults with NEAR transfers know that change.
    */
   clearNearPermissions?: boolean;
+  /** Editing a role: the role could pay in bitcoin and the draft no longer lets it (vault 18 and later). */
+  clearBitcoinPermissions?: boolean;
   /** Editing a role: the role has Solana rights and the draft none, so they are cleared. */
   clearSolanaPermissions?: boolean;
   /** Editing a role on a vault that knows protocol roles: empties its NEAR calls, Solana programs and Hyperliquid rights the draft does not set. */
@@ -958,6 +970,9 @@ const BRIDGE_GAS = {
 };
 
 const NS_PER_DAY = 86_400_000_000_000;
+export const BITCOIN_DECIMALS = 8;
+/** The shape of an address the vault may pay: base58 (legacy, script hash) or bech32 (SegWit, Taproot), either network. The vault decodes it. */
+const BITCOIN_ADDRESS = /^([13mn2][1-9A-HJ-NP-Za-km-z]{25,34}|(bc|tb)1[02-9ac-hj-np-z]{11,71})$/;
 
 export function tokenOf(profile: ChainProfile, address: Hex): Token {
   const token = profile.tokens.find((item) => item.address.toLowerCase() === address.toLowerCase());
@@ -977,6 +992,7 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   const permissions: Permission[] = [];
   const solana: SolanaPermission[] = [];
   const near: NearPermission[] = [];
+  const bitcoin: BitcoinPermission[] = [];
   const nearCalls: NearCallPermission[] = [];
   const solanaPrograms: SolanaProgramPermission[] = [];
   let hyperliquid: HyperliquidPermission | null = null;
@@ -1027,6 +1043,21 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
         permissions.push({ ...toPermission(erc20ApproveSheet(block.approve, [block.target], max)), chain_id: block.chainId });
       }
       permissions.push({ ...toPermission(call.sheet), chain_id: block.chainId, allow_value: call.allowValue });
+      return;
+    }
+    if (block.kind === "bitcoin-transfer") {
+      requireNonEmpty(block.recipients, "Bitcoin recipient");
+      if (block.recipients.length > 32) throw new Error("at most 32 Bitcoin recipients");
+      for (const recipient of block.recipients) {
+        if (!BITCOIN_ADDRESS.test(recipient.address)) throw new Error(`${recipient.address} is not a Bitcoin address`);
+      }
+      // parseUnits rounds beyond a satoshi: refuse instead.
+      for (const value of [block.budget.amount, block.maxFee]) {
+        if ((value.split(".")[1]?.length ?? 0) > BITCOIN_DECIMALS) throw new Error(`a bitcoin has ${BITCOIN_DECIMALS} decimals: ${value} is too precise`);
+      }
+      const maxFee = parseUnits(block.maxFee, BITCOIN_DECIMALS);
+      if (maxFee <= 0n || maxFee > 1_000_000n) throw new Error("the fee ceiling per transaction is positive and at most 0.01 BTC");
+      bitcoin.push({ recipients: block.recipients.map((recipient) => recipient.address), allowance: budgetOf(block.budget, BITCOIN_DECIMALS, key), max_fee: maxFee.toString() });
       return;
     }
     if (block.kind === "bank-payout") {
@@ -1205,6 +1236,8 @@ export function compileRole(draft: RoleDraft, profile: ChainProfile): RuleChange
   // Only roles that use Solana carry it: older vaults do not know this change.
   if (solana.length > 0) changes.push({ SetSolanaPermissions: { role: draft.name, permissions: solana } });
   else if (draft.clearSolanaPermissions) changes.push({ SetSolanaPermissions: { role: draft.name, permissions: [] } });
+  // Vaults from version 18 know this change.
+  if (bitcoin.length > 0 || draft.clearBitcoinPermissions) changes.push({ SetBitcoinPermissions: { role: draft.name, permissions: bitcoin } });
   // Same for NEAR tokens. The vault registers on each token first, so it can hold it.
   if (near.length > 0) {
     for (const token of new Set(near.map((permission) => permission.token))) changes.push({ NearStorageDeposit: { token } });
@@ -1388,6 +1421,8 @@ export type VaultCall =
   | { method: "submit_known_typed_data"; messages: KnownTypedData[] }
   /** Messages the account's EVM key signs as `personal_sign` does (EIP-191), read as text by the owners (version 15). */
   | { method: "submit_personal_messages"; messages: PersonalMessage[] }
+  /** Messages the account's Bitcoin address signs (BIP-322), read as text by the owners (version 18). */
+  | { method: "submit_bitcoin_messages"; messages: PersonalMessage[] }
   /** Bitcoin the owners send from the account's native SegWit address (version 17). */
   | { method: "submit_bitcoin_transactions"; transactions: BitcoinTransactionRequest[] }
   /** EIP-712 messages signed by the account's EVM key after the rule delay (hashes in base64). */
@@ -1450,7 +1485,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
             ? { queue_id: call.queueId }
             : call.method === "submit_bitcoin_transactions"
             ? { transactions: call.transactions }
-            : call.method === "submit_known_typed_data" || call.method === "submit_personal_messages"
+            : call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" || call.method === "submit_bitcoin_messages"
             ? { messages: call.messages }
             : call.method === "submit_typed_data"
             ? { messages: call.messages.map((message) => ({ chain_id: message.chainId, domain_separator: message.domainSeparator, struct_hash: message.structHash })) }
@@ -1465,7 +1500,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
       deposit: "0",
       gas: call.method === "request_wallet" || call.method === "request_solana_wallet" || call.method === "request_near_wallet"
         ? WALLET_GAS
-        : call.method === "submit_bitcoin_transactions" || call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
+        : call.method === "submit_bitcoin_transactions" || call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" || call.method === "submit_bitcoin_messages" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
     };
   });
   return {
@@ -1898,7 +1933,7 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "veto_rule_change") return { method: "veto_rule_change", queueId: args.queue_id as number[] };
     if (action.method_name === "submit_known_typed_data") return { method: "submit_known_typed_data", messages: args.messages as KnownTypedData[] };
     if (action.method_name === "submit_bitcoin_transactions") return { method: "submit_bitcoin_transactions", transactions: args.transactions as BitcoinTransactionRequest[] };
-    if (action.method_name === "submit_personal_messages") return { method: "submit_personal_messages", messages: args.messages as PersonalMessage[] };
+    if (action.method_name === "submit_personal_messages" || action.method_name === "submit_bitcoin_messages") return { method: action.method_name, messages: args.messages as PersonalMessage[] };
     if (action.method_name === "submit_typed_data") {
       const messages = (args.messages as Array<{ chain_id: number; domain_separator: string; struct_hash: string }>).map((message) => ({ chainId: Number(message.chain_id), domainSeparator: String(message.domain_separator), structHash: String(message.struct_hash) }));
       return { method: "submit_typed_data", messages };
@@ -2033,6 +2068,15 @@ export function budgetsOf(changes: RuleChange[], profile: ChainProfile): Record<
         result[hexOf(permission.allowance).toLowerCase()] = {
           token: ft ? { address: NATIVE_ETH.address, symbol: ft.symbol, decimals: ft.decimals } : undefined,
           label: `${change.SetNearPermissions.role} NEAR transfers`,
+        };
+      }
+      continue;
+    }
+    if ("SetBitcoinPermissions" in change) {
+      for (const permission of change.SetBitcoinPermissions.permissions) {
+        result[hexOf(permission.allowance).toLowerCase()] = {
+          token: { address: NATIVE_ETH.address, symbol: "BTC", decimals: BITCOIN_DECIMALS },
+          label: `${change.SetBitcoinPermissions.role} Bitcoin payments`,
         };
       }
       continue;
@@ -2241,6 +2285,14 @@ export function describeChange(change: RuleChange, context: DescribeContext): { 
     });
     return { title: permissions.length ? `Let role "${role}" send on Solana` : `Remove Solana transfers from role "${role}"`, details };
   }
+  if ("SetBitcoinPermissions" in change) {
+    const { role, permissions } = change.SetBitcoinPermissions;
+    const details = permissions.map((permission) => {
+      const budget = context.budgets?.[hexOf(permission.allowance).toLowerCase()];
+      return `Pay in bitcoin ${permission.recipients.join(", ")}, with at most ${formatUnits(BigInt(permission.max_fee), BITCOIN_DECIMALS)} BTC of network fee per transaction${budget ? `, within budget "${budget.label}" (amounts and fees)` : ""}`;
+    });
+    return { title: permissions.length ? `Let role "${role}" pay in bitcoin` : `Remove Bitcoin payments from role "${role}"`, details };
+  }
   if ("SetNearPermissions" in change) {
     const { role, permissions } = change.SetNearPermissions;
     const details = permissions.map((permission) => {
@@ -2393,7 +2445,8 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "co_sign") return { title: `Co-sign the operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough."] };
   if (call.method === "veto_rule_change") return { title: `Veto the rule change ${hexOf(call.queueId)}`, details: ["It will not apply."] };
   if (call.method === "submit_bitcoin_transactions") return { title: `Send ${call.transactions.length === 1 ? "a Bitcoin transaction" : `${call.transactions.length} Bitcoin transactions`} from the account`, details: call.transactions.map(bitcoinTransactionText) };
-  if (call.method === "submit_personal_messages") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (personal_sign) with the account's EVM address`, details: call.messages.map(personalMessageText) };
+  if (call.method === "submit_personal_messages") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (personal_sign) with the account's EVM address`, details: call.messages.map((message) => personalMessageText(message)) };
+  if (call.method === "submit_bitcoin_messages") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} with the account's Bitcoin address`, details: call.messages.map((message) => personalMessageText(message, true)) };
   if (call.method === "submit_known_typed_data") return { title: `Sign ${call.messages.length} EIP-712 message${call.messages.length > 1 ? "s" : ""}`, details: call.messages.map(knownTypedDataText) };
   if (call.method === "revoke_typed_data") return { title: `Revoke the signatures ${call.member} may still use`, details: ["Its CoW orders get a cancellation signed by the account; its Permit2 approvals are listed for a lockdown. One owner is enough."] };
   if (call.method === "suspend_member") return { title: `Suspend ${call.member} in ${call.role}`, details: ["At once: one owner is enough. Giving the role back needs the owners and the rule delay."] };

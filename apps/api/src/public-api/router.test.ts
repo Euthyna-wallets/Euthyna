@@ -137,6 +137,7 @@ const ROLE: RoleView = {
   members: [],
   evm: [],
   solana: [],
+  bitcoin: [],
   near: [],
   bank: null,
   near_calls: [],
@@ -294,6 +295,7 @@ const outdatedVaults = new Set<string>();
 /** Vaults at version 15 (personal messages, several Solana signers). */
 const version15Vaults = new Set<string>();
 const version17Vaults = new Set<string>();
+const version18Vaults = new Set<string>();
 const BTC_ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 const bitcoinCoins = [{ txid: "11".repeat(32), vout: 1, value: 80_000, confirmed: true }, { txid: "22".repeat(32), vout: 0, value: 5_000, confirmed: false }];
 
@@ -318,6 +320,7 @@ async function setup() {
     ownerTransactionsSupported: async (vault: string) => !outdatedVaults.has(vault),
     vaultView: async <T,>(vault: string, method: string, args?: Record<string, unknown>) => {
       if (method === "get_typed_data_min_prices" && version15Vaults.has(vault)) return [] as T;
+      if (method === "get_bitcoin_permissions") return (version18Vaults.has(vault) ? [] : null) as T | null;
       if (!version17Vaults.has(vault)) return null;
       if (method === "get_bitcoin_address") return BTC_ADDRESS as T;
       // The vault's own reading of an address: its script, or nothing.
@@ -588,6 +591,42 @@ describe("public API v1", () => {
       expect(await list.json()).toEqual({ data: [{ sequence: 3, state: "signing", outputs: [{ address: "tb1qpayee", value: "50000" }], fee_sats: "141", inputs: 2, inputs_signed: 1, txid: "cd".repeat(32), signed_transaction: null, execute_after: "2025-12-01T11:00:00.000Z", expires_at: "2025-12-02T11:00:00.000Z" }], next_cursor: null });
     } finally {
       version17Vaults.clear();
+    }
+  });
+
+  it("lets a role pay in bitcoin and has the Bitcoin address sign a message, on a vault at version 18", async () => {
+    const { call, admin, actions } = await setup();
+    const put = (idem: string, body: unknown) => call("/accounts/a1/roles/btc-payouts/blocks", { method: "PUT", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const block = (address: string) => ({ kind: "bitcoin-transfer", recipients: [{ address, label: "Supplier" }], budget: { amount: "0.01", periodDays: 7 }, maxFee: "0.00003" });
+    const sign = (idem: string, body: unknown) => call("/accounts/a1/bitcoin-messages", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    const old = await put("btc-r-000001", { blocks: [block("tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh")] });
+    expect(old.status).toBe(409);
+    expect(((await old.json()) as { error: { code: string } }).error.code).toBe("vault_outdated");
+    version17Vaults.add("a1-vault.testnet");
+    try {
+      // Version 17 has the address, not the messages.
+      expect((await sign("btc-m-000001", { message: "Proof of address" })).status).toBe(409);
+      version18Vaults.add("a1-vault.testnet");
+      const made = await put("btc-r-000002", { blocks: [block("tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh")] });
+      expect(made.status).toBe(202);
+      const changes = (actions.created.at(-1) as unknown as { changes: Array<Record<string, { role: string; permissions: unknown[] }>> }).changes;
+      expect(changes.find((change) => "SetBitcoinPermissions" in change)?.SetBitcoinPermissions).toMatchObject({ role: "btc-payouts", permissions: [{ recipients: ["tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh"], max_fee: "3000" }] });
+      // A mainnet address on a test network would never be paid: refused when the role is written.
+      const other = await put("btc-r-000003", { blocks: [block("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")] });
+      expect(other.status).toBe(400);
+      expect(((await other.json()) as { error: { message: string } }).error.message).toContain("testnet4");
+      expect((await put("btc-r-000004", { blocks: [{ ...block("tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh"), maxFee: "0.02" }] })).status).toBe(400);
+      const signed = await sign("btc-m-000002", { message: "Proof of address\nfor Acme", title: "Exchange" });
+      expect(signed.status).toBe(202);
+      expect(actions.created.at(-1)).toMatchObject({
+        kind: "account.bitcoin_message",
+        summary: `Exchange: Sign a message with the Bitcoin address ${BTC_ADDRESS} (Proof of address for Acme)`,
+        calls: [{ method: "submit_bitcoin_messages", messages: [{ chain_id: 84532, message: Buffer.from("Proof of address\nfor Acme").toString("base64") }] }],
+      });
+      expect((await sign("btc-m-000003", { message: "" })).status).toBe(400);
+    } finally {
+      version17Vaults.clear();
+      version18Vaults.clear();
     }
   });
 

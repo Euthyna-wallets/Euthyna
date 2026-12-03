@@ -25,6 +25,7 @@ pub const HOLD_TTL_NS: u64 = 24 * 3_600 * 1_000_000_000;
 pub const VELOCITY_NEAR: u64 = u64::MAX - 1;
 pub const VELOCITY_SOLANA: u64 = u64::MAX - 2;
 pub const VELOCITY_HYPERLIQUID: u64 = u64::MAX - 3;
+pub const VELOCITY_BITCOIN: u64 = u64::MAX - 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[near(serializers = [borsh, json])]
@@ -32,9 +33,13 @@ pub enum HeldKind {
     TypedData,
     Hyperliquid,
     NearTransfer,
-    NearCall { gas_tgas: u64 },
+    NearCall {
+        gas_tgas: u64,
+    },
     Solana,
     SolanaProgram,
+    /// A payment in bitcoin (version 18).
+    Bitcoin,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +220,7 @@ impl Vault {
             HeldKind::NearCall { gas_tgas } => self.start_near_call(op_id, gas_tgas),
             HeldKind::Solana => self.start_solana(op_id, blockhash),
             HeldKind::SolanaProgram => self.start_solana_program(op_id, blockhash),
+            HeldKind::Bitcoin => self.start_bitcoin(op_id),
         }
     }
 
@@ -234,6 +240,7 @@ impl Vault {
             HeldKind::NearCall { .. } => self.drop_held_near_call(op_id),
             HeldKind::Solana => self.drop_held_solana(op_id),
             HeldKind::SolanaProgram => self.drop_held_solana_program(op_id),
+            HeldKind::Bitcoin => self.drop_held_bitcoin(op_id),
         }
         env::log_str(&format!("OMNIROLES_HELD_EXPIRED:{}", hex::encode(op_id)));
     }

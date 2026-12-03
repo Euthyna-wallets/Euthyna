@@ -2,6 +2,7 @@
 pub mod agent_quota;
 pub mod bank;
 pub mod bitcoin;
+pub mod bitcoin_roles;
 mod conditions;
 mod evm;
 mod foreign;
@@ -1856,6 +1857,9 @@ impl Vault {
             RuleChange::SetSolanaPermissions { role, permissions } => {
                 solana::set_permissions(&role, permissions);
             }
+            RuleChange::SetBitcoinPermissions { role, permissions } => {
+                bitcoin_roles::set_permissions(&role, permissions);
+            }
             RuleChange::SetNearPermissions { role, permissions } => {
                 near_tokens::set_permissions(&role, permissions);
             }
@@ -1899,6 +1903,7 @@ impl Vault {
                 self.roles.remove(&role);
                 solana::set_permissions(&role, Vec::new());
                 near_tokens::set_permissions(&role, Vec::new());
+                bitcoin_roles::set_permissions(&role, Vec::new());
                 near_calls::set_permissions(&role, Vec::new());
                 solana_programs::set_permissions(&role, Vec::new());
                 hyperliquid_roles::set_permission(&role, None);
@@ -2022,6 +2027,7 @@ impl Vault {
             | RuleChange::GrantMembership { role, .. }
             | RuleChange::RevokeMembership { role, .. }
             | RuleChange::SetSolanaPermissions { role, .. }
+            | RuleChange::SetBitcoinPermissions { role, .. }
             | RuleChange::SetNearPermissions { role, .. }
             | RuleChange::SetNearCallPermissions { role, .. }
             | RuleChange::SetAgentCoSigners { role, .. }
@@ -2094,6 +2100,10 @@ impl Vault {
             RuleChange::SetSolanaPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 solana::validate_permissions(permissions);
+            }
+            RuleChange::SetBitcoinPermissions { role, permissions } => {
+                require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
+                bitcoin_roles::validate_permissions(permissions);
             }
             RuleChange::SetNearPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");

@@ -393,6 +393,9 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   /** Vault version 15: personal messages, several Solana signers, price floors. */
   const supportsVersion15 = async (vault: string) =>
     Boolean(deps.vaultView) && (await deps.vaultView!<unknown>(vault, "get_typed_data_min_prices", { role: "-" })) !== null;
+  /** Vault version 18: Bitcoin payments under a role, messages signed by the Bitcoin address. */
+  const supportsVersion18 = async (vault: string) =>
+    Boolean(deps.vaultView) && (await deps.vaultView!<unknown>(vault, "get_bitcoin_permissions", { role: "-" })) !== null;
   const vaultView = () => {
     if (!deps.vaultView) throw new ApiError(503, "unavailable", "This server reads no vault");
     return deps.vaultView;
@@ -456,7 +459,15 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   // The console's role editor: blocks (pay, swap, lend, wrap…) compiled as the kits compile theirs.
   app.put("/accounts/:account_id/roles/:role/blocks", right("admin"), (context) => {
     const name = newRoleName(context);
-    return propose(context, async (raw) => ({ kind: "role.put", summary: `Set the role ${name}`, changes: roleBlocksChanges(name, parse(raw, roleBlocksSchema), creation().network) }));
+    return propose(context, async (raw) => {
+      const input = parse(raw, roleBlocksSchema);
+      if (input.clear_bitcoin || input.blocks.some((block) => block.kind === "bitcoin-transfer")) {
+        const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
+        if (!account) throw new ApiError(404, "not_found", "No such account");
+        if (!(await supportsVersion18(account.vault))) throw new ApiError(409, "vault_outdated", "Bitcoin payments by a role need vault version 18: move the account to the latest version first");
+      }
+      return { kind: "role.put", summary: `Set the role ${name}`, changes: roleBlocksChanges(name, input, creation().network) };
+    });
   });
   app.get("/accounts/:account_id/actions", right("read"), async (context) => {
     const page = await actions().list(context.get("integrator").organizationId, context.req.param("account_id") ?? "", limit(context.req.query("limit")));
@@ -789,6 +800,22 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       const total = payments.reduce((sum, payment) => sum + payment.value, 0);
       const summary = `${body.title ? `${body.title}: ` : ""}Send ${(total / 1e8).toFixed(8)} BTC to ${payments.length === 1 ? payments[0]!.address : `${payments.length} addresses`} (fee ${(laid.fee / 1e8).toFixed(8)} BTC)`;
       return { kind: "account.bitcoin_transaction", summary: summary.slice(0, 200), calls: [{ method: "submit_bitcoin_transactions", transactions: [transaction] }] };
+    }));
+
+  // A message signed by the account's Bitcoin address (BIP-322 "simple", vault version 18): a proof
+  // of address. The owners read the message itself; its signature is read from
+  // `GET …/typed-data` (`kind: bitcoin_message`, `bip322_signature`).
+  app.post("/accounts/:account_id/bitcoin-messages", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const body = parse(raw, z.strictObject({ message: z.string().min(1).max(4_096), title: z.string().trim().min(1).max(120).optional() }));
+      const { account, chainId, address } = await bitcoinOf(context);
+      if (!(await supportsVersion18(account.vault))) throw new ApiError(409, "vault_outdated", "This needs vault version 18: move the account to the latest version first");
+      const bytes = Buffer.from(body.message, "utf8");
+      if (bytes.length > 4_096) throw new ApiError(400, "invalid_request", "message: at most 4096 bytes");
+      const message = personalMessage(chainId, bytes);
+      const shown = body.message.length > 60 ? `${body.message.slice(0, 60)}…` : body.message;
+      const summary = `${body.title ? `${body.title}: ` : ""}Sign a message with the Bitcoin address ${address} (${shown.replace(/\s+/g, " ")})`;
+      return { kind: "account.bitcoin_message", summary: summary.slice(0, 200), calls: [{ method: "submit_bitcoin_messages", messages: [message] }] };
     }));
 
   // What an EVM dApp asks with `personal_sign` (EIP-191): the owners read the message itself, the

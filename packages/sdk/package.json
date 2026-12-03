@@ -41,6 +41,10 @@
       "types": "./dist/typed-data.d.ts",
       "default": "./dist/typed-data.js"
     },
+    "./bitcoin": {
+      "types": "./dist/bitcoin.d.ts",
+      "default": "./dist/bitcoin.js"
+    },
     "./solana": {
       "types": "./dist/solana.d.ts",
       "default": "./dist/solana.js"

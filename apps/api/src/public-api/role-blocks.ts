@@ -17,6 +17,7 @@ const evmAddress = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const decimal = z.string().regex(/^\d{1,30}(\.\d{1,18})?$/, "a positive decimal amount");
 const budget = z.strictObject({ amount: decimal, periodDays: z.number().positive().max(90) });
 const label = z.string().min(1).max(64);
+const btc = z.string().regex(/^\d{1,8}(\.\d{1,8})?$/, "an amount in BTC, to the satoshi at most");
 const base58 = z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
 const decimal8 = z.string().regex(/^\d{1,20}(\.\d{1,8})?$/, "a decimal with at most 8 places");
 const json = z.string().max(1024).refine((text) => {
@@ -76,6 +77,13 @@ const block = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("wrap"), budget }),
   /** Pay the owners' bank payees in euros: a budget (A-05) and a ceiling per payout, in euros. */
   z.strictObject({ kind: z.literal("bank-payout"), budget: z.strictObject({ amount: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, "euros, at most 6 decimals"), periodDays: z.number().positive().max(90) }), maxPerPayout: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, "euros, at most 6 decimals") }),
+  /** Pay listed Bitcoin addresses (vault version 18): a budget in BTC, charged with amounts and fees, and a fee ceiling per transaction. */
+  z.strictObject({
+    kind: z.literal("bitcoin-transfer"),
+    recipients: z.array(z.strictObject({ address: z.string().min(14).max(90), label })).min(1).max(32),
+    budget: z.strictObject({ amount: btc, periodDays: z.number().positive().max(90) }),
+    maxFee: btc,
+  }),
   z.strictObject({
     kind: z.literal("solana-transfer"),
     token: z.string().min(32).max(44).nullable(),
@@ -174,6 +182,8 @@ export const roleBlocksSchema = z.strictObject({
   agent_co_signers: z.boolean().optional(),
   /** The role had NEAR-call, Solana-program or Hyperliquid rights the blocks no longer give: remove them. */
   clear_protocol_rights: z.boolean().default(false),
+  /** The role could pay in bitcoin and the blocks no longer let it: remove that right (vault 18 and later). */
+  clear_bitcoin: z.boolean().default(false),
   /** The role could pay bank payees and the blocks no longer let it: remove that right. */
   clear_bank_payout: z.boolean().default(false),
   /** The role had EVM signatures (Permit2, CoW) the blocks no longer give: remove them (vault 12 and later). */
@@ -182,7 +192,9 @@ export const roleBlocksSchema = z.strictObject({
 
 const PROTOCOL_KINDS = new Set(["near-call", "solana-program", "hyperliquid"]);
 /** Blocks that name their own chain and contracts: usable on any network. */
-const SELF_CONTAINED = new Set(["evm-call", "near-call", "solana-program", "hyperliquid", "bank-payout", "evm-signatures"]);
+const SELF_CONTAINED = new Set(["evm-call", "near-call", "solana-program", "hyperliquid", "bank-payout", "evm-signatures", "bitcoin-transfer"]);
+/** An address of the other Bitcoin network would never be paid: said when the role is written. */
+const BITCOIN_MAINNET_ADDRESS = /^(bc1|[13])/;
 
 export type RoleBlocks = z.output<typeof roleBlocksSchema>;
 
@@ -195,6 +207,11 @@ export function roleBlocksChanges(name: string, input: RoleBlocks, network: Serv
     if (b.kind === "evm-call" && MAINNET_CHAINS.has(b.chainId) !== (network === "mainnet")) {
       throw new ApiError(400, "invalid_request", `chain ${b.chainId} is not on this server's network (${network})`);
     }
+  }
+  for (const b of input.blocks) {
+    if (b.kind !== "bitcoin-transfer") continue;
+    const other = b.recipients.find((recipient) => BITCOIN_MAINNET_ADDRESS.test(recipient.address) !== (network === "mainnet"));
+    if (other) throw new ApiError(400, "invalid_request", `${other.address} is not an address of this server's Bitcoin network (${network === "mainnet" ? "mainnet" : "testnet4"})`);
   }
   if (input.co_sign && input.co_sign.role === name) throw new ApiError(400, "invalid_request", "co_sign.role: another role than this one");
   let changes: RuleChange[];
@@ -212,6 +229,7 @@ export function roleBlocksChanges(name: string, input: RoleBlocks, network: Serv
       clearProtocolPermissions: input.clear_protocol_rights || input.blocks.some((b) => PROTOCOL_KINDS.has(b.kind)),
       ...(input.agent_co_signers === undefined ? {} : { agentCoSigners: input.agent_co_signers }),
       clearBankPayout: input.clear_bank_payout,
+      clearBitcoinPermissions: input.clear_bitcoin,
       clearTypedData: input.clear_evm_signatures,
     }, BASE_SEPOLIA);
   } catch (error) {

@@ -1293,6 +1293,47 @@ paths:
           $ref: '#/components/responses/Error'
         5XX:
           $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/bitcoin-messages:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    post:
+      tags: [Owners]
+      operationId: proposeBitcoinMessage
+      summary: Sign a message with the account's Bitcoin address (BIP-322)
+      description: |
+        A proof of address: the account's native SegWit address signs a text as
+        BIP-322 says ("simple" signature), as an owner action. The owners' wallets
+        show the message itself, each line quoted. The vault computes what is
+        signed and MPC signs it. The result is read from `GET .../typed-data`:
+        the entry of `kind` `bitcoin_message` carries `bip322_signature`, which
+        any BIP-322 verifier checks against the address and the message. Needs
+        vault version 18 (`vault_outdated`). At most 4096 bytes.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [message]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                  description: Shown before the action's summary.
+                message:
+                  type: string
+                  description: The text to sign, as UTF-8.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
   /v1/accounts/{account_id}/near-transactions:
     parameters:
       - $ref: '#/components/parameters/AccountId'
@@ -3119,6 +3160,20 @@ components:
         signature:
           type: [string, 'null']
           description: 65 bytes hex, r ‖ s ‖ v with v 27 or 28.
+        kind:
+          type: string
+          enum: [typed_data, personal_message, bitcoin_message]
+          description: |
+            `typed_data`: an EIP-712 message. `personal_message`: `personal_sign`
+            (`struct_hash` is the message, `domain_separator` empty).
+            `bitcoin_message`: BIP-322 by the account's Bitcoin address (`struct_hash`
+            is the message, `digest` the BIP-143 hash the vault had signed).
+        bip322_signature:
+          type: [string, 'null']
+          description: For a signed `bitcoin_message`, the BIP-322 "simple" signature (`smp`, then the witness in base64), as BIP-322 2.0.0 writes it.
+        bip322_witness:
+          type: [string, 'null']
+          description: The same without the `smp` prefix, as verifiers written before the prefix read it.
     OwnerSolanaTransaction:
       type: object
       properties:
@@ -3845,6 +3900,22 @@ components:
                   type: string
               allowance:
                 $ref: '#/components/schemas/AllowanceKey'
+        bitcoin:
+          type: array
+          description: Addresses the role may pay in bitcoin (vault version 18).
+          items:
+            type: object
+            required: [recipients, allowance, max_fee_sats]
+            properties:
+              recipients:
+                type: array
+                items:
+                  type: string
+              allowance:
+                $ref: '#/components/schemas/AllowanceKey'
+              max_fee_sats:
+                type: string
+                description: The most one transaction may pay in network fee, in satoshis.
         near:
           type: array
           items:
@@ -4057,7 +4128,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, bank-payout, evm-call, near-call, solana-program, hyperliquid, evm-signatures]
+                enum: [payments, swap, lending, wrap, solana-transfer, near-transfer, bitcoin-transfer, bank-payout, evm-call, near-call, solana-program, hyperliquid, evm-signatures]
                 description: |
                   `evm-call`: one function of an EVM contract (`chainId`, `target`, `signature` as
                   Solidity writes it, static types only), with a check per argument in `args`:
@@ -4107,6 +4178,14 @@ components:
                   an order buys at least `minBuy` for every `perSell` sold, in base units; with
                   any, only these pairs trade. At most 32.
 
+                  `bitcoin-transfer` (vault version 18): pay the listed Bitcoin `recipients`
+                  (`address` of the server's network, any type) from the account's native SegWit
+                  address. `budget` in BTC is charged with each amount and its network fee when
+                  the vault accepts the payment and does not come back; `maxFee` (BTC, at most
+                  0.01) bounds one transaction's fee. The agent names the coins to spend and the
+                  change; the vault writes the outputs itself (the recipient, the account) and
+                  signs each coin. Agent keys made before it lack the method.
+
                   `bank-payout`: pay the account's bank payees (`POST .../bank/payees`) in euros,
                   with a required `budget` (`amount` in EUR, `periodDays`) and `maxPerPayout` (EUR,
                   at most the budget). The vault sends EURC only to the deposit address Noah gives
@@ -4144,6 +4223,10 @@ components:
             window_seconds:
               type: integer
               minimum: 60
+        clear_bitcoin:
+          type: boolean
+          default: false
+          description: The role could pay in bitcoin and the blocks no longer let it; its right is removed (vault version 18).
         clear_bank_payout:
           type: boolean
           default: false

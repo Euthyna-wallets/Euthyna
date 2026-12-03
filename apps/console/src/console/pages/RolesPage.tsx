@@ -55,6 +55,7 @@ function RoleCard({ account, role }: { account: Account; role: Role }) {
           </div>
         );
       })}
+      {(role.bitcoin ?? []).map((permission, index) => <div key={`b${index}`} className="kl-kv"><span>Bitcoin</span><b>{`${permission.recipients.length} address(es) · fee up to ${permission.max_fee_sats} sats`}</b></div>)}
       {role.solana.map((permission, index) => <div key={`s${index}`} className="kl-kv"><span>Solana · {permission.asset === "SOL" ? "SOL" : short(permission.asset, 6)}</span><b>{`${permission.recipients.length} recipient(s)`}</b></div>)}
       {role.near.map((permission, index) => <div key={`n${index}`} className="kl-kv"><span>NEAR · {NEAR_TESTNET_TOKENS.find((token) => token.accountId === permission.token)?.symbol ?? short(permission.token, 8)}</span><b>{`${permission.receivers.length} receiver(s)`}</b></div>)}
       {role.bank ? <div className="kl-kv"><span>Pays bank payees</span><b>{bankPayoutLine(role)}</b></div> : null}
@@ -100,6 +101,8 @@ export type BlockDraft =
   | { kind: "wrap"; budget: Budget }
   | { kind: "solana-transfer"; token: string | null; recipients: Array<{ address: string; label: string }>; budget: Budget }
   | { kind: "near-transfer"; token: string; receivers: Array<{ accountId: string; label: string }>; budget: Budget; maxPerTransfer: string }
+  /** Pay listed Bitcoin addresses: the budget (BTC) is charged with each amount and its network fee. */
+  | { kind: "bitcoin-transfer"; recipients: Array<{ address: string; label: string }>; budget: Budget; maxFee: string }
   /** Pay the bank payees the owners voted, in euros: the vault sends EURC only to Noah's address for that payee. */
   | { kind: "bank-payout"; budget: Budget; maxPerPayout: string }
   | ProtocolDraft
@@ -132,6 +135,8 @@ export function newBlock(kind: AddableKind): BlockDraft {
       return { kind, token: SOLANA_DEVNET.tokens.find((token) => token.symbol === "USDC")?.mint ?? null, recipients: [], budget };
     case "near-transfer":
       return { kind, token: NEAR_TESTNET_TOKENS[0]!.accountId, receivers: [], budget, maxPerTransfer: "10" };
+    case "bitcoin-transfer":
+      return { kind, recipients: [], budget: { amount: "0.01", periodDays: 7 }, maxFee: "0.0001" };
     case "bank-payout":
       return { kind, budget: { amount: "1000", periodDays: 30 }, maxPerPayout: "500" };
   }
@@ -146,6 +151,7 @@ const BLOCK_TITLES: Record<BlockDraft["kind"], string> = {
   wrap: "Wrap",
   "solana-transfer": "Pay on Solana",
   "near-transfer": "Pay on NEAR",
+  "bitcoin-transfer": "Pay in bitcoin",
   "bank-payout": "Pay bank payees",
   ...PROTOCOL_TITLES,
 };
@@ -265,6 +271,13 @@ export function BlockEditor({ block, onChange, onRemove, payees, registry = [] }
                 <input value={block.maxPerTransfer} inputMode="decimal" onChange={(event) => onChange({ ...block, maxPerTransfer: event.target.value })} />
               </Field>
             </>
+          ) : block.kind === "bitcoin-transfer" ? (
+            <>
+              <BudgetFields budget={block.budget} unit="BTC" onChange={(budget) => onChange({ ...block, budget })} />
+              <Field label="Network fee, at most per transaction (BTC)">
+                <input value={block.maxFee} inputMode="decimal" onChange={(event) => onChange({ ...block, maxFee: event.target.value })} />
+              </Field>
+            </>
           ) : block.kind === "bank-payout" ? (
             <>
               <BudgetFields budget={block.budget} unit="EUR" onChange={(budget) => onChange({ ...block, budget })} />
@@ -309,6 +322,14 @@ export function BlockEditor({ block, onChange, onRemove, payees, registry = [] }
           <Field label="Wallets it may pay (one per line: address, label)">
             <textarea rows={3} value={listText(block.recipients)} onChange={(event) => onChange({ ...block, recipients: parseList(event.target.value) })} spellCheck={false} />
           </Field>
+        ) : null}
+        {block.kind === "bitcoin-transfer" ? (
+          <>
+            <Field label="Addresses it may pay (one per line: address, label)">
+              <textarea rows={3} value={listText(block.recipients)} onChange={(event) => onChange({ ...block, recipients: parseList(event.target.value) })} spellCheck={false} />
+            </Field>
+            <span className="kl-small kl-muted">The budget is charged with each amount and its network fee when the account accepts the payment, and does not come back. Needs vault version 18.</span>
+          </>
         ) : null}
         {block.kind === "near-transfer" ? (
           <Field label="Accounts it may pay (one per line: account, label)">
@@ -359,7 +380,9 @@ export function RoleEditorPage() {
       const held = role.data ? (role.data.near_calls?.length ?? 0) + (role.data.solana_programs?.length ?? 0) + (role.data.hyperliquid ? 1 : 0) > 0 : false;
       // A bank payout right the role holds and the new blocks drop is removed too.
       const bankDropped = Boolean(role.data?.bank) && !blocks.some((block) => block.kind === "bank-payout");
-      return consoleApi.putRoleBlocks(account!.id, name, { blocks: blocks.flatMap(blockInputs), ...safeguardsInput(safeguards), ...(held ? { clear_protocol_rights: true } : {}), ...(bankDropped ? { clear_bank_payout: true } : {}) });
+      // And a Bitcoin right the new blocks drop.
+      const bitcoinDropped = Boolean(role.data?.bitcoin?.length) && !blocks.some((block) => block.kind === "bitcoin-transfer");
+      return consoleApi.putRoleBlocks(account!.id, name, { blocks: blocks.flatMap(blockInputs), ...safeguardsInput(safeguards), ...(held ? { clear_protocol_rights: true } : {}), ...(bankDropped ? { clear_bank_payout: true } : {}), ...(bitcoinDropped ? { clear_bitcoin: true } : {}) });
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["c-actions", account!.id] }),
   });

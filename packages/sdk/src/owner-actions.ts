@@ -55,8 +55,10 @@ export function personalMessage(chainId: number, message: string | Uint8Array): 
 }
 
 /** What an owner reads for a personal message: exactly the vault's (`personal_message_text`), each line quoted. */
-export function personalMessageText(message: PersonalMessage): string {
+export function personalMessageText(message: PersonalMessage, bitcoin = false): string {
   const bytes = fromBase64(message.message);
+  // Signed by the account's Bitcoin address (BIP-322, version 18) or by its EVM address (EIP-191).
+  const by = bitcoin ? "the account's Bitcoin address" : `the account's address (chain ${message.chain_id})`;
   let text: string | null;
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -65,9 +67,9 @@ export function personalMessageText(message: PersonalMessage): string {
   }
   // As Rust's `char::is_control` (Cc), a line feed apart; a byte order mark is refused as text too.
   if (text !== null && !/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\ufeff]/.test(text)) {
-    return `Sign this message with the account's address (chain ${message.chain_id}):\n${text.split("\n").map((line) => `| ${line}`).join("\n")}`;
+    return `Sign this message with ${by}:\n${text.split("\n").map((line) => `| ${line}`).join("\n")}`;
   }
-  return `Sign these bytes with the account's address (chain ${message.chain_id}): 0x${toHex(bytes)}`;
+  return `Sign these bytes with ${by}: 0x${toHex(bytes)}`;
 }
 
 export * from "./signers.js";
@@ -266,9 +268,9 @@ export function ownerActionText(input: OwnerActionInClear): string {
         for (const transaction of bitcoin.transactions) lines.push(bitcoinTransactionText(transaction));
         continue;
       }
-      if (call.method === "submit_personal_messages") {
+      if (call.method === "submit_personal_messages" || call.method === "submit_bitcoin_messages") {
         const personal = JSON.parse(args) as { messages: PersonalMessage[] };
-        for (const message of personal.messages) lines.push(personalMessageText(message));
+        for (const message of personal.messages) lines.push(personalMessageText(message, call.method === "submit_bitcoin_messages"));
         continue;
       }
       lines.push(`${call.method} ${args}`);

@@ -41,6 +41,15 @@ export function BitcoinCard({ account, canSend }: { account: Account; canSend: b
       void queryClient.invalidateQueries({ queryKey: ["c-actions", account.id] });
     },
   });
+  const [message, setMessage] = useState("");
+  const messages = useQuery({ queryKey: ["c-bitcoin-messages", account.id], queryFn: () => consoleApi.typedData(account.id), enabled: Boolean(bitcoin.data), retry: false, refetchInterval: 30_000 });
+  const prove = useMutation({
+    mutationFn: () => consoleApi.proposeBitcoinMessage(account.id, { message }),
+    onSuccess: () => {
+      setMessage("");
+      void queryClient.invalidateQueries({ queryKey: ["c-actions", account.id] });
+    },
+  });
   if (!hasEvm) return null;
   const outdated = bitcoin.error instanceof Error && bitcoin.error.message.includes("vault version 17");
   const data = bitcoin.data;
@@ -84,6 +93,38 @@ export function BitcoinCard({ account, canSend }: { account: Account; canSend: b
               </b>
             </form>
           ) : null}
+          {canSend ? (
+            <form className="kl-kv" onSubmit={(event) => { event.preventDefault(); if (message.trim()) prove.mutate(); }}>
+              <span className="kl-stack" style={{ gap: 4 }}>
+                <span>Prove the address</span>
+                <span className="kl-small kl-muted">A text the address signs (BIP-322), for whoever asks whose address it is</span>
+              </span>
+              <b className="kl-stack" style={{ gap: 6 }}>
+                <span className="kl-row">
+                  <input aria-label="Message to sign" placeholder="Message" value={message} onChange={(event) => setMessage(event.target.value)} maxLength={4096} />
+                  <Button size="small" type="submit" disabled={prove.isPending || !message.trim()}>Sign</Button>
+                </span>
+                {prove.data ? <span className="kl-small">{"Proposed: the owners sign it in Requests. "}<Link to="/requests">Open Requests</Link></span> : null}
+                <ErrorLine error={prove.error} />
+              </b>
+            </form>
+          ) : null}
+          {(messages.data?.data ?? []).filter((item) => item.kind === "bitcoin_message").map((item) => (
+            <div key={`m${item.sequence}`} className="kl-kv">
+              <span>{`Message ${item.sequence}`}</span>
+              <b className="kl-stack" style={{ gap: 4 }}>
+                {item.bip322_signature ? (
+                  <>
+                    <Verdict kind="pass">Signed</Verdict>
+                    <details className="kl-details">
+                      <summary>Signature (BIP-322)</summary>
+                      <span className="kl-code" style={{ overflowWrap: "anywhere" }}>{item.bip322_signature}</span>
+                    </details>
+                  </>
+                ) : <Verdict kind="outline">Waiting</Verdict>}
+              </b>
+            </div>
+          ))}
           {sent.data?.data.map((tx) => (
             <div key={tx.sequence} className="kl-kv">
               <span className="kl-stack" style={{ gap: 4 }}>

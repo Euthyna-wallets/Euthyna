@@ -147,6 +147,8 @@ pub struct PersonalMessage {
 }
 
 const MAX_PERSONAL_MESSAGE: usize = 4096;
+/// What a Bitcoin message carries where an EIP-712 message has its domain separator.
+pub const BIP322_MARKER: &[u8] = b"bip322";
 
 /// The EIP-191 digest of a personal message.
 pub(crate) fn personal_message_digest(message: &[u8]) -> [u8; 32] {
@@ -156,7 +158,13 @@ pub(crate) fn personal_message_digest(message: &[u8]) -> [u8; 32] {
 }
 
 /// What an owner reads for a personal message: its text when it is printable, its bytes otherwise.
-pub fn personal_message_text(chain_id: u64, message: &[u8]) -> String {
+/// `bitcoin`: signed by the account's Bitcoin address (BIP-322), not its EVM address (EIP-191).
+pub fn personal_message_text(chain_id: u64, message: &[u8], bitcoin: bool) -> String {
+    let with = if bitcoin {
+        "the account's Bitcoin address".to_owned()
+    } else {
+        format!("the account's address (chain {chain_id})")
+    };
     match std::str::from_utf8(message) {
         Ok(text)
             if text
@@ -165,15 +173,9 @@ pub fn personal_message_text(chain_id: u64, message: &[u8]) -> String {
         {
             // Each line is quoted, so that a message cannot pass for another line of the action.
             let quoted: Vec<String> = text.split('\n').map(|line| format!("| {line}")).collect();
-            format!(
-                "Sign this message with the account's address (chain {chain_id}):\n{}",
-                quoted.join("\n")
-            )
+            format!("Sign this message with {with}:\n{}", quoted.join("\n"))
         }
-        _ => format!(
-            "Sign these bytes with the account's address (chain {chain_id}): 0x{}",
-            hex::encode(message)
-        ),
+        _ => format!("Sign these bytes with {with}: 0x{}", hex::encode(message)),
     }
 }
 
@@ -615,47 +617,14 @@ impl Vault {
     /// asks to sign in with (Sign-In with Ethereum). Kept with the EIP-712 messages: `struct_hash`
     /// holds the message itself and `domain_separator` is empty.
     pub fn submit_personal_messages(&mut self, messages: Vec<PersonalMessage>) -> Vec<u64> {
-        self.assert_owner();
-        require!(
-            !messages.is_empty() && messages.len() <= MAX_TRANSACTIONS,
-            "ERR_TRANSACTION_COUNT"
-        );
-        let now = env::block_timestamp();
-        let execute_after = now.saturating_add(self.transaction_delay_ns());
-        let mut count: u64 = read(KEY_TYPED_COUNT).unwrap_or(0);
-        let mut sequences = Vec::with_capacity(messages.len());
-        for request in messages {
-            let wallet = self
-                .wallets
-                .get(&request.chain_id)
-                .unwrap_or_else(|| env::panic_str("ERR_WALLET_NOT_FOUND"));
-            require!(wallet.address.is_some(), "ERR_WALLET_NOT_DERIVED");
-            require!(
-                !request.message.0.is_empty() && request.message.0.len() <= MAX_PERSONAL_MESSAGE,
-                "ERR_MESSAGE_SIZE"
-            );
-            let digest = personal_message_digest(&request.message.0);
-            count = count.saturating_add(1);
-            write(
-                &tx_key(KEY_TYPED, count),
-                &OwnerTypedData {
-                    sequence: count,
-                    chain_id: request.chain_id,
-                    domain_separator: Base64VecU8(Vec::new()),
-                    struct_hash: request.message,
-                    digest: Base64VecU8(digest.to_vec()),
-                    state: OwnerTxState::Scheduled,
-                    execute_after_ns: U64(execute_after),
-                    expires_at_ns: U64(execute_after.saturating_add(self.rule_expiration_ns)),
-                    signature: None,
-                    signed_at_ns: None,
-                },
-            );
-            env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_SCHEDULED:{count}"));
-            sequences.push(count);
-        }
-        write(KEY_TYPED_COUNT, &count);
-        sequences
+        self.schedule_messages(messages, false)
+    }
+
+    /// Owners only (version 18): messages signed by the account's Bitcoin address, as BIP-322
+    /// "simple" signatures (a proof of address). Kept and signed as personal messages are; the
+    /// `domain_separator` of each reads `bip322`.
+    pub fn submit_bitcoin_messages(&mut self, messages: Vec<PersonalMessage>) -> Vec<u64> {
+        self.schedule_messages(messages, true)
     }
 
     pub fn get_owner_typed_data(&self, sequence: u64) -> Option<OwnerTypedData> {
@@ -964,6 +933,60 @@ impl Vault {
             "OMNIROLES_OWNER_NEAR_SIGNED:{sequence}:{}",
             bs58::encode(hash.0).into_string()
         ));
+    }
+}
+
+impl Vault {
+    fn schedule_messages(&mut self, messages: Vec<PersonalMessage>, bitcoin: bool) -> Vec<u64> {
+        self.assert_owner();
+        require!(
+            !messages.is_empty() && messages.len() <= MAX_TRANSACTIONS,
+            "ERR_TRANSACTION_COUNT"
+        );
+        let now = env::block_timestamp();
+        let execute_after = now.saturating_add(self.transaction_delay_ns());
+        let mut count: u64 = read(KEY_TYPED_COUNT).unwrap_or(0);
+        let mut sequences = Vec::with_capacity(messages.len());
+        for request in messages {
+            let wallet = self
+                .wallets
+                .get(&request.chain_id)
+                .unwrap_or_else(|| env::panic_str("ERR_WALLET_NOT_FOUND"));
+            require!(wallet.address.is_some(), "ERR_WALLET_NOT_DERIVED");
+            require!(
+                !request.message.0.is_empty() && request.message.0.len() <= MAX_PERSONAL_MESSAGE,
+                "ERR_MESSAGE_SIZE"
+            );
+            let (digest, marker) = if bitcoin {
+                let (_, key_hash, _) = self.bitcoin_key(request.chain_id);
+                (
+                    crate::bitcoin::message_digest(&key_hash, &request.message.0),
+                    BIP322_MARKER.to_vec(),
+                )
+            } else {
+                (personal_message_digest(&request.message.0), Vec::new())
+            };
+            count = count.saturating_add(1);
+            write(
+                &tx_key(KEY_TYPED, count),
+                &OwnerTypedData {
+                    sequence: count,
+                    chain_id: request.chain_id,
+                    domain_separator: Base64VecU8(marker),
+                    struct_hash: request.message,
+                    digest: Base64VecU8(digest.to_vec()),
+                    state: OwnerTxState::Scheduled,
+                    execute_after_ns: U64(execute_after),
+                    expires_at_ns: U64(execute_after.saturating_add(self.rule_expiration_ns)),
+                    signature: None,
+                    signed_at_ns: None,
+                },
+            );
+            env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_SCHEDULED:{count}"));
+            sequences.push(count);
+        }
+        write(KEY_TYPED_COUNT, &count);
+        sequences
     }
 }
 
@@ -1355,11 +1378,11 @@ mod tests {
             "86acfc27e1191c5a8f922becdddccafb4e7639c9c06d7c9c1643b3bb01669cb9"
         );
         assert_eq!(
-            personal_message_text(8453, b"hello\nAction 00, valid until 1 ns"),
+            personal_message_text(8453, b"hello\nAction 00, valid until 1 ns", false),
             "Sign this message with the account's address (chain 8453):\n| hello\n| Action 00, valid until 1 ns"
         );
         assert_eq!(
-            personal_message_text(1, &[0xff, 0x00]),
+            personal_message_text(1, &[0xff, 0x00], false),
             "Sign these bytes with the account's address (chain 1): 0xff00"
         );
     }

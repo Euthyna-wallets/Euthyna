@@ -22,17 +22,18 @@ function useProposal(accountId: string | undefined) {
 
 type Destination = "evm" | "solana" | "near" | "bank";
 
-/** Payees as people read them: one name, its destinations. EVM payees are the account's list on its vault; Solana and NEAR ones are named in the roles that pay them. */
-export function payeeGroups(evm: Payee[], roles: Role[]): Array<{ name: string; destinations: Array<{ kind: "EVM" | "Solana" | "NEAR"; address: string; via: string | null }> }> {
-  const groups = new Map<string, Array<{ kind: "EVM" | "Solana" | "NEAR"; address: string; via: string | null }>>();
+/** Payees as people read them: one name, its destinations. EVM payees are the account's list on its vault; Solana, NEAR and Bitcoin ones are named in the roles that pay them. */
+export function payeeGroups(evm: Payee[], roles: Role[]): Array<{ name: string; destinations: Array<{ kind: "EVM" | "Solana" | "NEAR" | "Bitcoin"; address: string; via: string | null }> }> {
+  const groups = new Map<string, Array<{ kind: "EVM" | "Solana" | "NEAR" | "Bitcoin"; address: string; via: string | null }>>();
   for (const payee of evm) groups.set(payee.label, [...(groups.get(payee.label) ?? []), { kind: "EVM", address: payee.address, via: null }]);
-  const byRole = new Map<string, { kind: "Solana" | "NEAR"; roles: string[] }>();
+  const byRole = new Map<string, { kind: "Solana" | "NEAR" | "Bitcoin"; roles: string[] }>();
   for (const role of roles) {
     for (const rule of role.solana) for (const recipient of rule.recipients) byRole.set(recipient, { kind: "Solana", roles: [...(byRole.get(recipient)?.roles ?? []), role.name] });
     for (const rule of role.near) for (const receiver of rule.receivers) byRole.set(receiver, { kind: "NEAR", roles: [...(byRole.get(receiver)?.roles ?? []), role.name] });
+    for (const rule of role.bitcoin ?? []) for (const recipient of rule.recipients) byRole.set(recipient, { kind: "Bitcoin", roles: [...(byRole.get(recipient)?.roles ?? []), role.name] });
   }
   const named = [...groups.entries()].map(([name, destinations]) => ({ name, destinations }));
-  // A Solana or NEAR recipient has no name on chain: it is shown by its network.
+  // A Solana, NEAR or Bitcoin recipient has no name on chain: it is shown by its network.
   const unnamed = [...byRole.entries()].map(([address, entry]) => ({ name: `${entry.kind} wallet`, destinations: [{ kind: entry.kind, address, via: [...new Set(entry.roles)].join(", ") }] }));
   return [...named, ...unnamed];
 }

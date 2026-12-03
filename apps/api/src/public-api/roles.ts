@@ -30,6 +30,8 @@ export interface RoleView {
   }[];
   evm: { network: string; target: string; function: string | null; allow_value: boolean; conditions: unknown[] }[];
   solana: { asset: string; recipients: string[]; allowance: string }[];
+  /** Addresses the role may pay in bitcoin (vault version 18). */
+  bitcoin: { recipients: string[]; allowance: string; max_fee_sats: string }[];
   near: { token: string; receivers: string[]; allowance: string; min_per_transfer: string; max_per_transfer: string }[];
   bank: { allowance: string; max_per_payout: string } | null;
   /** NEAR contract calls, as the vault holds them (charge allowances in hex). Empty on vaults before protocol roles. */
@@ -88,6 +90,7 @@ type ChainMembership = {
 };
 type ChainAllowance = { balance: string; refill: string; max_refill: string; period_ns: number | string; reserved: string };
 type ChainSolana = { asset: "Sol" | { Spl: { mint: Bytes } }; recipients: Bytes[]; allowance: Bytes };
+type ChainBitcoin = { recipients: string[]; allowance: Bytes; max_fee: string };
 type ChainNear = { token: string; receivers: string[]; allowance: Bytes; min_per_transfer: string; max_per_transfer: string };
 type ChainBank = { allowance: Bytes; max_per_payout: string };
 type ChainNearCall = { contract: string; method: string; conditions: unknown[]; max_deposit: string; max_gas_tgas: number; charge: { allowance: Bytes; from: unknown } | null };
@@ -197,7 +200,7 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
   if (!role) return null;
   // A vault before protocol roles has none of these views: read as none.
   const optional = <T>(method: string, none: T) => view<T>(vault, method, { role: name }).catch(() => none);
-  const [memberships, solana, near, bank, nearCalls, solanaPrograms, hyperliquid, agentCoSigners, typedData] = await Promise.all([
+  const [memberships, solana, near, bank, nearCalls, solanaPrograms, hyperliquid, agentCoSigners, typedData, bitcoin] = await Promise.all([
     Promise.all([...members].sort().map((member) => view<ChainMembership | null>(vault, "get_membership", { role: name, member }))),
     view<ChainSolana[]>(vault, "get_solana_permissions", { role: name }),
     view<ChainNear[]>(vault, "get_near_permissions", { role: name }),
@@ -207,6 +210,7 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
     optional<ChainHyperliquid | null>("get_hyperliquid_permission", null),
     optional<boolean>("get_agent_cosigners", false),
     optional<ChainTypedData | null>("get_typed_data_permission", null),
+    optional<ChainBitcoin[]>("get_bitcoin_permissions", []),
   ]);
   const config = role.config;
 
@@ -216,7 +220,7 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
       if (ALLOWANCE_OPERATORS.has(condition.operator) && /^0x[0-9a-fA-F]{64}$/.test(condition.compValue)) keys.add(condition.compValue.toLowerCase());
     }
   }
-  for (const permission of [...solana, ...near]) keys.add(hex(permission.allowance));
+  for (const permission of [...solana, ...near, ...bitcoin]) keys.add(hex(permission.allowance));
   for (const permission of [...nearCalls, ...solanaPrograms]) if (permission.charge) keys.add(hex(permission.charge.allowance));
   for (const key of [hyperliquid?.notional_allowance, hyperliquid?.transfer_allowance]) if (key) keys.add(hex(key));
   for (const token of typedData?.tokens ?? []) keys.add(hex(token.allowance));
@@ -257,6 +261,7 @@ export async function readRole(view: VaultView, vault: string, name: string, mem
       recipients: permission.recipients.map(base58),
       allowance: hex(permission.allowance),
     })),
+    bitcoin: bitcoin.map((permission) => ({ recipients: permission.recipients, allowance: hex(permission.allowance), max_fee_sats: permission.max_fee })),
     near: near.map((permission) => ({
       token: permission.token,
       receivers: permission.receivers,

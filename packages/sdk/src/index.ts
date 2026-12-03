@@ -34,7 +34,12 @@ export const AGENT_FUNCTION_CALL_METHODS = [
   "release_solana_program_unconfirmed",
   "execute_hyperliquid",
   "sign_typed_data",
+  "execute_bitcoin",
+  "start_owner_bitcoin_input",
 ] as const;
+
+/** Methods Bitcoin-payment roles add (vault version 18): the payment, and the signature of each of its coins (open to anyone). */
+export const BITCOIN_AGENT_METHODS = ["execute_bitcoin", "start_owner_bitcoin_input"] as const;
 
 /** Method EVM-signature roles add (Permit2 approvals, CoW orders: vault version 12). */
 export const TYPED_AGENT_METHODS = ["sign_typed_data"] as const;
@@ -58,10 +63,11 @@ const without = (...groups: ReadonlyArray<readonly string[]>) =>
   AGENT_FUNCTION_CALL_METHODS.filter((method) => !groups.some((group) => group.includes(method)));
 export const AGENT_METHOD_GENERATIONS: ReadonlyArray<readonly string[]> = [
   AGENT_FUNCTION_CALL_METHODS,
-  without(TYPED_AGENT_METHODS),
-  without(TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS),
-  without(TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS),
-  without(TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS, NEAR_AGENT_METHODS),
+  without(BITCOIN_AGENT_METHODS),
+  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS),
+  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS),
+  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS),
+  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS, NEAR_AGENT_METHODS),
 ];
 
 export const AGENT_GAS = {
@@ -823,5 +829,6 @@ export class NearVaultGateway implements VaultGateway {
 export { OnchainAgentClient, publicRpc, heldStatus, type HeldStatus } from "./onchain.js";
 export { relayedCall, callOutcome, type DelegateRelay, type RelayOutcome } from "./meta-tx.js";
 export * from "./solana.js";
+export * from "./bitcoin.js";
 export * from "./market.js";
 export * from "./sealed-orders.js";
