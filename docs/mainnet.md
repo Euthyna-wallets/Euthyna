@@ -12,8 +12,13 @@ testnet ones, selected by `NEAR_NETWORK_ID=mainnet`, and are covered by unit tes
 | Chains MPC attests (`get_available_foreign_chains`) | Solana, Base, Bnb, Arbitrum, Polygon, Avalanche, and others. **Not Ethereum, not Bitcoin** |
 | Base tokens and routers | USDC, EURC, WETH, SwapRouter02, Uniswap V2 router: addresses from Circle's and Uniswap's documentation, read back on Base (symbol, decimals, WETH9, factory) |
 
-Ethereum is not attested by MPC: owners' transactions work there, agents' operations do not
-settle. It was already so on Sepolia.
+Ethereum is not attested by MPC. From vault version 16 the vault settles there on Euthyna's
+attestation (`settle_attested`): the worker signs that the transaction the vault signed was mined,
+with `ATTESTER_PRIVATE_KEY`, and the vault checks it against the key Nomos names
+(`set_attester_key`, owner only). It never returns a budget: a wrong attestation frees a wallet too
+early, nothing else, and `release_unconfirmed` (6 h) still works without it. Mainnet's Nomos must be
+deployed from the current `contracts/res/nomos.wasm` (the first testnet one has no `attester_key`,
+hence `euthyna-attester.testnet` there), and its owner sets the key once.
 
 ## What the server does differently on mainnet
 
@@ -61,6 +66,7 @@ Costs are paid by the operator.
    DAO_FACTORY_ID=sputnik-dao.near
    BASE_RPC_URL=…            ETHEREUM_RPC_URL=…         SOLANA_RPC_URL=…
    OMNIROLES_RULE_DELAY_SECONDS=86400
+   ATTESTER_PRIVATE_KEY=…    (Ed25519 seed, hex; its public key goes to Nomos)
    BASE_GAS_TANK_PRIVATE_KEY=…   (optional)
    ```
 
