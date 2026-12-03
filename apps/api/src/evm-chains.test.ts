@@ -21,7 +21,7 @@ describe("the chains a server serves", () => {
     expect(chains.evmExplorer(84532)).toBe("https://sepolia.basescan.org");
   });
 
-  it("are Base and Ethereum on mainnet, with Circle's tokens, and no delegated mode until the executor is deployed there", async () => {
+  it("are Base and Ethereum on mainnet, with Circle's tokens and the executor deployed there", async () => {
     const chains = await load("mainnet");
     expect([chains.SERVER_NET, chains.BASE_CHAIN_ID, chains.ETHEREUM_CHAIN_ID]).toEqual(["mainnet", 8453, 1]);
     expect(chains.BASE_PROFILE.chainId).toBe(8453);
@@ -30,7 +30,7 @@ describe("the chains a server serves", () => {
       WETH: "0x4200000000000000000000000000000000000006",
       EURC: "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42",
     });
-    expect(chains.BASE_EXECUTOR).toBeNull();
+    expect(chains.BASE_EXECUTOR).toBe("0xad20b890eabbf6087bde1deea68dba7201d3ac22");
     expect(chains.VIEM_CHAINS[chains.BASE_CHAIN_ID]!.name).toBe("Base");
     expect(chains.nearExplorer()).toBe("https://nearblocks.io");
   });

@@ -377,7 +377,12 @@ export const baseProfile = (network: "mainnet" | "testnet"): ChainProfile => (ne
  * EuthynaExecutor by chain: what a wallet delegates to in delegated mode. A chain without an entry
  * has no delegated mode (the executor is not deployed there).
  */
-export const EUTHYNA_EXECUTORS: Record<number, Hex> = { 84532: EUTHYNA_EXECUTOR };
+export const EUTHYNA_EXECUTORS: Record<number, Hex> = {
+  84532: EUTHYNA_EXECUTOR,
+  // Base, deployed on 3 December 2026 through the deterministic deployment proxy (transaction
+  // 0x5b1539da…8540a2): the same runtime code as Base Sepolia's, byte for byte.
+  8453: "0xad20b890eabbf6087bde1deea68dba7201d3ac22",
+};
 
 export const SELECTORS = {
   transfer: "0xa9059cbb",
