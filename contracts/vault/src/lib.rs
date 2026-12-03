@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 pub mod agent_quota;
 pub mod bank;
+pub mod bitcoin;
 mod conditions;
 mod evm;
 mod foreign;

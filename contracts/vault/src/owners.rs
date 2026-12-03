@@ -39,8 +39,9 @@ const MAX_CALLS_TGAS: u64 = 250;
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
-const OWNER_METHODS: [&str; 17] = [
+const OWNER_METHODS: [&str; 18] = [
     "submit_personal_messages",
+    "submit_bitcoin_transactions",
     "submit_known_typed_data",
     "suspend_member",
     "revoke_typed_data",
@@ -221,6 +222,20 @@ pub(crate) fn action_text(
                             message.chain_id,
                             &message.message.0,
                         ));
+                    }
+                    continue;
+                }
+                // A Bitcoin transaction reads as where each amount goes (version 17).
+                if call.method == "submit_bitcoin_transactions" {
+                    #[derive(near_sdk::serde::Deserialize)]
+                    #[serde(crate = "near_sdk::serde")]
+                    struct Bitcoin {
+                        transactions: Vec<crate::bitcoin::BitcoinTransactionRequest>,
+                    }
+                    let bitcoin: Bitcoin = near_sdk::serde_json::from_str(args)
+                        .unwrap_or_else(|_| env::panic_str("ERR_ARGS"));
+                    for transaction in &bitcoin.transactions {
+                        lines.push(crate::bitcoin::bitcoin_transaction_text(transaction));
                     }
                     continue;
                 }
