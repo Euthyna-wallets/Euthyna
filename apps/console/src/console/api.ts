@@ -39,7 +39,7 @@ export type Account = {
 };
 
 type OwnerTransaction = { sequence: number; state: "scheduled" | "signing" | "signed"; execute_after: string; expires_at: string; signed_at: string | null; signed_transaction: string | null };
-export type OwnerTypedData = { sequence: number; state: "scheduled" | "signing" | "signed"; chain_id: number; digest: string; signature: string | null };
+export type OwnerTypedData = { sequence: number; state: "scheduled" | "signing" | "signed"; chain_id: number; digest: string; signature: string | null; kind?: "typed_data" | "personal_message" | "bitcoin_message"; bip322_signature?: string | null };
 export type OwnerSolanaTransaction = OwnerTransaction & { message: string; signature: string | null };
 export type OwnerNearTransaction = OwnerTransaction & { receiver_id: string; actions: NearTransactionInput["actions"]; nonce: string | null; hash: string | null };
 
@@ -246,6 +246,9 @@ export const consoleApi = {
   /** The account's bitcoin (vault version 17): address, balance, and a send as an owner action. */
   bitcoin: (accountId: string) => call<Bitcoin>(`/accounts/${enc(accountId)}/bitcoin`),
   bitcoinTransactions: (accountId: string) => call<{ data: BitcoinTransaction[] }>(`/accounts/${enc(accountId)}/bitcoin-transactions?limit=5`),
+  /** A message the account's Bitcoin address signs (BIP-322), as an owner action (vault version 18). */
+  proposeBitcoinMessage: (accountId: string, body: { title?: string; message: string }) =>
+    call<Action>(`/accounts/${enc(accountId)}/bitcoin-messages`, { method: "POST", body: json(body), idempotent: true }),
   proposeBitcoinTransaction: (accountId: string, body: { title?: string; payments: Array<{ to: string; amount_sats: string }>; fee_rate?: number }) =>
     call<Action>(`/accounts/${enc(accountId)}/bitcoin-transactions`, { method: "POST", body: json(body), idempotent: true }),
   typedData: (accountId: string) => call<{ data: OwnerTypedData[] }>(`/accounts/${enc(accountId)}/typed-data?limit=20`),

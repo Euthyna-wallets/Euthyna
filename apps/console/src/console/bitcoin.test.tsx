@@ -81,6 +81,26 @@ describe("BitcoinCard", () => {
     expect(posted?.body).toEqual({ payments: [{ to: "tb1qpayee000000000", amount_sats: "50000" }] });
   });
 
+  it("proposes a message for the address to sign, and shows its BIP-322 signature once signed", async () => {
+    const calls = stubFetch({
+      [`GET ${BASE}/bitcoin`]: { body: { network: "bitcoin-testnet4", address: ADDRESS, balance_sats: "0", unconfirmed_sats: "0", coins: 0 } },
+      [`GET ${BASE}/typed-data`]: { body: { data: [
+        { sequence: 7, state: "signed", kind: "bitcoin_message", bip322_signature: "smpAkcwRAIg" },
+        { sequence: 6, state: "signed", kind: "personal_message" },
+        { sequence: 5, state: "scheduled", kind: "bitcoin_message", bip322_signature: null },
+      ], next_cursor: null } },
+      [`POST ${BASE}/bitcoin-messages`]: { status: 202, body: { id: "act2", status: "awaiting_signatures", summary: "Sign", threshold: 1 } },
+    });
+    wrap(<BitcoinCard account={account} canSend />);
+    await screen.findByText("smpAkcwRAIg");
+    expect(screen.getByText("Message 5")).toBeTruthy();
+    // A personal_sign message is not a Bitcoin one.
+    expect(screen.queryByText("Message 6")).toBeNull();
+    fireEvent.change(screen.getByLabelText("Message to sign"), { target: { value: "Proof of address for Acme" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toEqual({ message: "Proof of address for Acme" }));
+  });
+
   it("says what is missing on an older vault, and shows no form to who cannot propose", async () => {
     stubFetch({ [`GET ${BASE}/bitcoin`]: { status: 409, body: { error: { code: "vault_outdated", message: "Bitcoin needs vault version 17: move the account to the latest version first" } } } });
     wrap(<BitcoinCard account={account} canSend />);
