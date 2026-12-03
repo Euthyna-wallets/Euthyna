@@ -41,8 +41,14 @@ Costs are paid by the operator.
    `86kQkbibScqEajp64YJ95nh8uEDhTeZ3JKr57FdPfUZx` (version 15, sha256 `697acbba…`): the build is
    reproducible, so the testnet and mainnet versions are the same bytes. Publishing costs the
    storage of 1.4 MB as a global contract: about 140 NEAR on testnet.
-3. **Executor** (optional, for delegated mode). Deploy `contracts/evm/executor` on Base, verify it,
-   add its address to `EUTHYNA_EXECUTORS[8453]`, release.
+3. **Executor** (optional, for delegated mode). One transaction, about 985,000 gas on Base:
+   `RPC_URL=<base> DEPLOYER_KEY=0x… tsx apps/api/scripts/deploy-executor.mts contracts/evm/executor/creation.hex`.
+   It goes through the deterministic deployment proxy (CREATE2), so the address is
+   `0xAD20b890eABbF6087Bde1deEa68DbA7201D3Ac22` on every chain, and any funded key can send it.
+   `creation.hex` is the creation code of `contracts/evm/executor` (solc 0.8.38, as foundry.toml);
+   its runtime code is byte for byte the executor tested on Base Sepolia (`0x76bb…75ed`). Done on
+   Base Sepolia on 3 December 2026 from an account's own wallet: same address, same code.
+   Then add the address to `EUTHYNA_EXECUTORS[8453]` and release.
 4. **Endpoints.** Paid RPC for NEAR, Base, Ethereum and Solana (docs/rpc.md).
 5. **Server.** New Fly apps and PostgreSQL. Secrets:
 
