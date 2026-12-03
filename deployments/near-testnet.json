@@ -375,6 +375,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
     "changes": ["The owners send bitcoin from the native SegWit address of the account's EVM key: submit_bitcoin_transactions, one MPC signature per input (BIP-143)"]
   },
+  "vault_v18": {
+    "observed_at": "2026-12-03T15:30:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "4w5dvhDHEjEyEqK3ny99d1nqMJaUmrZ2BL4LqtnDf1Pn",
+    "version": 18,
+    "wasm_size": 1453007,
+    "sha256_hex": "3a6daaca2370218e0c98e5c0b2ad4607fc473df3b15fe33b2f8a84947bf3b4b9",
+    "source_commit": "140885cee697caa9a7b0dd364be89ab950a7946e",
+    "publish_tx": "BuvcW9ExKCn7EVQEa3AyTM4ahomhoqmFmFtsj8it6vMj",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), ABI not embedded (contracts/res/vault_abi.json, from cargo near abi at the same commit)",
+    "changes": ["execute_bitcoin: a role pays listed Bitcoin addresses from a budget in satoshis, the vault writes the outputs", "submit_bitcoin_messages: BIP-322 simple signatures by the account's Bitcoin address", "25,809 bytes smaller than version 17"]
+  },
   "attester_registry": {
     "observed_at": "2026-12-03T08:00:00Z",
     "account": "euthyna-attester.testnet",
