@@ -4,7 +4,7 @@ import { hashTypedData, sha256 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 
-import { checkSignRequest, describeOwnerAction, ownerActionText, ownerChallenge, personalMessage, personalMessageText, ownerVetoChallenge, recoveryChallenge, type MultisigAction } from "./owner-actions.js";
+import { bitcoinTransactionText, checkSignRequest, describeOwnerAction, ownerActionText, ownerChallenge, personalMessage, personalMessageText, ownerVetoChallenge, recoveryChallenge, type MultisigAction } from "./owner-actions.js";
 import {
   androidPasskeySigner,
   canonicalSigner,
@@ -141,6 +141,34 @@ describe("approvals, checked as the vault checks them", () => {
     expect(verifyApproval(assertion(`android:apk-key-hash:${toBase64Url(new Uint8Array(32).fill(0xac))}`), challenge, vault)).toBe(false);
     // The web-only signer of the same key refuses the app's origin.
     expect(verifyApproval({ ...assertion(`android:apk-key-hash:${hash}`), public_key: passkey }, challenge, vault)).toBe(false);
+  });
+
+  it("a Bitcoin transaction reads as the vault writes it", () => {
+    // The vector of contracts/vault/src/bitcoin.rs.
+    const request = {
+      chain_id: 84532,
+      inputs: [{ txid: `${"aa".repeat(31)}01`, vout: 0, value: "150000" }, { txid: `${"bb".repeat(31)}02`, vout: 3, value: "50000" }],
+      outputs: [
+        { address: "tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh", value: "100000" },
+        { address: "tb1pngylwuvf9ud79em6cvp0lzx48t7ujn36670kdfsxt08ngvmc59xsuh0yev", value: "30000" },
+        { address: "mmVEKH61BZbLbnVEmk9VmojreB4G4PmBPd", value: "20000" },
+        { address: "2Mz13zXi614NdVTDQctKzDi2Bezm6ip3x74", value: "10000" },
+        { address: "tb1q50rtrmj2f8vl9tem8qpfw36ylw5jg9j20l03x8", value: "38000" },
+      ],
+    };
+    const text = [
+      "Send bitcoin from the account:",
+      "- 0.00100000 BTC to tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh",
+      "- 0.00030000 BTC to tb1pngylwuvf9ud79em6cvp0lzx48t7ujn36670kdfsxt08ngvmc59xsuh0yev",
+      "- 0.00020000 BTC to mmVEKH61BZbLbnVEmk9VmojreB4G4PmBPd",
+      "- 0.00010000 BTC to 2Mz13zXi614NdVTDQctKzDi2Bezm6ip3x74",
+      "- 0.00038000 BTC to tb1q50rtrmj2f8vl9tem8qpfw36ylw5jg9j20l03x8",
+      "Network fee 0.00002000 BTC, from 2 coins worth 0.00200000 BTC",
+    ].join("\n");
+    expect(bitcoinTransactionText(request)).toBe(text);
+    const args = Buffer.from(JSON.stringify({ transactions: [request] })).toString("base64");
+    const action = ownerActionText({ vault, action_id: "00".repeat(32), expires_at_ns: "1", action: { Calls: { calls: [{ method: "submit_bitcoin_transactions", args, gas_tgas: 100 }] } } });
+    expect(action.split("\n").slice(1, 8).join("\n")).toBe(text);
   });
 
   it("a personal message reads as the vault writes it, each line quoted", () => {

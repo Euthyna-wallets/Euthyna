@@ -126,8 +126,39 @@ describe("owners' Solana and NEAR transactions", () => {
     expect(await owner.follow("old.testnet")).toEqual({ hashes: [], nextDueNs: [] });
     // Right after an upgrade the next pass must see the new methods: nothing is remembered.
     await owner.follow("old.testnet");
-    // Five lists a pass: Solana, NEAR, typed data, held operations, CoW cancellations.
-    expect(reads).toBe(10);
+    // Six lists a pass: Solana, NEAR, typed data, held operations, Bitcoin, CoW cancellations.
+    expect(reads).toBe(12);
+  });
+
+  it("has each input of a Bitcoin transaction signed, then broadcasts it once", async () => {
+    const tx = { sequence: 1, state: "Scheduled", execute_after_ns: String(BigInt(NOW - 1_000) * 1_000_000n), expires_at_ns: String(BigInt(NOW + 3_600_000) * 1_000_000n), signatures: [null, "c2ln"] as Array<string | null>, asked_at_ns: ["0", "0"], signed_transaction: null as string | null, txid: null as string | null };
+    const started: unknown[] = [];
+    const near = {
+      viewFunction: async (_vault: string, method: string) => (method === "list_owner_bitcoin_transactions" ? [tx] : []),
+      callFunction: async (_vault: string, method: string, args: unknown) => { started.push([method, args]); return "hash"; },
+      proxyRpc: async () => undefined,
+    };
+    const sent: string[] = [];
+    let known = false;
+    const bitcoin = { utxos: async () => [], feeRate: async () => 1, status: async () => ({ known, confirmed: false }), broadcast: async (raw: string) => { sent.push(raw); known = true; return "id"; } };
+    const owner = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW, undefined, bitcoin);
+    // Only the input without a signature is sent to MPC.
+    await owner.follow("v.testnet");
+    expect(started).toEqual([["start_owner_bitcoin_input", { sequence: 1, index: 0 }]]);
+    // Asked a moment ago: not again.
+    tx.state = "Signing";
+    tx.asked_at_ns = [String(BigInt(NOW - 10_000) * 1_000_000n), "0"];
+    await owner.follow("v.testnet");
+    expect(started).toHaveLength(1);
+    // Signed: broadcast once, as hex.
+    Object.assign(tx, { state: "Signed", signatures: ["YQ==", "c2ln"], signed_transaction: Buffer.from("0200", "hex").toString("base64"), txid: "ab".repeat(32) });
+    await owner.follow("v.testnet");
+    await owner.follow("v.testnet");
+    expect(sent).toEqual(["0200"]);
+    // After a restart the network already knows it: nothing is sent again.
+    const again = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW, undefined, bitcoin);
+    await again.follow("v.testnet");
+    expect(sent).toHaveLength(1);
   });
 
   it("does not hide an RPC failure as an old version", async () => {

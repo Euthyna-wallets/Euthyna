@@ -471,6 +471,14 @@ impl Vault {
         ))
     }
 
+    /// The script an address pays to on this vault's network (hex), or nothing when the vault
+    /// would refuse the address.
+    pub fn bitcoin_script(&self, address: String) -> Option<String> {
+        script_of(&address, self.settlement_config.mainnet)
+            .ok()
+            .map(hex::encode)
+    }
+
     /// Owners only: Bitcoin transactions spending the account's coins. Each input is one of the
     /// account's own native SegWit coins; the fee is what the inputs hold beyond the outputs.
     pub fn submit_bitcoin_transactions(

@@ -135,6 +135,8 @@ const schema = z.object({
   /** Solana RPC for the company's Solana wallet (devnet on testnet). */
   /** Comma separated, best first; on testnet the public devnet endpoints follow. */
   SOLANA_RPC_URL: z.string().min(1).default("https://api.devnet.solana.com"),
+  /** An Esplora API (mempool.space, Blockstream) for the owners' Bitcoin sends: testnet4 unless told otherwise; named explicitly on mainnet. */
+  BITCOIN_API_URL: z.string().url().default("https://mempool.space/testnet4/api"),
   /**
    * Euthyna pays Solana fees: its tank tops a company wallet up before an agent's transfer.
    * The tank key is this secret (base58), else derived from NEAR_RELAYER_PRIVATE_KEY.
@@ -278,6 +280,7 @@ export function loadEnv(input: NodeJS.ProcessEnv = process.env): Env {
     // Mainnet never runs on a built-in or testnet endpoint: each chain is configured (docs/rpc.md).
     if (/testnet/.test(parsed.NEAR_RPC_URL) || input.NEAR_RPC_URL === undefined) throw new Error("NEAR_RPC_URL must name a mainnet endpoint on mainnet");
     if (input.SOLANA_RPC_URL === undefined || /devnet/.test(parsed.SOLANA_RPC_URL)) throw new Error("SOLANA_RPC_URL must name mainnet endpoints on mainnet");
+    if (input.BITCOIN_API_URL === undefined || /testnet|signet/i.test(parsed.BITCOIN_API_URL)) throw new Error("BITCOIN_API_URL must name a mainnet Esplora API on mainnet");
     if (!parsed.BASE_RPC_URL || /sepolia|testnet/i.test(parsed.BASE_RPC_URL)) throw new Error("BASE_RPC_URL must name Base mainnet endpoints on mainnet");
     if (!parsed.ETHEREUM_RPC_URL || /sepolia|testnet/i.test(parsed.ETHEREUM_RPC_URL)) throw new Error("ETHEREUM_RPC_URL must name Ethereum mainnet endpoints on mainnet");
     // The rest of the server reads one name per chain: on mainnet it holds the mainnet endpoints.
