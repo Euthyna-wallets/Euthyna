@@ -8,6 +8,7 @@ import { consoleApi, type Account, type VaultVersion } from "../api.js";
 import { PersonName } from "../people.js";
 import { Address, Button, Card, Empty, ErrorLine, Loading, PageHead, Verdict, duration, networkName, when } from "../ui.js";
 import { BankCard } from "./BankCard.js";
+import { BitcoinCard } from "./BitcoinCard.js";
 
 function status(account: Account) {
   return account.status === "active" ? <Verdict kind="pass">Active</Verdict> : account.status === "paused" ? <Verdict kind="deny">Paused</Verdict> : <Verdict kind="outline">{account.status}</Verdict>;
@@ -204,6 +205,7 @@ export function AccountPage() {
             <DappsCard account={data} />
           </Card>
         ) : null}
+        <BitcoinCard account={data} canSend={multisig} />
         <BankCard account={data} />
         <Card title={`Roles · ${roles.data?.data.length ?? "…"}`}>
           {roles.data?.data.length ? roles.data.data.map((role) => (

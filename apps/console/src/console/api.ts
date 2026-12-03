@@ -128,6 +128,8 @@ export type AccountOwnerProof =
 export type AccountSetup = { networks: string[]; kit?: { id: string; profile: string; parameters: Record<string, unknown> } };
 
 /** A vault version published on Nomos, newest first, numbered from 1. */
+export type Bitcoin = { network: "bitcoin" | "bitcoin-testnet4"; address: string; balance_sats: string; unconfirmed_sats: string; coins: number };
+export type BitcoinTransaction = { sequence: number; state: "scheduled" | "signing" | "signed"; outputs: Array<{ address: string; value: string }>; fee_sats: string; inputs: number; inputs_signed: number; txid: string | null; signed_transaction: string | null; execute_after: string; expires_at: string };
 export type VaultVersion = { number: number; code_hash: string; size: number; notes: string; published_at: string };
 
 export type Kit = { id: string; name: string; description: string; networks: string[]; roles: { name: string; summary: string }[]; parameters: Record<string, unknown> };
@@ -238,6 +240,11 @@ export const consoleApi = {
   /** What an EVM dApp asks with `personal_sign`, as an owner action (vault version 15). */
   proposePersonalMessage: (accountId: string, body: { title?: string; message: string; chain_id?: number }) =>
     call<Action>(`/accounts/${enc(accountId)}/personal-messages`, { method: "POST", body: json(body), idempotent: true }),
+  /** The account's bitcoin (vault version 17): address, balance, and a send as an owner action. */
+  bitcoin: (accountId: string) => call<Bitcoin>(`/accounts/${enc(accountId)}/bitcoin`),
+  bitcoinTransactions: (accountId: string) => call<{ data: BitcoinTransaction[] }>(`/accounts/${enc(accountId)}/bitcoin-transactions?limit=5`),
+  proposeBitcoinTransaction: (accountId: string, body: { title?: string; payments: Array<{ to: string; amount_sats: string }>; fee_rate?: number }) =>
+    call<Action>(`/accounts/${enc(accountId)}/bitcoin-transactions`, { method: "POST", body: json(body), idempotent: true }),
   typedData: (accountId: string) => call<{ data: OwnerTypedData[] }>(`/accounts/${enc(accountId)}/typed-data?limit=20`),
   /** What a NEAR dApp asks the account's NEAR address for apps to sign, as an owner action. */
   proposeNearTransactions: (accountId: string, body: { title?: string; transactions: NearTransactionInput[] }) =>
