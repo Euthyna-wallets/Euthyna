@@ -21,7 +21,7 @@ const KEY_TX: &[u8] = b"own:b:";
 const MAX_INPUTS: usize = 8;
 const MAX_OUTPUTS: usize = 8;
 /// The most a transaction may pay in fee: 0.01 BTC. A fee above it is a mistake.
-const MAX_FEE_SATS: u64 = 1_000_000;
+pub(crate) const MAX_FEE_SATS: u64 = 1_000_000;
 /// The least an output may hold (below it the network does not relay it).
 const DUST_SATS: u64 = 294;
 /// 21 million bitcoin, in satoshis.
@@ -343,6 +343,69 @@ pub(crate) fn sighashes(
         })
         .collect())
 }
+/// What MPC signs for a message by the account's address: the BIP-322 "simple" signature hash for
+/// a native SegWit address. BIP-322 has the key sign a transaction that cannot be mined
+/// (`to_sign`), spending another (`to_spend`) that commits to the message and the address.
+pub(crate) fn message_digest(key_hash: &[u8; 20], message: &[u8]) -> [u8; 32] {
+    let (to_spend, _) = message_transactions(key_hash, message);
+    let zero = [0u8; 4];
+    let mut preimage = Vec::with_capacity(182);
+    preimage.extend_from_slice(&zero);
+    preimage.extend_from_slice(&sha256d(&[&to_spend[..], &zero].concat()));
+    preimage.extend_from_slice(&sha256d(&zero));
+    preimage.extend_from_slice(&to_spend);
+    preimage.extend_from_slice(&zero);
+    preimage.extend_from_slice(&[0x19, 0x76, 0xa9, 0x14]);
+    preimage.extend_from_slice(key_hash);
+    preimage.extend_from_slice(&[0x88, 0xac]);
+    preimage.extend_from_slice(&[0u8; 8]);
+    preimage.extend_from_slice(&zero);
+    // `to_sign` has one output: no value, OP_RETURN.
+    preimage.extend_from_slice(&sha256d(&[0, 0, 0, 0, 0, 0, 0, 0, 1, 0x6a]));
+    preimage.extend_from_slice(&zero);
+    preimage.extend_from_slice(&1u32.to_le_bytes());
+    sha256d(&preimage)
+}
+/// The ids of BIP-322's `to_spend` and `to_sign` transactions, in the order they are hashed.
+pub(crate) fn message_transactions(key_hash: &[u8; 20], message: &[u8]) -> ([u8; 32], [u8; 32]) {
+    let tag = env::sha256_array(b"BIP0322-signed-message");
+    let message_hash = env::sha256_array([&tag[..], &tag, message].concat());
+    let to_spend = sha256d(
+        &[
+            // Version 0, one input: no coin (32 zeros, index 0xffffffff), script `0 <message hash>`.
+            &[0u8; 4][..],
+            &[1],
+            &[0u8; 32],
+            &[0xff; 4],
+            &[0x22, 0x00, 0x20],
+            &message_hash,
+            &[0u8; 4],
+            // One output: no value, to the address.
+            &[1],
+            &[0u8; 8],
+            &[0x16, 0x00, 0x14],
+            key_hash,
+            &[0u8; 4],
+        ]
+        .concat(),
+    );
+    let to_sign = sha256d(
+        &[
+            &[0u8; 4][..],
+            &[1],
+            &to_spend,
+            &[0u8; 4],
+            &[0],
+            &[0u8; 4],
+            &[1],
+            &[0u8; 8],
+            &[1, 0x6a],
+            &[0u8; 4],
+        ]
+        .concat(),
+    );
+    (to_spend, to_sign)
+}
 fn serialized_outputs(scripts: &[Vec<u8>], outputs: &[BitcoinOutput]) -> Vec<u8> {
     let mut out = Vec::new();
     for (script, output) in scripts.iter().zip(outputs) {
@@ -437,6 +500,20 @@ fn stored(sequence: u64) -> OwnerBitcoinTransaction {
     read(&tx_key(sequence)).unwrap_or_else(|| env::panic_str("ERR_TRANSACTION_NOT_FOUND"))
 }
 
+/// Gives a kept transaction its dates (an agent's held payment, once released).
+pub(crate) fn reschedule(sequence: u64, execute_after: u64, expires: u64) {
+    let mut tx = stored(sequence);
+    tx.execute_after_ns = U64(execute_after);
+    tx.expires_at_ns = U64(expires);
+    write(&tx_key(sequence), &tx);
+}
+pub(crate) fn forget(sequence: u64) {
+    env::storage_remove(&tx_key(sequence));
+}
+pub(crate) fn expiry(sequence: u64) -> Option<u64> {
+    read::<OwnerBitcoinTransaction>(&tx_key(sequence)).map(|tx| tx.expires_at_ns.0)
+}
+
 #[allow(dead_code)]
 #[ext_contract(ext_bitcoin_self)]
 trait ExtBitcoinSelf {
@@ -445,7 +522,7 @@ trait ExtBitcoinSelf {
 
 impl Vault {
     /// The key Bitcoin is signed with: the EVM wallet's, compressed, with its hash and MPC path.
-    fn bitcoin_key(&self, chain_id: u64) -> ([u8; 33], [u8; 20], String) {
+    pub(crate) fn bitcoin_key(&self, chain_id: u64) -> ([u8; 33], [u8; 20], String) {
         let wallet = self
             .wallets
             .get(&chain_id)
@@ -459,16 +536,61 @@ impl Vault {
     }
 }
 
-#[near]
 impl Vault {
-    /// The account's Bitcoin address (native SegWit), from the key of its EVM wallet on `chain_id`.
-    pub fn get_bitcoin_address(&self, chain_id: u64) -> Option<String> {
+    /// Keeps a transaction to sign, for the owners or for an agent: its number and its fee.
+    pub(crate) fn schedule_bitcoin(
+        &self,
+        request: BitcoinTransactionRequest,
+        execute_after: u64,
+        expires: u64,
+    ) -> Result<(u64, u64), &'static str> {
+        let (_, key_hash, _) = self.bitcoin_key(request.chain_id);
+        let (fee, scripts) = validate(&request, self.settlement_config.mainnet)?;
+        let hashes = sighashes(&request.inputs, &scripts, &request.outputs, &key_hash)?;
+        let sequence = read::<u64>(KEY_COUNT).unwrap_or(0).saturating_add(1);
+        let inputs = request.inputs.len();
+        write(
+            &tx_key(sequence),
+            &OwnerBitcoinTransaction {
+                sequence,
+                chain_id: request.chain_id,
+                inputs: request.inputs,
+                outputs: request.outputs,
+                fee: U64(fee),
+                sighashes: hashes
+                    .into_iter()
+                    .map(|hash| Base64VecU8(hash.to_vec()))
+                    .collect(),
+                signatures: vec![None; inputs],
+                asked_at_ns: vec![U64(0); inputs],
+                state: OwnerTxState::Scheduled,
+                execute_after_ns: U64(execute_after),
+                expires_at_ns: U64(expires),
+                signed_transaction: None,
+                txid: None,
+            },
+        );
+        write(KEY_COUNT, &sequence);
+        env::log_str(&format!("OMNIROLES_OWNER_BITCOIN_SCHEDULED:{sequence}"));
+        Ok((sequence, fee))
+    }
+
+    /// The account's own address on `chain_id`'s key, or nothing before the wallet is derived.
+    pub(crate) fn bitcoin_address(&self, chain_id: u64) -> Option<String> {
         let public_key = self.wallets.get(&chain_id)?.derived_public_key.as_deref()?;
         let key = compressed_key(public_key).ok()?;
         Some(p2wpkh_address(
             &hash160(&key),
             self.settlement_config.mainnet,
         ))
+    }
+}
+
+#[near]
+impl Vault {
+    /// The account's Bitcoin address (native SegWit), from the key of its EVM wallet on `chain_id`.
+    pub fn get_bitcoin_address(&self, chain_id: u64) -> Option<String> {
+        self.bitcoin_address(chain_id)
     }
 
     /// The script an address pays to on this vault's network (hex), or nothing when the vault
@@ -490,44 +612,16 @@ impl Vault {
             !transactions.is_empty() && transactions.len() <= MAX_TRANSACTIONS,
             "ERR_TRANSACTION_COUNT"
         );
-        let mainnet = self.settlement_config.mainnet;
-        let now = env::block_timestamp();
-        let execute_after = now.saturating_add(self.transaction_delay_ns());
-        let mut count: u64 = read(KEY_COUNT).unwrap_or(0);
-        let mut sequences = Vec::with_capacity(transactions.len());
-        for request in transactions {
-            let (_, key_hash, _) = self.bitcoin_key(request.chain_id);
-            let (fee, scripts) = validate(&request, mainnet).unwrap_or_else(|e| env::panic_str(e));
-            let hashes = sighashes(&request.inputs, &scripts, &request.outputs, &key_hash)
-                .unwrap_or_else(|e| env::panic_str(e));
-            count = count.saturating_add(1);
-            let inputs = request.inputs.len();
-            write(
-                &tx_key(count),
-                &OwnerBitcoinTransaction {
-                    sequence: count,
-                    chain_id: request.chain_id,
-                    inputs: request.inputs,
-                    outputs: request.outputs,
-                    fee: U64(fee),
-                    sighashes: hashes
-                        .into_iter()
-                        .map(|hash| Base64VecU8(hash.to_vec()))
-                        .collect(),
-                    signatures: vec![None; inputs],
-                    asked_at_ns: vec![U64(0); inputs],
-                    state: OwnerTxState::Scheduled,
-                    execute_after_ns: U64(execute_after),
-                    expires_at_ns: U64(execute_after.saturating_add(self.rule_expiration_ns)),
-                    signed_transaction: None,
-                    txid: None,
-                },
-            );
-            env::log_str(&format!("OMNIROLES_OWNER_BITCOIN_SCHEDULED:{count}"));
-            sequences.push(count);
-        }
-        write(KEY_COUNT, &count);
-        sequences
+        let execute_after = env::block_timestamp().saturating_add(self.transaction_delay_ns());
+        let expires = execute_after.saturating_add(self.rule_expiration_ns);
+        transactions
+            .into_iter()
+            .map(|request| {
+                self.schedule_bitcoin(request, execute_after, expires)
+                    .unwrap_or_else(|e| env::panic_str(e))
+                    .0
+            })
+            .collect()
     }
 
     pub fn get_owner_bitcoin_transaction(&self, sequence: u64) -> Option<OwnerBitcoinTransaction> {
@@ -882,6 +976,92 @@ mod tests {
         assert_eq!(tx.fee.0, 2_000);
         assert_eq!(hex::encode(tx.signed_transaction.unwrap().0), RAW);
         assert_eq!(tx.txid.as_deref(), Some(TXID));
+    }
+
+    /// BIP-322's own vectors (bip-0322/basic-test-vectors.json, version 2.0.0): the message hash
+    /// is inside `to_spend`, so its id and `to_sign`'s cover it; the "simple" signatures it gives
+    /// for a native SegWit address are over the digest the vault has MPC sign.
+    #[test]
+    fn a_message_is_signed_as_bip_322_says() {
+        use near_sdk::base64::{Engine, engine::general_purpose::STANDARD};
+        let script = script_of("bc1q9vza2e8x573nczrlzms0wvx3gsqjx7vavgkx0l", true).unwrap();
+        let key_hash: [u8; 20] = script[2..].try_into().unwrap();
+        let shown = |mut id: [u8; 32]| {
+            id.reverse();
+            hex::encode(id)
+        };
+        for (message, to_spend, to_sign, signatures) in [
+            (
+                "",
+                "c5680aa69bb8d860bf82d4e9cd3504b55dde018de765a91bb566283c545a99a7",
+                "1e9654e951a5ba44c8604c4de6c67fd78a27e81dcadcfe1edf638ba3aaebaed6",
+                vec![
+                    "smpAkcwRAIgM2gBAQqvZX15ZiysmKmQpDrG83avLIT492QBzLnQIxYCIBaTpOaD20qRlEylyxFSeEA2ba9YOixpX8z46TSDtS40ASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=",
+                    "smpAkgwRQIhAPkJ1Q4oYS0htvyuSFHLxRQpFAY56b70UvE7Dxazen0ZAiAtZfFz1S6T6I23MWI2lK/pcNTWncuyL8UL+oMdydVgzAEhAsfxIAMZZEKUPYWI4BruhAQjzFT8FSFSajuFwrDL1Yhy",
+                ],
+            ),
+            (
+                "Hello World",
+                "b79d196740ad5217771c1098fc4a4b51e0535c32236c71f1ea4d61a2d603352b",
+                "88737ae86f2077145f93cc4b153ae9a1cb8d56afa511988c149c5c8c9d93bddf",
+                vec![
+                    "smpAkcwRAIgZRfIY3p7/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a/sASECx/EgAxlkQpQ9hYjgGu6EBCPMVPwVIVJqO4XCsMvViHI=",
+                    "smpAkgwRQIhAOzyynlqt93lOKJr+wmmxIens//zPzl9tqIOua93wO6MAiBi5n5EyAcPScOjf1lAqIUIQtr3zKNeavYabHyR8eGhowEhAsfxIAMZZEKUPYWI4BruhAQjzFT8FSFSajuFwrDL1Yhy",
+                ],
+            ),
+            (
+                "UTF-8 support: öäüéàè 测试文本 \u{1F604}",
+                "c8f4f525fe8afb1bc09b44175bd2096f079c98425e8a1be676b712add1fb62f0",
+                "8f488e06b89eafd019ec528109eafaf7f1d1811fd617aa1eeb9658f1c1be6586",
+                vec![],
+            ),
+        ] {
+            let ids = message_transactions(&key_hash, message.as_bytes());
+            assert_eq!(shown(ids.0), to_spend, "{message}");
+            assert_eq!(shown(ids.1), to_sign, "{message}");
+            let digest = message_digest(&key_hash, message.as_bytes());
+            for signature in signatures {
+                // A witness of two items: the signature (DER, then SIGHASH_ALL) and the key.
+                let witness = STANDARD.decode(&signature[3..]).unwrap();
+                assert_eq!(witness[0], 2);
+                let der = &witness[2..1 + witness[1] as usize];
+                assert_eq!(witness[1 + witness[1] as usize], 1);
+                let public_key = &witness[witness.len() - 33..];
+                assert_eq!(hash160(public_key), key_hash);
+                VerifyingKey::from_sec1_bytes(public_key)
+                    .unwrap()
+                    .verify_prehash(&digest, &Signature::from_der(der).unwrap())
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn the_owners_have_a_message_signed_by_the_bitcoin_address() {
+        use crate::onchain_tests::{context, fixture};
+        use crate::owner_txs::{BIP322_MARKER, PersonalMessage, personal_message_text};
+        let (mut v, _) = fixture(false, true);
+        v.wallets.get_mut(&84532).unwrap().derived_public_key = Some(key());
+        context("owner.testnet", 5);
+        let message = b"Address ownership, 3 December 2026".to_vec();
+        let sequences = v.submit_bitcoin_messages(vec![PersonalMessage {
+            chain_id: 84532,
+            message: Base64VecU8(message.clone()),
+        }]);
+        let kept = v.get_owner_typed_data(sequences[0]).unwrap();
+        let key_hash = hash160(&compressed_key(&key()).unwrap());
+        assert_eq!(kept.digest.0, message_digest(&key_hash, &message));
+        assert_eq!(kept.domain_separator.0, BIP322_MARKER);
+        assert_eq!(kept.struct_hash.0, message);
+        // Not the digest `personal_sign` would give the same bytes.
+        assert_ne!(
+            kept.digest.0,
+            crate::owner_txs::personal_message_digest(&message)
+        );
+        assert_eq!(
+            personal_message_text(84532, &message, true),
+            "Sign this message with the account's Bitcoin address:\n| Address ownership, 3 December 2026"
+        );
     }
 
     #[test]

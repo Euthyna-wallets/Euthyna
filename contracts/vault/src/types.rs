@@ -528,6 +528,11 @@ pub enum RuleChange {
         role: String,
         prices: Vec<crate::typed_roles::CowMinPrice>,
     },
+    /// What the role may pay in bitcoin (version 18; replaces the role's list).
+    SetBitcoinPermissions {
+        role: String,
+        permissions: Vec<crate::bitcoin_roles::BitcoinPermission>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

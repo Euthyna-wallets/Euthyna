@@ -20,6 +20,8 @@ pub enum PurgeKind {
     NearCall,
     Solana,
     SolanaProgram,
+    /// Agents' Bitcoin payments, with their transactions (version 18).
+    Bitcoin,
     /// Owner actions the vault ran, once they have expired (their id could not be used again anyway).
     OwnerAction,
 }
@@ -45,6 +47,7 @@ impl Vault {
                 PurgeKind::NearCall => crate::near_calls::purge_one(&id, now),
                 PurgeKind::Solana => crate::solana::purge_one(&id, now),
                 PurgeKind::SolanaProgram => crate::solana_programs::purge_one(&id, now),
+                PurgeKind::Bitcoin => crate::bitcoin_roles::purge_one(&id, now),
                 PurgeKind::OwnerAction => crate::owners::purge_used(&id, now),
             };
             if done {

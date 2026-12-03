@@ -147,7 +147,7 @@ pub(crate) fn set_permissions(role: &str, permissions: Vec<NearCallPermission>) 
 }
 
 fn valid_json(text: &str) -> bool {
-    serde_json::from_str::<Value>(text).is_ok()
+    serde_json::from_slice::<Value>(text.as_bytes()).is_ok()
 }
 
 pub(crate) fn validate_permissions(permissions: &[NearCallPermission]) {
@@ -260,10 +260,10 @@ fn integer(value: &Value) -> Option<u128> {
 /// Parses JSON text, refusing a duplicate key at any depth: two parsers could
 /// keep different values for it.
 fn parse(text: &str) -> Result<Value, &'static str> {
-    let value: Value = serde_json::from_str(text).map_err(|_| "ERR_NEARC_ARGS")?;
+    let value: Value = serde_json::from_slice(text.as_bytes()).map_err(|_| "ERR_NEARC_ARGS")?;
     // serde_json keeps the last of duplicate keys: count keys in the text by
     // parsing it again into a structure that keeps them all.
-    let mut de = serde_json::Deserializer::from_str(text);
+    let mut de = serde_json::Deserializer::from_slice(text.as_bytes());
     no_duplicates(&mut de).map_err(|_| "ERR_NEARC_DUPLICATE_KEY")?;
     Ok(value)
 }

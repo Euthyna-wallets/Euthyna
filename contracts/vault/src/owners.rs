@@ -39,8 +39,9 @@ const MAX_CALLS_TGAS: u64 = 250;
 const OWNER_ACT_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 /// What owners may run through `owner_act`: the vault's owner-only methods.
 /// Never a callback or `migrate`, though a call from the vault itself passes `#[private]`.
-const OWNER_METHODS: [&str; 18] = [
+const OWNER_METHODS: [&str; 19] = [
     "submit_personal_messages",
+    "submit_bitcoin_messages",
     "submit_bitcoin_transactions",
     "submit_known_typed_data",
     "suspend_member",
@@ -201,26 +202,28 @@ pub(crate) fn action_text(
                     struct Known {
                         messages: Vec<crate::typed_roles::KnownTypedData>,
                     }
-                    let known: Known = near_sdk::serde_json::from_str(args)
+                    let known: Known = near_sdk::serde_json::from_slice(args.as_bytes())
                         .unwrap_or_else(|_| env::panic_str("ERR_ARGS"));
                     for message in &known.messages {
                         lines.push(crate::typed_roles::known_typed_data_text(message));
                     }
                     continue;
                 }
-                // A personal message is shown as its text (version 15).
-                if call.method == "submit_personal_messages" {
+                // A message is shown as its text (EIP-191: version 15; Bitcoin, BIP-322: version 18).
+                let bitcoin_message = call.method == "submit_bitcoin_messages";
+                if bitcoin_message || call.method == "submit_personal_messages" {
                     #[derive(near_sdk::serde::Deserialize)]
                     #[serde(crate = "near_sdk::serde")]
                     struct Personal {
                         messages: Vec<crate::owner_txs::PersonalMessage>,
                     }
-                    let personal: Personal = near_sdk::serde_json::from_str(args)
+                    let personal: Personal = near_sdk::serde_json::from_slice(args.as_bytes())
                         .unwrap_or_else(|_| env::panic_str("ERR_ARGS"));
                     for message in &personal.messages {
                         lines.push(crate::owner_txs::personal_message_text(
                             message.chain_id,
                             &message.message.0,
+                            bitcoin_message,
                         ));
                     }
                     continue;
@@ -232,7 +235,7 @@ pub(crate) fn action_text(
                     struct Bitcoin {
                         transactions: Vec<crate::bitcoin::BitcoinTransactionRequest>,
                     }
-                    let bitcoin: Bitcoin = near_sdk::serde_json::from_str(args)
+                    let bitcoin: Bitcoin = near_sdk::serde_json::from_slice(args.as_bytes())
                         .unwrap_or_else(|_| env::panic_str("ERR_ARGS"));
                     for transaction in &bitcoin.transactions {
                         lines.push(crate::bitcoin::bitcoin_transaction_text(transaction));

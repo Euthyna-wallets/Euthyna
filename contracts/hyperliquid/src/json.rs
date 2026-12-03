@@ -223,7 +223,7 @@ fn token(value: Value) -> Result<String, Error> {
 }
 
 pub(crate) fn parse_action(input: &str) -> Result<Action, Error> {
-    let value: Value = serde_json::from_str(input).map_err(|_| Error::Json)?;
+    let value: Value = serde_json::from_slice(input.as_bytes()).map_err(|_| Error::Json)?;
     let mut fields = Fields::of(value, "action")?;
     let kind = string(fields.required("type")?, "type")?;
     let action = match kind.as_str() {
