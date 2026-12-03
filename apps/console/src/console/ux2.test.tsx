@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, Kit, Role } from "./api.js";
 import { walletLines, versionOf } from "./pages/AccountsPage.js";
 import { ownerKind, payeeGroups } from "./pages/AuthorityPages.js";
+import { blockInputs, newBlock } from "./pages/RolesPage.js";
 import { KitCard, defiParameters, kitPreview, paymentsParameters, toBaseUnits } from "./pages/kit-form.js";
 import { PersonName, bareAddress, findPerson, identityKeys, nameOf } from "./people.js";
 import type { Person } from "./pages/SettingsPage.js";
@@ -120,6 +121,13 @@ describe("payees", () => {
     );
     expect(groups.map((group) => group.name)).toEqual(["Hetzner", "Solana wallet", "NEAR wallet"]);
     expect(groups[1]!.destinations[0]).toMatchObject({ kind: "Solana", via: "payments-solana" });
+  });
+
+  it("lists the Bitcoin addresses a role may pay, and has a block to write them", () => {
+    const paying = { name: "btc-payouts", solana: [], near: [], bitcoin: [{ recipients: ["tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh"], allowance: "c", max_fee_sats: "3000" }] } as unknown as Role;
+    expect(payeeGroups([], [paying])).toEqual([{ name: "Bitcoin wallet", destinations: [{ kind: "Bitcoin", address: "tb1qvux25709r4uw6rzc8wyl7wwecjdhrx0873q8sh", via: "btc-payouts" }] }]);
+    // The block goes to the API as it is: amounts in BTC.
+    expect(blockInputs(newBlock("bitcoin-transfer"))).toEqual([{ kind: "bitcoin-transfer", recipients: [], budget: { amount: "0.01", periodDays: 7 }, maxFee: "0.0001" }]);
   });
 
   it("says what an owner signs with", () => {

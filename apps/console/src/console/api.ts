@@ -76,6 +76,8 @@ export type Role = {
   evm: { network: string; target: string; function: string | null; allow_value: boolean; conditions: unknown[] }[];
   solana: { asset: string; recipients: string[]; allowance: string }[];
   near: { token: string; receivers: string[]; allowance: string; min_per_transfer: string; max_per_transfer: string }[];
+  /** Addresses the role may pay in bitcoin (vault version 18). */
+  bitcoin?: { recipients: string[]; allowance: string; max_fee_sats: string }[];
   bank: { allowance: string; max_per_payout: string } | null;
   /** Absent from servers before protocol roles. */
   near_calls?: { contract: string; method: string; conditions: unknown[]; max_deposit: string; max_gas_tgas: number; charge: { allowance: string } | null }[];
@@ -165,6 +167,7 @@ export type RoleBlocksInput = {
   clear_protocol_rights?: boolean;
   /** The role could pay bank payees and the blocks no longer let it. */
   clear_bank_payout?: boolean;
+  clear_bitcoin?: boolean;
 };
 
 /** The account's bank account at Noah, the regulated partner that holds the euros. */
