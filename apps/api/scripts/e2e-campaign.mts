@@ -1065,6 +1065,164 @@ Object.assign(steps, {
       return `address ${btc.address}; ${mine.inputs} input(s) signed by MPC, fee ${mine.fee_sats} sats, accepted by the network: ${mine.txid}`;
     });
   },
+  async v18() {
+    const ROLE = "btc-payouts";
+    // BIP-173's own test address: a native SegWit address of the test networks.
+    const PAYEE = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+    const rpcView = async <T>(method: string, args: unknown): Promise<T> => {
+      const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") } }) });
+      const body = (await response.json()) as { result?: { result: number[] }; error?: unknown };
+      if (!body.result) throw new Error(`${method}: ${JSON.stringify(body.error).slice(0, 200)}`);
+      return JSON.parse(Buffer.from(body.result.result).toString()) as T;
+    };
+    const { hexToBytes, recoverPublicKey, ripemd160, sha256, toHex } = await import("viem");
+    /** Whether (r, s) over `digest` is by the key `publicKey` (33 bytes): one of the two recovery bytes gives it. */
+    const signedBy = async (digest: `0x${string}`, r: Uint8Array, s: Uint8Array, publicKey: Uint8Array) => {
+      for (const v of [27, 28]) {
+        const recovered = await recoverPublicKey({ hash: digest, signature: toHex(Uint8Array.from([...r, ...s, v])) }).catch(() => null);
+        if (!recovered) continue;
+        const bytes = hexToBytes(recovered);
+        if (toHex(Uint8Array.from([2 + (bytes[64]! & 1), ...bytes.slice(1, 33)])) === toHex(publicKey)) return true;
+      }
+      return false;
+    };
+    /** r and s (32 bytes each) of a DER signature followed by its hash type. */
+    const derParts = (der: Uint8Array) => {
+      const integer = (at: number) => {
+        const length = der[at + 1]!;
+        const value = der.slice(at + 2, at + 2 + length);
+        const trimmed = value.length > 32 ? value.slice(value.length - 32) : value;
+        return { bytes: Uint8Array.from([...new Uint8Array(32 - trimmed.length), ...trimmed]), next: at + 2 + length };
+      };
+      const r = integer(2);
+      const s = integer(r.next);
+      return { r: r.bytes, s: s.bytes };
+    };
+    const hash160 = (bytes: Uint8Array) => ripemd160(sha256(bytes, "bytes"));
+    let address = "";
+
+    await step("a role that pays one Bitcoin address, 0.001 BTC a day, 3000 sats of fee at most; a new agent in it", async () => {
+      address = (await api<{ address: string }>(`/accounts/${state.accountId}/bitcoin`)).address;
+      const role = await api<{ bitcoin?: Array<{ recipients: string[] }> }>(`/accounts/${state.accountId}/roles/${ROLE}`).catch(() => null);
+      if (!role?.bitcoin?.length) {
+        const other = await api(`/accounts/${state.accountId}/roles/${ROLE}/blocks`, { method: "PUT", json: { blocks: [{ kind: "bitcoin-transfer", recipients: [{ address: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", label: "Mainnet" }], budget: { amount: "0.001", periodDays: 1 }, maxFee: "0.00003" }] } }).then(() => "accepted", (error: HttpError) => `${error.status}`);
+        check(other === "400", `a mainnet address in a testnet role: ${other}`);
+        const written = await api<{ id: string }>(`/accounts/${state.accountId}/roles/${ROLE}/blocks`, { method: "PUT", json: { blocks: [{ kind: "bitcoin-transfer", recipients: [{ address: PAYEE, label: "Supplier" }], budget: { amount: "0.001", periodDays: 1 }, maxFee: "0.00003" }] } });
+        const text = (await api<{ owner_action?: { text?: string } }>(`/actions/${written.id}`)).owner_action?.text ?? "";
+        check(text.includes("SetBitcoinPermissions") && text.includes(PAYEE), `the owners read: ${text.slice(0, 300)}`);
+        const done = await signAction(written.id);
+        check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
+        await until("role", () => api<{ bitcoin?: unknown[] }>(`/accounts/${state.accountId}/roles/${ROLE}`).catch(() => ({ bitcoin: [] })), (now) => Boolean(now.bitcoin?.length), 300);
+      }
+      // An agent made after this release: its NEAR key may call execute_bitcoin.
+      if (!state.btcAgentId) {
+        const key = KeyPair.fromRandom("ed25519");
+        const created = await api<{ id: string; agent_key: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: `e2e-btc-${Date.now() % 100_000}`, public_key: key.getPublicKey().toString(), role: ROLE } });
+        state.btcAgentId = created.id;
+        state.btcAgentKey = key.toString();
+        state.btcAgentApiKey = created.agent_key;
+        save();
+      }
+      const agent = await until("agent", () => api<{ data: Array<{ id: string; status: string; address: string | null }> }>(`/accounts/${state.accountId}/agents`), (now) => now.data.some((item) => item.id === state.btcAgentId && item.status === "active" && item.address), 300);
+      state.btcAgentAccount = agent.data.find((item) => item.id === state.btcAgentId)!.address;
+      save();
+      const members = await api<{ members: Array<{ account: string; active: boolean }> }>(`/accounts/${state.accountId}/roles/${ROLE}`);
+      if (!members.members.some((member) => member.account === state.btcAgentAccount && member.active)) {
+        const grant = await api<{ id: string }>(`/accounts/${state.accountId}/agents/${state.btcAgentId}/memberships/${ROLE}`, { method: "PUT", json: {} });
+        const done = await signAction(grant.id);
+        check(done.status === "executed", `membership ${done.status} ${done.failure ?? ""}`);
+        await until("membership", () => api<{ members: Array<{ account: string; active: boolean }> }>(`/accounts/${state.accountId}/roles/${ROLE}`), (now) => now.members.some((member) => member.account === state.btcAgentAccount && member.active), 300);
+      }
+      const view = await api<{ bitcoin: Array<{ recipients: string[]; max_fee_sats: string }> }>(`/accounts/${state.accountId}/roles/${ROLE}`);
+      check(view.bitcoin[0]?.recipients[0] === PAYEE && view.bitcoin[0]?.max_fee_sats === "3000", `role ${JSON.stringify(view.bitcoin)}`);
+      return `${ROLE} pays ${PAYEE}, fee up to 3000 sats; agent ${state.btcAgentAccount}; a mainnet address refused`;
+    });
+
+    await step("SDK: the agent pays; the vault writes the outputs, MPC signs each coin with the address's key, the budget is charged", async () => {
+      const { NearVaultGateway, OnchainAgentClient } = await import("@euthyna/sdk");
+      const gateway = await NearVaultGateway.connect({
+        networkId: "testnet", rpcUrl: NEAR_RPC, accountId: String(state.btcAgentAccount), vaultAccountId: String(state.vault), role: ROLE, chainId: 84532,
+        privateKey: String(state.btcAgentKey),
+        relay: async (signedDelegate) => (await request<{ outcome: import("@euthyna/sdk").RelayOutcome }>(`${API}/v1/agent/relay`, { method: "POST", headers: { "x-api-key": String(state.btcAgentApiKey), "content-type": "application/json" }, body: JSON.stringify({ signedDelegate }) })).outcome,
+      });
+      const agent = new OnchainAgentClient(gateway as never, (async () => { throw new Error("no EVM RPC"); }) as never);
+      // Two coins that exist on no network: the vault signs what the role allows whatever the
+      // coins are (it cannot see Bitcoin), and a coin that does not exist moves nothing. What is
+      // checked here is the vault and MPC; the network's own check needs real coins (step bitcoin).
+      const sent: string[] = [];
+      const nowhere = { utxos: async () => [], feeRate: async () => 1, status: async () => ({ known: false, confirmed: false }), broadcast: async (raw: string) => { sent.push(raw); return ""; } };
+      const coins = [1, 2].map((n) => ({ txid: toHex(sha256(new TextEncoder().encode(`e2e-${Date.now()}-${n}`), "bytes")).slice(2), vout: n, value: "6000" }));
+      const pay = (over: Record<string, unknown>) => agent.bitcoinPayment({ to: PAYEE, amount: "10000", change: "1000", inputs: coins, chainId: 84532, reference: `e2e-btc-${Date.now()}`, ...over }, nowhere) as Promise<Record<string, unknown>>;
+      const allowance = async () => BigInt((await api<{ allowances: Array<{ balance: string }> }>(`/accounts/${state.accountId}/roles/${ROLE}`)).allowances[0]!.balance);
+      // Refused by the role: another address, the account itself, a fee above the role's.
+      const elsewhere = await pay({ to: "tb1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3q0sl5k7" });
+      check(elsewhere.outcome === "refused" && elsewhere.reason === "FunctionNotAllowed", `another address: ${JSON.stringify(elsewhere)}`);
+      const self = await pay({ to: address });
+      check(self.outcome === "refused" && self.reason === "ERR_SELF_TRANSFER", `to itself: ${JSON.stringify(self)}`);
+      const dear = await pay({ amount: "5000", change: "1000" });
+      check(dear.outcome === "refused" && dear.reason === "ERR_BITCOIN_FEE", `a fee of 6000 sats: ${JSON.stringify(dear)}`);
+      const before = await allowance();
+      const result = await pay({});
+      check(result.outcome === "sent", `payment: ${JSON.stringify(result).slice(0, 300)}`);
+      check(sent.length === 1 && sent[0] === result.rawTransaction, "not handed to the network once");
+      // 10,000 to the payee and 1,000 of fee left the budget.
+      const charged = before - (await allowance());
+      check(charged === 11_000n, `charged ${charged} sats`);
+      // The transaction, read by the vault itself and by its bytes: two outputs, the payee then the account.
+      type Kept = { outputs: Array<{ address: string; value: string }>; fee: string; sighashes: string[]; signatures: string[]; signed_transaction: string; txid: string };
+      const kept = await rpcView<Kept>("get_owner_bitcoin_transaction", { sequence: result.sequence });
+      check(JSON.stringify(kept.outputs) === JSON.stringify([{ address: PAYEE, value: "10000" }, { address, value: "1000" }]) && kept.fee === "1000", `outputs ${JSON.stringify(kept.outputs)} fee ${kept.fee}`);
+      const raw = String(result.rawTransaction);
+      const payeeScript = await rpcView<string>("bitcoin_script", { address: PAYEE });
+      const ownScript = await rpcView<string>("bitcoin_script", { address });
+      check(raw.includes(`1027000000000000${(payeeScript.length / 2).toString(16).padStart(2, "0")}${payeeScript}`) && raw.includes(`e803000000000000${(ownScript.length / 2).toString(16).padStart(2, "0")}${ownScript}`), "the raw transaction does not pay what the vault kept");
+      // Each coin's signature is MPC's over the vault's own digest, by the key of the account's address.
+      let key = "";
+      for (const [index, signature] of kept.signatures.entries()) {
+        const der = Uint8Array.from(Buffer.from(signature, "base64"));
+        const at = raw.indexOf(Buffer.from(der).toString("hex"));
+        check(at > 0, `signature ${index} is not in the transaction`);
+        const publicKey = hexToBytes(`0x${raw.slice(at + der.length * 2 + 2, at + der.length * 2 + 2 + 66)}`);
+        check(`0014${hash160(publicKey).slice(2)}` === ownScript, "the witness's key is not the address's");
+        const { r, s } = derParts(der);
+        check(await signedBy(`0x${Buffer.from(kept.sighashes[index]!, "base64").toString("hex")}`, r, s, publicKey), `signature ${index} is not by the address's key`);
+        key = toHex(publicKey);
+      }
+      // The same reference pays once.
+      const again = await pay({ reference: String((await rpcView<{ reference: string }>("get_bitcoin_operation_by_sequence", { sequence: result.sequence })).reference) });
+      check(again.outcome === "refused" && again.reason === "ERR_REFERENCE_ALREADY_USED", `the same reference: ${JSON.stringify(again)}`);
+      return `transaction ${kept.txid} (${kept.signatures.length} coins signed by MPC, key ${key.slice(0, 12)}…), 11000 sats charged; another address, the account itself, a fee above the role's and a used reference refused`;
+    });
+
+    await step("the owners have the Bitcoin address sign a message; anyone checks the BIP-322 signature", async () => {
+      const { bip322Digest } = await import("@euthyna/sdk/bitcoin");
+      const message = `Euthyna e2e: this address is the account's.\nNonce ${Date.now()}`;
+      type Kept = { sequence: number; state: string; kind: string; bip322_signature: string | null; bip322_witness: string | null };
+      const before = (await api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`)).data[0]?.sequence ?? 0;
+      const proposed = await api<{ id: string }>(`/accounts/${state.accountId}/bitcoin-messages`, { method: "POST", json: { title: "E2E", message } });
+      const text = (await api<{ owner_action?: { text?: string } }>(`/actions/${proposed.id}`)).owner_action?.text ?? "";
+      check(text.includes("Sign this message with the account's Bitcoin address:") && text.includes("| Euthyna e2e: this address is the account's.") && text.includes("| Nonce "), `the owners read: ${text.slice(0, 300)}`);
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      const list = await until("signed", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/typed-data`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed" && item.bip322_signature), 300);
+      const mine = list.data.find((item) => item.sequence > before)!;
+      check(mine.kind === "bitcoin_message" && mine.bip322_signature === `smp${mine.bip322_witness}`, `kept as ${mine.kind}`);
+      // Checked from the address and the message alone, as a verifier does: the witness's key is the
+      // address's, and its signature is over BIP-322's digest for this message (the SDK's digest
+      // reproduces the BIP's own vectors).
+      const stack = Uint8Array.from(Buffer.from(String(mine.bip322_witness), "base64"));
+      check(stack[0] === 2, "a witness of two items");
+      const der = stack.slice(2, 2 + stack[1]!);
+      const publicKey = stack.slice(stack.length - 33);
+      const ownScript = await rpcView<string>("bitcoin_script", { address });
+      check(`0014${hash160(publicKey).slice(2)}` === ownScript, "the witness's key is not the address's");
+      const { r, s } = derParts(der);
+      const digest = bip322Digest(hexToBytes(`0x${ownScript.slice(4)}`), new TextEncoder().encode(message));
+      check(await signedBy(digest, r, s, publicKey), "the signature is not over this message");
+      check(!(await signedBy(bip322Digest(hexToBytes(`0x${ownScript.slice(4)}`), new TextEncoder().encode(`${message}!`)), r, s, publicKey)), "it also signs another message");
+      return `${address} signed it: ${String(mine.bip322_signature).slice(0, 24)}… (BIP-322 simple)`;
+    });
+  },
   async bank() {
     await step("bank: simulated holder verification, IBAN, simulated SEPA transfer", async () => {
       const started = await api<{ verification: string; hosted_url: string | null }>(`/accounts/${state.accountId}/bank/onboarding`, { method: "POST", json: { holder: "business" } });

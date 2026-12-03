@@ -657,6 +657,11 @@ impl Vault {
         let at = index as usize;
         require!(at < tx.inputs.len(), "ERR_BITCOIN_INPUT");
         require!(tx.signatures[at].is_none(), "ERR_ALREADY_SIGNED");
+        // An agent's payment goes on only while the agent holds its role (bitcoin_roles.rs).
+        require!(
+            self.bitcoin_payment_live(sequence),
+            "ERR_MEMBERSHIP_REVOKED"
+        );
         require!(
             tx.asked_at_ns[at].0 == 0
                 || now >= tx.asked_at_ns[at].0.saturating_add(RESIGN_AFTER_NS),

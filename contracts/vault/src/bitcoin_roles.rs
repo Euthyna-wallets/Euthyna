@@ -21,6 +21,8 @@ use crate::*;
 
 const KEY_PERMISSIONS: &[u8] = b"btc:p:";
 const KEY_OPERATION: &[u8] = b"btc:o:";
+/// The payment a transaction belongs to, by the transaction's number.
+const KEY_BY_SEQUENCE: &[u8] = b"btc:s:";
 const MAX_PERMISSIONS: usize = 8;
 const MAX_RECIPIENTS: usize = 32;
 /// A held payment's transaction cannot start: it has no date yet.
@@ -117,6 +119,11 @@ pub(crate) fn validate_permissions(permissions: &[BitcoinPermission]) {
 fn operation(op_id: &OperationId) -> Option<BitcoinOperation> {
     read(&key(KEY_OPERATION, op_id))
 }
+fn of_sequence(sequence: u64) -> Option<BitcoinOperation> {
+    read::<OperationId>(&key(KEY_BY_SEQUENCE, &sequence.to_be_bytes()))
+        .as_ref()
+        .and_then(operation)
+}
 
 /// What a payment charges and the transaction it becomes.
 struct Admitted {
@@ -133,6 +140,11 @@ impl Vault {
 
     pub fn get_bitcoin_operation(&self, op_id: OperationId) -> Option<BitcoinOperation> {
         operation(&op_id)
+    }
+
+    /// The agent's payment a Bitcoin transaction belongs to; nothing for the owners' own.
+    pub fn get_bitcoin_operation_by_sequence(&self, sequence: u64) -> Option<BitcoinOperation> {
+        of_sequence(sequence)
     }
 
     pub fn get_bitcoin_operation_by_reference(
@@ -219,6 +231,7 @@ impl Vault {
         let (sequence, _) = self
             .schedule_bitcoin(transaction, execute_after, expires)
             .unwrap_or_else(|e| env::panic_str(e));
+        write(&key(KEY_BY_SEQUENCE, &sequence.to_be_bytes()), &op_id);
         write(
             &key(KEY_OPERATION, &op_id),
             &BitcoinOperation {
@@ -338,6 +351,20 @@ impl Vault {
         })
     }
 
+    /// Whether a transaction's coins may still be sent to MPC: always for the owners' own; for an
+    /// agent's payment, while the agent holds its role. Suspending an agent stops a payment whose
+    /// coins are not all signed yet.
+    pub(crate) fn bitcoin_payment_live(&self, sequence: u64) -> bool {
+        of_sequence(sequence).is_none_or(|op| {
+            self.memberships
+                .get(&MembershipKey {
+                    role: op.role,
+                    member: op.member,
+                })
+                .is_some_and(|membership| membership.active)
+        })
+    }
+
     /// A held payment the role's co-signer or delay released: its transaction may be signed for a
     /// day from now, and its first input is.
     pub(crate) fn start_bitcoin(&mut self, op_id: OperationId) -> Promise {
@@ -375,6 +402,7 @@ pub(crate) fn purge_one(op_id: &OperationId, now: u64) -> bool {
         return false;
     }
     crate::bitcoin::forget(op.sequence);
+    env::storage_remove(&key(KEY_BY_SEQUENCE, &op.sequence.to_be_bytes()));
     env::storage_remove(&key(KEY_OPERATION, op_id));
     true
 }
@@ -697,8 +725,48 @@ mod tests {
         context("anyone.testnet", end);
         assert_eq!(v.purge(PurgeKind::Bitcoin, vec![[9; 32], op.op_id]), 1);
         assert!(v.get_owner_bitcoin_transaction(1).is_none());
+        assert!(v.get_bitcoin_operation_by_sequence(1).is_none());
         // Spent stays spent.
         assert_eq!(balance(&v), 98_000);
+    }
+
+    #[test]
+    fn suspending_the_agent_stops_a_payment_whose_coins_are_not_all_signed() {
+        let mut v = setup(|_| {});
+        let mut request = payment("inv-1");
+        request.inputs.push(BitcoinInput {
+            txid: "cd".repeat(32),
+            vout: 0,
+            value: U64(10_000),
+        });
+        request.change = U64(58_000);
+        drop(v.execute_bitcoin("btc".into(), request));
+        assert_eq!(
+            v.get_bitcoin_operation_by_sequence(1).unwrap().reference,
+            "inv-1"
+        );
+        assert!(v.get_bitcoin_operation_by_sequence(2).is_none());
+        // Anyone sends the second coin to MPC while the agent holds its role.
+        assert!(v.bitcoin_payment_live(1));
+        v.memberships
+            .get_mut(&MembershipKey {
+                role: "btc".into(),
+                member: AGENT.parse().unwrap(),
+            })
+            .unwrap()
+            .active = false;
+        assert!(!v.bitcoin_payment_live(1));
+        context("anyone.testnet", 20);
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(v.start_owner_bitcoin_input(1, 1));
+        }));
+        assert!(refused.is_err());
+        assert_eq!(
+            v.get_owner_bitcoin_transaction(1).unwrap().asked_at_ns[1].0,
+            0
+        );
+        // The owners' own transactions are never an agent's.
+        assert!(v.bitcoin_payment_live(7));
     }
 
     #[test]
