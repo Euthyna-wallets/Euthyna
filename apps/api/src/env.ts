@@ -156,6 +156,8 @@ const schema = z.object({
   DAO_FACTORY_DEPOSIT_YOCTO: z.string().regex(/^\d+$/).default("2000000000000000000000000"),
   MPC_CONTRACT_ID: z.string().min(1).default("v1.signer-prod.testnet"),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000),
+  /** Ed25519 seed (hex, 32 bytes) of the attester, for the chains NEAR MPC does not attest. Its public key is the one Nomos names. */
+  ATTESTER_PRIVATE_KEY: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   WORKER_CONFIRMATIONS: z.coerce.number().int().positive().max(100).default(5),
   WORKER_LEASE_MS: z.coerce.number().int().min(1_000).default(20_000),
   WORKER_STUCK_BLOCKS: z.coerce.number().int().positive().default(120),

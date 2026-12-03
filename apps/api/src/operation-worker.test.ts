@@ -12,6 +12,7 @@ import {
 } from "./operation-worker.js";
 import type { MpcSignature, VaultOperation } from "./types.js";
 import type { NearTransactionStatus } from "./near.js";
+import { attesterOf } from "./attestation.js";
 
 const opId = `0x${"01".repeat(32)}`;
 const originalHash = `0x${"11".repeat(32)}` as Hex;
@@ -279,7 +280,7 @@ const config: WorkerConfig = {
   agentGasLowYocto: "50000000000000000000000",
 };
 
-function harness(overrides: Partial<VaultOperation> = {}) {
+function harness(overrides: Partial<VaultOperation> = {}, extra: Partial<WorkerConfig> = {}) {
   let now = new Date(nowStart);
   const store = new FakeStore(record());
   const near = new FakeNear(operation(overrides));
@@ -306,7 +307,7 @@ function harness(overrides: Partial<VaultOperation> = {}) {
     failureReport: (current: VaultOperation, hash: Hex, blockNumber: bigint) =>
       report(current, hash, blockNumber, "Failed"),
   };
-  const createWorker = () => new OperationWorker(store, near, base, config, () => now);
+  const createWorker = () => new OperationWorker(store, near, base, { ...config, ...extra }, () => now);
   return {
     store,
     near,
@@ -345,6 +346,34 @@ describe("OperationWorker", () => {
     expect(test.base.broadcasts).toHaveLength(1);
     expect(test.near.settlements).toBe(1);
     expect(test.store.operation).toMatchObject({ state: "Confirmed", receiptBlock: 99n });
+  });
+
+  it("on a chain MPC does not attest, settles on the attester's signature and asks MPC for nothing", async () => {
+    const attester = attesterOf("07".repeat(32));
+    const ethereum = { ...operation().request, chain_id: 11155111 };
+    const test = harness({ request: ethereum }, { attester });
+    const attested: Array<{ signature: string; cancellation: boolean }> = [];
+    (test.near as unknown as { settleAttested: WorkerNearGateway["settleAttested"] }).settleAttested = (_vault: string, _opId: number[], signature: string, cancellation = false) => {
+      attested.push({ signature, cancellation });
+      test.near.operation = { ...test.near.operation, state: "Confirmed" };
+      return Promise.resolve("near-settle-attested");
+    };
+    await test.createWorker().tick();
+    test.base.receipts.set(originalHash, { status: "reverted", blockNumber: 99n });
+    test.advance(1_000);
+    await test.createWorker().tick();
+    // Included, even reverted: attested, with the vault's own message.
+    expect(attested).toEqual([{ signature: attester.attest(test.store.operation.vaultAccountId, Uint8Array.from(Buffer.from(test.store.operation.opId.replace(/^0x/, ""), "hex")), 11155111, Buffer.from(originalHash.slice(2), "hex"), false), cancellation: false }]);
+    expect(test.near.settlements).toBe(0);
+    expect(test.store.operation).toMatchObject({ state: "Confirmed", receiptBlock: 99n });
+
+    // Without an attester the chain waits as before: nothing is attested, and MPC is not asked on Base's behalf.
+    const plain = harness({ request: ethereum });
+    await plain.createWorker().tick();
+    plain.base.receipts.set(originalHash, { status: "reverted", blockNumber: 99n });
+    plain.advance(1_000);
+    await plain.createWorker().tick();
+    expect(plain.store.operation.state).toBe("Broadcast");
   });
 
   it("does not report a receipt before WORKER_CONFIRMATIONS depth", async () => {

@@ -4,6 +4,7 @@ import type { Prisma, PrismaClient } from "@euthyna/db";
 import { bytesToHex, hexToBytes, type Hex } from "viem";
 
 import { onChainWalletEvmAddress } from "./agent-chain.js";
+import { mpcAttests, type Attester } from "./attestation.js";
 import { extractMpcSignatures, type NearTransactionStatus } from "./near.js";
 import { pendingAuthorization } from "./delegation-keeper.js";
 import type { WalletAuthorization } from "./gas-tank.js";
@@ -112,6 +113,7 @@ export interface WorkerNearGateway {
   transactionStatus(txHash: string, senderAccountId: string): Promise<NearTransactionStatus>;
   submitSignature(vaultAccountId: string, opId: number[], signature: MpcSignature): Promise<string>;
   settle?(vaultAccountId: string, opId: number[], blockHash: Hex, cancellation?: boolean): Promise<string>;
+  settleAttested?(vaultAccountId: string, opId: number[], signature: string, cancellation?: boolean): Promise<string>;
   settleSponsored?(vaultAccountId: string, opId: number[], log: { txHash: Hex; blockHash: Hex; blockNumber: bigint; transactionIndex: number; logIndex: number }): Promise<string>;
   releaseUnconfirmed?(vaultAccountId: string, opId: number[]): Promise<string>;
   expireOperation(vaultAccountId: string, opId: number[]): Promise<string>;
@@ -140,6 +142,8 @@ export interface WorkerConfig {
   retryMaxMs: number;
   cancellationSenderAccountId: string;
   agentGasLowYocto: string;
+  /** Signs that a transaction was mined, for the chains NEAR MPC does not attest. Absent: those wait the vault's release delay. */
+  attester?: Attester;
   /** How often to scan the vaults for signed operations without a record (default one minute). */
   discoverIntervalMs?: number;
   /** An operation reached its end on the vault (settled, cancelled, expired): its role and budget are free again. */
@@ -682,6 +686,7 @@ export class OperationWorker {
       });
       return;
     }
+    if (await this.settledByAttestation(record, operation.request.chain_id, hash, receipt.blockNumber, false)) return;
     if (receipt.status === "reverted") {
       // Reverted transactions are not provable by ForeignTx. Keep the budget spent.
       const config = await this.near.viewFunction<{ unconfirmed_after_ns: string }>(record.vaultAccountId, "get_settlement_config");
@@ -852,6 +857,7 @@ export class OperationWorker {
       });
       return;
     }
+    if (await this.settledByAttestation(record, operation.request.chain_id, hash, receipt.blockNumber, true)) return;
     if (receipt.blockNumber > await this.base.finalizedBlockNumber()) {
       await this.schedule(record, "CancellationBroadcast", "waiting for foreign-chain finality");
       return;
@@ -866,6 +872,34 @@ export class OperationWorker {
       nextAttemptAt: new Date(this.now().getTime() + this.config.pollIntervalMs),
       lastError: "cancellation mined; awaiting MPC verification",
     });
+  }
+
+  /**
+   * On a chain NEAR MPC does not attest, Euthyna's attester says the transaction was mined (success
+   * or revert: it is included, and the budget stays spent either way) and the vault frees the
+   * wallet. False where MPC attests, or without an attester: the caller goes on as before.
+   */
+  private async settledByAttestation(record: WorkerOperationRecord, chainId: number, hash: Hex, receiptBlock: bigint, cancellation: boolean): Promise<boolean> {
+    if (mpcAttests(chainId) || !this.config.attester || !this.near.settleAttested) return false;
+    const id = opBytes(record.opId);
+    const signature = this.config.attester.attest(record.vaultAccountId, Uint8Array.from(id), chainId, hexToBytes(hash), cancellation);
+    await this.near.settleAttested(record.vaultAccountId, id, signature, cancellation);
+    if (cancellation) {
+      // As after an MPC proof: the next pass reads the vault's state and ends the record.
+      await this.store.update(record, {
+        state: "CancellationMined", cancellationTxHash: hash, receiptBlock, lastAttemptAt: this.now(),
+        nextAttemptAt: new Date(this.now().getTime() + this.config.pollIntervalMs), lastError: "cancellation mined; attested",
+      });
+      return true;
+    }
+    const settled = await this.near.getOperation(record.vaultAccountId, id);
+    const done = settled.state === "Confirmed";
+    await this.store.update(record, {
+      state: done ? "Confirmed" : "Broadcast", txHash: hash, receiptBlock, lastAttemptAt: this.now(),
+      nextAttemptAt: done ? null : new Date(this.now().getTime() + this.config.pollIntervalMs),
+      lastError: done ? null : "attested; the vault has not settled yet",
+    });
+    return true;
   }
 
   private async requestCancellation(

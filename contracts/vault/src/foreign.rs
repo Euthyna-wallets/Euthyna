@@ -9,6 +9,24 @@ pub(crate) struct VerifyArgs {
     payload_version: u8,
     expected_payload_hash: String,
 }
+/// What the attester signs: this vault, this operation, this chain, this transaction, and
+/// whether it is the operation's cancellation. The first line keeps it from being anything else.
+pub(crate) fn attestation_message(
+    vault: &str,
+    op_id: &OperationId,
+    chain_id: u64,
+    tx_hash: &[u8; 32],
+    cancellation: bool,
+) -> Vec<u8> {
+    let mut message = b"euthyna-settle/1\n".to_vec();
+    message.extend_from_slice(&(vault.len() as u32).to_le_bytes());
+    message.extend_from_slice(vault.as_bytes());
+    message.extend_from_slice(op_id);
+    message.extend_from_slice(&chain_id.to_le_bytes());
+    message.extend_from_slice(tx_hash);
+    message.push(u8::from(cancellation));
+    message
+}
 impl VerifyArgs {
     pub(crate) fn new(
         request: near_sdk::serde_json::Value,
@@ -82,6 +100,120 @@ impl Vault {
     }
     pub fn settle_cancellation(&mut self, op_id: OperationId, block_hash: [u8; 32]) -> Promise {
         self.start_settlement(op_id, block_hash, true)
+    }
+    /// For a chain NEAR MPC does not attest (Ethereum, Bitcoin): settles on the word of Euthyna's
+    /// attester that the transaction this vault signed was mined. Anyone may bring the
+    /// attestation; only its signature counts, by the key Nomos names at that moment.
+    ///
+    /// It can only end an operation whose transaction the vault holds, and it never returns a
+    /// budget, a use or a velocity (a cancellation too stays spent): a false attestation frees a
+    /// wallet too early and nothing else. Without one, `release_unconfirmed` still works.
+    pub fn settle_attested(
+        &mut self,
+        op_id: OperationId,
+        signature: Base64VecU8,
+        cancellation: bool,
+    ) -> Promise {
+        let op = self
+            .operations
+            .get(&op_id)
+            .expect("ERR_OPERATION_NOT_FOUND");
+        require!(
+            op.state == OperationState::PossiblySigned,
+            "ERR_NOT_POSSIBLY_SIGNED"
+        );
+        // Where MPC can attest, its proof is the only way.
+        require!(!attestable(op.request.chain_id), "ERR_USE_SETTLE");
+        require!(!sponsored::is_sponsored(&op_id), "ERR_USE_SETTLE_SPONSORED");
+        require!(signature.0.len() == 64, "ERR_ATTESTATION");
+        let raw = if cancellation {
+            op.cancellation
+                .as_ref()
+                .and_then(|c| c.signed_transaction.as_ref())
+        } else {
+            op.signed_transaction.as_ref()
+        }
+        .expect("ERR_SIGNED_TRANSACTION_REQUIRED");
+        let tx_hash = env::keccak256_array(raw);
+        let vault = env::current_account_id();
+        let nomos: AccountId = vault
+            .as_str()
+            .split_once('.')
+            .and_then(|(_, parent)| parent.parse().ok())
+            .unwrap_or_else(|| env::panic_str("ERR_NO_NOMOS"));
+        ext_nomos::ext(nomos)
+            .with_static_gas(Gas::from_tgas(5))
+            .attester_key()
+            .then(
+                ext_self::ext(vault)
+                    .with_static_gas(Gas::from_tgas(25))
+                    .on_attester_key(op_id, cancellation, tx_hash, signature),
+            )
+    }
+    #[private]
+    pub fn on_attester_key(
+        &mut self,
+        op_id: OperationId,
+        cancellation: bool,
+        tx_hash: [u8; 32],
+        signature: Base64VecU8,
+        #[callback_result] key: Result<Option<String>, PromiseError>,
+    ) -> bool {
+        // A parent that is not Nomos, or names no key: nothing is accepted.
+        let Some(key) = key
+            .ok()
+            .flatten()
+            .and_then(|hex| hex::decode(hex).ok())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        else {
+            return false;
+        };
+        let Some(op) = self.operations.get(&op_id) else {
+            return false;
+        };
+        if op.state != OperationState::PossiblySigned {
+            return false;
+        }
+        // The transaction may have been replaced while Nomos answered: the hash is read again.
+        let raw = if cancellation {
+            op.cancellation
+                .as_ref()
+                .and_then(|c| c.signed_transaction.as_ref())
+        } else {
+            op.signed_transaction.as_ref()
+        };
+        if !raw.is_some_and(|raw| env::keccak256_array(raw) == tx_hash) {
+            return false;
+        }
+        let Ok(signature) = <[u8; 64]>::try_from(signature.0) else {
+            return false;
+        };
+        let message = attestation_message(
+            env::current_account_id().as_str(),
+            &op_id,
+            op.request.chain_id,
+            &tx_hash,
+            cancellation,
+        );
+        if !env::ed25519_verify(&signature, &message, &key) {
+            return false;
+        }
+        env::log_str(&format!(
+            "SETTLED_ATTESTED:{}:{}",
+            hex::encode(op_id),
+            hex::encode(tx_hash)
+        ));
+        // Never a rollback: what the operation reserved stays spent, whatever was attested.
+        self.release_operation(
+            op_id,
+            if cancellation {
+                OperationState::Cancelled
+            } else {
+                OperationState::Confirmed
+            },
+            false,
+        );
+        true
     }
     #[private]
     pub fn on_settle_verified(

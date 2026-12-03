@@ -48,6 +48,10 @@ pub struct Nomos {
     versions: Vector<Version>,
     /// Versions published (their global contract deployed) or being published.
     hashes: LookupSet<CryptoHash>,
+    /// The Ed25519 key whose attestations the vaults accept for chains NEAR MPC does not attest
+    /// (hex, 32 bytes). None: no attestation is accepted, and those chains wait the vault's
+    /// own release delay.
+    attester_key: Option<String>,
 }
 
 #[near]
@@ -58,7 +62,37 @@ impl Nomos {
             owner_id,
             versions: Vector::new(b"v"),
             hashes: LookupSet::new(b"h"),
+            attester_key: None,
         }
+    }
+
+    /// The key the vaults read before they accept an attestation that a transaction was mined.
+    pub fn attester_key(&self) -> Option<String> {
+        self.attester_key.clone()
+    }
+
+    /// Owner only: set, replace or withdraw (None) the attester's key, for every vault at once.
+    /// An attestation only confirms a transaction a vault signed itself and never returns a
+    /// budget: a wrong key can free a wallet too early, nothing more.
+    pub fn set_attester_key(&mut self, key: Option<String>) {
+        require!(
+            env::predecessor_account_id() == self.owner_id,
+            "ERR_OWNER_ONLY"
+        );
+        if let Some(key) = &key {
+            require!(
+                key.len() == 64
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+                "ERR_ATTESTER_KEY"
+            );
+        }
+        env::log_str(&format!(
+            "NOMOS_ATTESTER:{}",
+            key.as_deref().unwrap_or("none")
+        ));
+        self.attester_key = key;
     }
 
     pub fn owner_id(&self) -> AccountId {
@@ -479,5 +513,33 @@ mod tests {
         let mut nomos = published();
         context("founder.testnet", NearToken::from_near(1), &[]);
         drop(nomos.create_vault("Acme".to_owned(), Base64VecU8(vec![]), None));
+    }
+
+    #[test]
+    fn only_the_owner_sets_the_attester_key_and_only_a_well_formed_one() {
+        context("owner.testnet", NearToken::from_near(0), b"");
+        let mut nomos = Nomos::new(account("owner.testnet"));
+        assert_eq!(nomos.attester_key(), None);
+        let key = "ab".repeat(32);
+        nomos.set_attester_key(Some(key.clone()));
+        assert_eq!(nomos.attester_key(), Some(key.clone()));
+        for bad in [
+            "ab".repeat(31),
+            "AB".repeat(32),
+            format!("{}zz", "ab".repeat(31)),
+        ] {
+            let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut other = Nomos::new(account("owner.testnet"));
+                other.set_attester_key(Some(bad.clone()));
+            }));
+            assert!(refused.is_err(), "{bad}");
+        }
+        nomos.set_attester_key(None);
+        assert_eq!(nomos.attester_key(), None);
+        context("stranger.testnet", NearToken::from_near(0), b"");
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            nomos.set_attester_key(Some(key.clone()));
+        }));
+        assert!(refused.is_err());
     }
 }

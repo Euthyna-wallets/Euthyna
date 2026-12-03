@@ -238,6 +238,117 @@ fn timeout_spends_and_unlimited_frees() {
         );
     }
 }
+mod attested {
+    use super::*;
+    use ed25519_dalek::{Signer as _, SigningKey};
+
+    const ETHEREUM: u64 = 11155111;
+
+    /// The fixture's signed operation, as if it were on a chain MPC does not attest.
+    fn on_ethereum() -> (Vault, OperationId, [u8; 32]) {
+        let (mut v, id) = fixture(false, false);
+        signed(&mut v, id);
+        v.operations.get_mut(&id).unwrap().request.chain_id = ETHEREUM;
+        let wallet = v.wallets.get(&84532).unwrap().clone();
+        v.wallets.insert(ETHEREUM, wallet);
+        let raw = v.operations.get(&id).unwrap().signed_transaction.clone();
+        let hash = env::keccak256_array(&raw.unwrap());
+        (v, id, hash)
+    }
+    fn attest(
+        key: &SigningKey,
+        vault: &str,
+        id: &OperationId,
+        chain: u64,
+        hash: &[u8; 32],
+    ) -> Base64VecU8 {
+        let message = crate::foreign::attestation_message(vault, id, chain, hash, false);
+        Base64VecU8(key.sign(&message).to_bytes().to_vec())
+    }
+    fn hex_key(key: &SigningKey) -> Result<Option<String>, PromiseError> {
+        Ok(Some(hex::encode(key.verifying_key().to_bytes())))
+    }
+
+    #[test]
+    fn the_attester_s_word_confirms_what_the_vault_signed_and_keeps_the_budget_spent() {
+        let (mut v, id, hash) = on_ethereum();
+        let key = SigningKey::from_bytes(&[7; 32]);
+        let vault = env::current_account_id().to_string();
+        let good = attest(&key, &vault, &id, ETHEREUM, &hash);
+        // Nomos names no key, or cannot be read: nothing is accepted.
+        assert!(!v.on_attester_key(id, false, hash, good.clone(), Ok(None)));
+        assert!(!v.on_attester_key(id, false, hash, good.clone(), Err(PromiseError::Failed)));
+        // Another key, vault, chain, transaction, or the cancellation in place of the transaction.
+        let other = SigningKey::from_bytes(&[8; 32]);
+        for bad in [
+            attest(&other, &vault, &id, ETHEREUM, &hash),
+            attest(&key, "other.testnet", &id, ETHEREUM, &hash),
+            attest(&key, &vault, &id, 1, &hash),
+            attest(&key, &vault, &id, ETHEREUM, &[9; 32]),
+            attest(&key, &vault, &[9; 32], ETHEREUM, &hash),
+        ] {
+            assert!(!v.on_attester_key(id, false, hash, bad, hex_key(&key)));
+        }
+        assert!(!v.on_attester_key(id, false, [9; 32], good.clone(), hex_key(&key)));
+        assert!(!v.on_attester_key(id, true, hash, good.clone(), hex_key(&key)));
+        assert_eq!(
+            v.operations.get(&id).unwrap().state,
+            OperationState::PossiblySigned
+        );
+        // The attestation itself: confirmed, the wallet is free, the budget is spent.
+        assert!(v.on_attester_key(id, false, hash, good.clone(), hex_key(&key)));
+        assert_eq!(
+            v.operations.get(&id).unwrap().state,
+            OperationState::Confirmed
+        );
+        assert_eq!(v.allowances.get(&[5; 32]).unwrap().balance.0, 90);
+        assert!(v.wallets.get(&ETHEREUM).unwrap().active_operation.is_none());
+        // Once more: nothing.
+        assert!(!v.on_attester_key(id, false, hash, good, hex_key(&key)));
+    }
+
+    /// The same bytes as apps/api/src/attestation.test.ts.
+    #[test]
+    fn the_message_is_the_one_the_server_signs() {
+        let message = crate::foreign::attestation_message(
+            "acme.euthyna-accounts.testnet",
+            &[7; 32],
+            ETHEREUM,
+            &[9; 32],
+            true,
+        );
+        assert_eq!(
+            hex::encode(message),
+            "65757468796e612d736574746c652f310a1d00000061636d652e65757468796e612d6163636f756e74732e746573746e65740707070707070707070707070707070707070707070707070707070707070707a736aa0000000000090909090909090909090909090909090909090909090909090909090909090901"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "ERR_USE_SETTLE")]
+    fn a_chain_mpc_attests_is_settled_by_its_proof_only() {
+        let (mut v, id) = fixture(false, false);
+        signed(&mut v, id);
+        let _ = v.settle_attested(id, Base64VecU8(vec![0; 64]), false);
+    }
+
+    #[test]
+    fn the_attestation_goes_to_the_vault_s_parent_for_the_key() {
+        let (mut v, id, _) = on_ethereum();
+        let _ = v.settle_attested(id, Base64VecU8(vec![0; 64]), false);
+        let receipts = near_sdk::test_utils::get_created_receipts();
+        let parent = env::current_account_id()
+            .as_str()
+            .split_once('.')
+            .unwrap()
+            .1
+            .to_string();
+        assert!(
+            receipts
+                .iter()
+                .any(|receipt| receipt.receiver_id.as_str() == parent)
+        );
+    }
+}
 #[test]
 #[should_panic(expected = "ERR_UNCONFIRMED_TOO_EARLY")]
 fn early_release_fails() {
