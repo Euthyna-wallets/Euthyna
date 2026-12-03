@@ -35,7 +35,7 @@ import { NearClient } from "./near.js";
 import { RegistryService } from "./registry-db.js";
 import { PaymentService } from "./payments.js";
 import { OmniRolesError, OmniRolesService } from "./omniroles.js";
-import { ownerTransactionView } from "./owner-transactions.js";
+import { ownerTransactionView, typedDataView } from "./owner-transactions.js";
 import { ApiError } from "./public-api/errors.js";
 import { describeDaoTransactions } from "@euthyna/sdk/roles";
 import { esploraApi } from "./bitcoin.js";
@@ -373,7 +373,7 @@ const app = createApp({
         if (/MethodNotFound|MethodResolveError/.test(String(error))) return [];
         throw error;
       });
-      return list.map((item) => ownerTransactionView(chain, item));
+      return chain === "typed-data" ? await Promise.all(list.map(typedDataView)) : list.map((item) => ownerTransactionView(chain, item));
     },
     bitcoin: esploraApi(env.BITCOIN_API_URL),
     async vaultView<T>(vault: string, method: string, args: Record<string, unknown>) {

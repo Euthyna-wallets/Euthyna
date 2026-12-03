@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { OwnerTransactions } from "./owner-transactions.js";
+import { OwnerTransactions, typedDataView } from "./owner-transactions.js";
 
 const NOW = 1_800_000_000_000;
 const ns = (ms: number) => String(BigInt(ms) * 1_000_000n);
@@ -128,6 +128,39 @@ describe("owners' Solana and NEAR transactions", () => {
     await owner.follow("old.testnet");
     // Six lists a pass: Solana, NEAR, typed data, held operations, Bitcoin, CoW cancellations.
     expect(reads).toBe(12);
+  });
+
+  it("leaves alone an agent's Bitcoin payment its role holds, and gives a Bitcoin message its BIP-322 signature", async () => {
+    const held = { sequence: 2, state: "Scheduled", execute_after_ns: "18446744073709551615", expires_at_ns: "18446744073709551615", signatures: [null] as Array<string | null>, asked_at_ns: ["0"], signed_transaction: null, txid: null };
+    const started: unknown[] = [];
+    const near = {
+      viewFunction: async (_vault: string, method: string) => (method === "list_owner_bitcoin_transactions" ? [held] : []),
+      callFunction: async (_vault: string, method: string) => { started.push(method); return "hash"; },
+      proxyRpc: async () => undefined,
+    };
+    const owner = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW, undefined, null);
+    const result = await owner.follow("v.testnet");
+    expect(started).toEqual([]);
+    // No date to come back at: the hold's own release starts it.
+    expect(result.nextDueNs.every((due) => due < 1n << 63n)).toBe(true);
+
+    // r and s of BIP-322's vector for "Hello World"; the digest is any, so only the signature's own
+    // bytes (DER, low s) are compared here. The SDK's tests check the whole against the vectors.
+    const base64 = (hex: string) => Buffer.from(hex, "hex").toString("base64");
+    const kept = (v: number, domain: string) => ({
+      sequence: 4, state: "Signed", execute_after_ns: "0", expires_at_ns: "0", signed_at_ns: "0", chain_id: 84532,
+      domain_separator: Buffer.from(domain).toString("base64"), struct_hash: Buffer.from("Hello World").toString("base64"),
+      digest: base64("f8cea4b6b2bf38f2f1f29b3ab8e60ba3c4b3e4c2e6b4c5e4e7d7b1a5b3f3a2d1"),
+      signature: base64(`6517c8637a7bfc3a154edcba6196d64bbd5b73955cb7da7d1626bcdde466c36422bf10d19fc0bb69b4596e306b362acaa835293cf693bb176f7324b531f5afec${v.toString(16)}`),
+    });
+    const personal = await typedDataView(kept(27, ""));
+    expect(personal).toMatchObject({ kind: "personal_message" });
+    expect(personal).not.toHaveProperty("bip322_signature");
+    expect(await typedDataView({ ...kept(27, "x".repeat(32)) })).toMatchObject({ kind: "typed_data" });
+    const bitcoin = await typedDataView(kept(27, "bip322"));
+    expect(bitcoin.kind).toBe("bitcoin_message");
+    expect(String(bitcoin.bip322_signature)).toMatch(/^smpAkcwRAIgZRfIY3p7\/DoVTty6YZbWS71bc5Vct9p9Fia83eRmw2QCICK\/ENGfwLtptFluMGs2KsqoNSk89pO7F29zJLUx9a\/sASE/);
+    expect(bitcoin.bip322_witness).toBe(String(bitcoin.bip322_signature).slice(3));
   });
 
   it("has each input of a Bitcoin transaction signed, then broadcasts it once", async () => {

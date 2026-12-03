@@ -17,7 +17,7 @@
  */
 import { base58Encode, type SolanaRpc } from "@euthyna/sdk";
 
-import type { BitcoinApi } from "./bitcoin.js";
+import { bip322Simple, type BitcoinApi } from "./bitcoin.js";
 
 type OwnerTx = {
   sequence: number;
@@ -122,6 +122,8 @@ export class OwnerTransactions {
         continue;
       }
       if (now > BigInt(tx.expires_at_ns)) continue;
+      // An agent's payment its role holds has no date yet: `release_held` gives it one.
+      if (BigInt(tx.execute_after_ns) === NOT_YET) continue;
       if (BigInt(tx.execute_after_ns) > now) {
         nextDueNs.push(BigInt(tx.execute_after_ns));
         continue;
@@ -323,6 +325,22 @@ const state = (value: string) => value.toLowerCase();
 type NearActionView = { FunctionCall?: { method_name: string; args: string; gas: string; deposit: string }; Transfer?: { deposit: string } };
 
 /** An owner transaction as the API shows it: dates in ISO 8601, a signature and a hash in base58. */
+const NOT_YET = (1n << 64n) - 1n;
+/** `bip322`, where an EIP-712 message has its domain separator: a message signed by the Bitcoin address. */
+const BIP322_MARKER = `0x${Buffer.from("bip322").toString("hex")}`;
+
+/**
+ * What a kept message is, and for a Bitcoin one its BIP-322 signature: assembled here from the
+ * digest and the 65 bytes the vault keeps, so anyone can check it with the address alone.
+ */
+export async function typedDataView(raw: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const view = ownerTransactionView("typed-data", raw) as { domain_separator: string; digest: string; signature: string | null };
+  const kind = view.domain_separator === BIP322_MARKER ? "bitcoin_message" : view.domain_separator === "0x" ? "personal_message" : "typed_data";
+  if (kind !== "bitcoin_message" || !view.signature) return { ...view, kind };
+  const made = await bip322Simple(view.digest as `0x${string}`, view.signature as `0x${string}`).catch(() => null);
+  return { ...view, kind, bip322_signature: made?.signature ?? null, bip322_witness: made?.witness ?? null };
+}
+
 export function ownerTransactionView(chain: "solana" | "near" | "typed-data", raw: Record<string, unknown>): Record<string, unknown> {
   if (chain === "typed-data") {
     const message = raw as OwnerTx & { chain_id: number; domain_separator: string; struct_hash: string; digest: string; signature: string | null };

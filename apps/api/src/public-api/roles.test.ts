@@ -151,6 +151,7 @@ describe("roles read from the vault", () => {
         conditions: PAYMENTS.config.permissions[0]!.conditions,
       }],
       solana: [],
+      bitcoin: [],
       near: [],
       bank: null,
       near_calls: [],
