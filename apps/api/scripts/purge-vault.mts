@@ -30,10 +30,12 @@ try {
   const ids = rows.map((row) => Array.from(Buffer.from(row.opId.replace(/^0x/, ""), "hex"))).filter((id) => id.length === 32);
   console.log(`${ids.length} ended operation(s) older than 30 days on ${vault}`);
   if (process.env.DRY_RUN === "1" || !ids.length) process.exit(0);
-  const key = JSON.parse(fs.readFileSync(process.env.CALLER_KEY ?? "", "utf8")) as { account_id: string; private_key: string };
+  const key = JSON.parse(fs.readFileSync(process.env.CALLER_KEY ?? "", "utf8")) as { account_id?: string; private_key: string };
+      // A key file without its account is named after it.
+      key.account_id ??= (process.env.CALLER_KEY ?? "").split("/").pop()!.replace(/\.json$/, "");
   const network = vault.endsWith(".testnet") ? "testnet" : "mainnet";
   const rpc = network === "testnet" ? ["https://rpc.testnet.fastnear.com", "https://rpc.testnet.near.org"] : ["https://rpc.mainnet.fastnear.com", "https://rpc.mainnet.near.org"];
-  const caller = await pooledAccount(new RpcPool(rpc), network, key.account_id, key.private_key);
+  const caller = await pooledAccount(new RpcPool(rpc), network, key.account_id!, key.private_key);
   let forgotten = 0;
   for (let at = 0; at < ids.length; at += 100) {
     const outcome = await caller.functionCall({ contractId: vault, methodName: "purge", args: { kind: "Evm", ids: ids.slice(at, at + 100) }, gas: 300_000_000_000_000n, attachedDeposit: 0n });

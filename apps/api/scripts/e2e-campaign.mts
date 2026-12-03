@@ -948,8 +948,10 @@ Object.assign(steps, {
       const signed = await until("the vault's signature", () => rpcView<Op[]>("list_dao_transactions", { limit: 5 }), (list) => list.some((op) => op.request.chain_id === ETHEREUM && op.state === "PossiblySigned" && op.signed_transaction), 420);
       const op = signed.find((item) => item.request.chain_id === ETHEREUM && item.state === "PossiblySigned")!;
       const hash = Buffer.from(keccak256(Uint8Array.from(op.signed_transaction!)).slice(2), "hex");
-      const key = JSON.parse(fs.readFileSync(process.env.CALLER_KEY!, "utf8")) as { account_id: string; private_key: string };
-      const caller = await pooledAccount(new RpcPool([NEAR_RPC, "https://rpc.testnet.near.org"]), "testnet", key.account_id, key.private_key);
+      const key = JSON.parse(fs.readFileSync(process.env.CALLER_KEY!, "utf8")) as { account_id?: string; private_key: string };
+      // A key file without its account is named after it.
+      key.account_id ??= (process.env.CALLER_KEY ?? "").split("/").pop()!.replace(/\.json$/, "");
+      const caller = await pooledAccount(new RpcPool([NEAR_RPC, "https://rpc.testnet.near.org"]), "testnet", key.account_id!, key.private_key);
       const settle = async (signature: string) => {
         await caller.functionCall({ contractId: state.vault, methodName: "settle_attested", args: { op_id: op.op_id, signature, cancellation: false }, gas: 100_000_000_000_000n, attachedDeposit: 0n });
         return until("read", () => rpcView<Op | null>("get_operation", { op_id: op.op_id }), (now) => now !== null, 60).then((now) => now!.state);
@@ -966,8 +968,8 @@ Object.assign(steps, {
       await caller.functionCall({ contractId: state.vault, methodName: "settle_attested", args: { op_id: op.op_id, signature: real.attest(state.vault, id, ETHEREUM, hash, false), cancellation: false }, gas: 100_000_000_000_000n, attachedDeposit: 0n });
       const after = await until("confirmed", () => rpcView<Op | null>("get_operation", { op_id: op.op_id }), (now) => now?.state === "Confirmed", 60);
       const seconds = Math.round((Date.now() - started) / 1000);
-      const wallet = await rpcView<{ active_operation: number[] | null }>("get_wallet", { chain_id: ETHEREUM });
-      check(wallet.active_operation === null, "the wallet is still held");
+      const wallet = await rpcView<{ in_flight: number[][] }>("get_wallet", { chain_id: ETHEREUM });
+      check(wallet.in_flight.length === 0, "the wallet is still held");
       return `forged and misaddressed attestations left it ${afterForged}; the attester's made it ${after!.state} in ${seconds} s (vault asked the registry for the key); wallet free`;
     });
   },
