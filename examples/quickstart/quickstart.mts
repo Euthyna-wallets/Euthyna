@@ -27,8 +27,16 @@ async function api<T>(path: string, body?: unknown, method = body === undefined 
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const json = (await response.json()) as T & { error?: { code: string; message: string } };
-  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${json.error?.code} ${json.error?.message}`);
+  const text = await response.text();
+  let json = {} as T & { error?: { code: string; message: string } };
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // Not JSON: an answer from the edge (502, 504), not from the API.
+  }
+  // Relaying a signature waits for the chain; when the edge gives up first, the action's status says what happened.
+  if (response.status >= 502 && path.endsWith("/signatures")) return json;
+  if (!response.ok) throw new Error(`${method} ${path}: ${response.status} ${json.error?.code ?? ""} ${json.error?.message ?? text.slice(0, 80)}`);
   return json;
 }
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, what: string): Promise<T> {
