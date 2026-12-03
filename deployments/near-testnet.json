@@ -350,5 +350,27 @@
     "publish_tx": "4dDg4YruiHGRYhzHAstGNaZfcSh1B2Hjn6PWQrRzgWAm",
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
     "changes": ["The rule delay is for administration only: owners' transactions and signatures start at once", "personal_sign (EIP-191), read as text by the owners", "Passkeys of native Android apps (apk-key-hash origin)", "EIP-7702 off: an authorization to the zero address clears the wallet's code", "Solana: the account as one of up to 8 signers", "CoW price floors per role", "purge: ended operations forgotten after 30 days", "Removing a role clears its EIP-712 rights"]
+  },
+  "vault_v16": {
+    "observed_at": "2026-12-03T08:00:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "2LdE37pZeTSir3bjM6ZbkD9zURHWjTNgnAAmbzymUzFo",
+    "version": 16,
+    "wasm_size": 1424893,
+    "sha256_hex": "13e2ae88bb95bdfa70255a6640ced31c42173952ede287ddb64e66fbd59ac796",
+    "source_commit": "30692193b7b2bd5cf2eab70a354cb1018daf1a06",
+    "publish_tx": "2GYxhgGA5BGrBz9krdctawZssvnpzwr6PpUcUgn7NVQB",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
+    "changes": ["settle_attested: on a chain NEAR MPC does not attest, the vault settles on the attester's Ed25519 signature, by the key its Nomos names; never a rollback"]
+  },
+  "attester_registry": {
+    "observed_at": "2026-12-03T08:00:00Z",
+    "account": "euthyna-attester.testnet",
+    "code": "contracts/res/nomos.wasm (sha256 2a11569dd33e372eb22ba0d8cf585bbe92711bc74586ce93b1b7b4a025641679), used only for attester_key",
+    "owner": "euthyna-vaults-owner.testnet",
+    "attester_key": "fe696ccc61eb6102bb5593ba490d967e0b2fe1a6fe7b797e12625b4806c5e4e6",
+    "deploy_tx": "7f8fWYacN3bG5T5hTfHfowUzLHGAzEeA8mkiVi94sUg2",
+    "access_keys": 0,
+    "why": "the first testnet Nomos is immutable and has no attester_key: its vaults fall back to this account (testnet only)"
   }
 }

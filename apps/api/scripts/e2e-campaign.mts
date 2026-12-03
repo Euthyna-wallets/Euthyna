@@ -907,6 +907,70 @@ Object.assign(steps, {
       return `on: code ${delegated.slice(0, 20)}…; off: code ${cleared} (enabled ${after.enabled})`;
     });
   },
+  /**
+   * Vault version 16: on Ethereum, which NEAR MPC does not attest, the vault settles on the
+   * attester's signature. The transaction is signed by the vault but not mined here (the wallet has
+   * no Sepolia ETH): the step brings the attestation itself, which also shows the worst an
+   * attestation can do. Needs ATTESTER_PRIVATE_KEY (the key the registry names) and CALLER_KEY (a
+   * NEAR key file, any account).
+   */
+  async attested() {
+    const fs = await import("node:fs");
+    const { attesterOf } = await import("../src/attestation.js");
+    const { pooledAccount, RpcPool } = await import("../src/rpc-pool.js");
+    const ETHEREUM = 11155111;
+    const rpcView = async <T>(method: string, args: unknown): Promise<T> => {
+      const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") } }) });
+      const body = (await response.json()) as { result?: { result: number[] }; error?: unknown };
+      if (!body.result) throw new Error(`${method}: ${JSON.stringify(body.error).slice(0, 200)}`);
+      return JSON.parse(Buffer.from(body.result.result).toString()) as T;
+    };
+    type Op = { op_id: number[]; state: string; request: { chain_id: number }; signed_transaction: number[] | null };
+    const { keccak256 } = await import("viem");
+
+    await step("the account gets its Ethereum wallet (owner action)", async () => {
+      const wallets = async () => (await api<{ wallets: Wallet[] }>(`/accounts/${state.accountId}`)).wallets;
+      if (!(await wallets()).some((wallet) => wallet.network === `eip155:${ETHEREUM}` && wallet.address)) {
+        const asked = await api<{ id: string }>(`/accounts/${state.accountId}/wallets`, { method: "POST", json: { network: "ethereum" } });
+        const done = await signAction(asked.id);
+        check(done.status === "executed", `wallet ${done.status} ${done.failure ?? ""}`);
+      }
+      const list = await until("address", wallets, (now) => now.some((wallet) => wallet.network === `eip155:${ETHEREUM}` && Boolean(wallet.address)), 300);
+      return list.find((wallet) => wallet.network === `eip155:${ETHEREUM}`)!.address!;
+    });
+
+    await step("on Ethereum, the vault settles on the attester's signature: a forged one changes nothing, the real one confirms and frees the wallet", async () => {
+      check(process.env.ATTESTER_PRIVATE_KEY && process.env.CALLER_KEY, "ATTESTER_PRIVATE_KEY and CALLER_KEY");
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: ["0x000000000000000000000000000000000000dEaD", 1n] });
+      const proposed = await api<{ id: string }>(`/accounts/${state.accountId}/transactions`, { method: "POST", json: { title: "E2E attested", transactions: [{ network: `eip155:${ETHEREUM}`, to: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238", data }] } });
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      const signed = await until("the vault's signature", () => rpcView<Op[]>("list_dao_transactions", { limit: 5 }), (list) => list.some((op) => op.request.chain_id === ETHEREUM && op.state === "PossiblySigned" && op.signed_transaction), 420);
+      const op = signed.find((item) => item.request.chain_id === ETHEREUM && item.state === "PossiblySigned")!;
+      const hash = Buffer.from(keccak256(Uint8Array.from(op.signed_transaction!)).slice(2), "hex");
+      const key = JSON.parse(fs.readFileSync(process.env.CALLER_KEY!, "utf8")) as { account_id: string; private_key: string };
+      const caller = await pooledAccount(new RpcPool([NEAR_RPC, "https://rpc.testnet.near.org"]), "testnet", key.account_id, key.private_key);
+      const settle = async (signature: string) => {
+        await caller.functionCall({ contractId: state.vault, methodName: "settle_attested", args: { op_id: op.op_id, signature, cancellation: false }, gas: 100_000_000_000_000n, attachedDeposit: 0n });
+        return until("read", () => rpcView<Op | null>("get_operation", { op_id: op.op_id }), (now) => now !== null, 60).then((now) => now!.state);
+      };
+      const real = attesterOf(process.env.ATTESTER_PRIVATE_KEY!);
+      const forged = attesterOf("11".repeat(32));
+      const id = Uint8Array.from(op.op_id);
+      const afterForged = await settle(forged.attest(state.vault, id, ETHEREUM, hash, false));
+      check(afterForged === "PossiblySigned", `a forged attestation: ${afterForged}`);
+      // The right key, another vault's name: nothing either.
+      const afterOther = await settle(real.attest("other.testnet", id, ETHEREUM, hash, false));
+      check(afterOther === "PossiblySigned", `another vault's attestation: ${afterOther}`);
+      const started = Date.now();
+      await caller.functionCall({ contractId: state.vault, methodName: "settle_attested", args: { op_id: op.op_id, signature: real.attest(state.vault, id, ETHEREUM, hash, false), cancellation: false }, gas: 100_000_000_000_000n, attachedDeposit: 0n });
+      const after = await until("confirmed", () => rpcView<Op | null>("get_operation", { op_id: op.op_id }), (now) => now?.state === "Confirmed", 60);
+      const seconds = Math.round((Date.now() - started) / 1000);
+      const wallet = await rpcView<{ active_operation: number[] | null }>("get_wallet", { chain_id: ETHEREUM });
+      check(wallet.active_operation === null, "the wallet is still held");
+      return `forged and misaddressed attestations left it ${afterForged}; the attester's made it ${after!.state} in ${seconds} s (vault asked the registry for the key); wallet free`;
+    });
+  },
   async revoke() {
     await step("one owner suspends the signing agent: its CoW orders get a cancellation the vault signs (version 13)", async () => {
       check(state.typedAgentId && state.typedAgentAccount, "run agentTyped first");
