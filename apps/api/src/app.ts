@@ -20,6 +20,8 @@ import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
+import { BASE_CHAIN_ID } from "./evm-chains.js";
+
 import { AgentProvisioningError, type AgentProvisioningService } from "./agent-provisioning.js";
 import type { AgentIdentity, AuthGateway, ConsoleIdentity } from "./auth-gateway.js";
 import type { SolanaFuel } from "./solana-fuel.js";
@@ -80,12 +82,12 @@ const addressSchema = z
 const supplierSchema = z.object({
   name: z.string().min(1).max(120),
   contact: z.string().max(200).optional(),
-  chainId: z.number().int().positive().default(84532),
+  chainId: z.number().int().positive().default(BASE_CHAIN_ID),
   address: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
 });
 
 const walletSchema = z.object({
-  chainId: z.number().int().positive().default(84532),
+  chainId: z.number().int().positive().default(BASE_CHAIN_ID),
   address: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
 });
 

@@ -12,6 +12,7 @@ import { createBaseRelayer, createChainRelayers } from "./relayer.js";
 import { keepDelegated } from "./delegation-keeper.js";
 import { followCompanies } from "./chain-follower.js";
 import { vaultNotices } from "./vault-notices.js";
+import { BASE_CHAIN_ID } from "./evm-chains.js";
 import { SolanaFollower } from "./solana-follower.js";
 import { solanaRpc } from "@euthyna/sdk/solana";
 
@@ -118,7 +119,7 @@ async function keepWalletsDelegated() {
     : [...delegating];
   const next = new Set<string>(scan ? [] : delegating);
   for (const vaultAccountId of vaults) {
-    const outcome = await keepDelegated(near, base, vaultAccountId, 84532).catch((error: unknown) => `failed: ${String(error).slice(0, 160)}`);
+    const outcome = await keepDelegated(near, base, vaultAccountId, BASE_CHAIN_ID).catch((error: unknown) => `failed: ${String(error).slice(0, 160)}`);
     // A failed look (an RPC error) is tried again on the next round: the timer no longer comes back in 30 s.
     if (outcome === "signing" || outcome === "submitted" || outcome.startsWith("failed")) next.add(vaultAccountId);
     else next.delete(vaultAccountId);

@@ -65,6 +65,10 @@ const schema = z.object({
   NEAR_RPC_MIN_INTERVAL_MS: z.coerce.number().int().min(0).max(5_000).default(150),
   /** Base Sepolia endpoints, comma separated, best first; the public ones follow (endpoints.ts). */
   BASE_SEPOLIA_RPC_URL: z.string().min(1).default("https://sepolia.base.org"),
+  /** Base's endpoints on mainnet (comma separated, best first). Required there; it takes the place of BASE_SEPOLIA_RPC_URL. */
+  BASE_RPC_URL: z.string().min(1).optional(),
+  /** Ethereum's endpoints on mainnet. Required there; it takes the place of ETHEREUM_SEPOLIA_RPC_URL. */
+  ETHEREUM_RPC_URL: z.string().min(1).optional(),
   BASE_MAINNET_RPC_URL: z.string().min(1).optional(),
   /** Mainnet EVM endpoints by chain, comma separated (EVM_RPC_URLS_1, _42161, _8453, _999): none built in. */
   EVM_RPC_URLS_1: z.string().min(1).optional(),
@@ -272,6 +276,14 @@ export function loadEnv(input: NodeJS.ProcessEnv = process.env): Env {
     // Mainnet never runs on a built-in or testnet endpoint: each chain is configured (docs/rpc.md).
     if (/testnet/.test(parsed.NEAR_RPC_URL) || input.NEAR_RPC_URL === undefined) throw new Error("NEAR_RPC_URL must name a mainnet endpoint on mainnet");
     if (input.SOLANA_RPC_URL === undefined || /devnet/.test(parsed.SOLANA_RPC_URL)) throw new Error("SOLANA_RPC_URL must name mainnet endpoints on mainnet");
+    if (!parsed.BASE_RPC_URL || /sepolia|testnet/i.test(parsed.BASE_RPC_URL)) throw new Error("BASE_RPC_URL must name Base mainnet endpoints on mainnet");
+    if (!parsed.ETHEREUM_RPC_URL || /sepolia|testnet/i.test(parsed.ETHEREUM_RPC_URL)) throw new Error("ETHEREUM_RPC_URL must name Ethereum mainnet endpoints on mainnet");
+    // The rest of the server reads one name per chain: on mainnet it holds the mainnet endpoints.
+    parsed.BASE_SEPOLIA_RPC_URL = parsed.BASE_RPC_URL;
+    parsed.ETHEREUM_SEPOLIA_RPC_URL = parsed.ETHEREUM_RPC_URL;
+    for (const [name, value] of [["NOMOS_ID", parsed.NOMOS_ID], ["MPC_CONTRACT_ID", parsed.MPC_CONTRACT_ID], ["DAO_FACTORY_ID", parsed.DAO_FACTORY_ID], ["NEAR_RELAYER_ACCOUNT_ID", parsed.NEAR_RELAYER_ACCOUNT_ID]] as const) {
+      if (/\.testnet$/.test(value)) throw new Error(`${name} (${value}) is a testnet account: name its mainnet one on mainnet`);
+    }
   }
   if (BigInt(parsed.BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI) > BigInt(parsed.BASE_TX_MAX_FEE_PER_GAS_CAP_WEI)) {
     throw new Error("BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI must not exceed BASE_TX_MAX_FEE_PER_GAS_CAP_WEI");

@@ -37,7 +37,8 @@ import { PaymentService } from "./payments.js";
 import { OmniRolesError, OmniRolesService } from "./omniroles.js";
 import { ownerTransactionView } from "./owner-transactions.js";
 import { ApiError } from "./public-api/errors.js";
-import { BASE_SEPOLIA, describeDaoTransactions } from "@euthyna/sdk/roles";
+import { describeDaoTransactions } from "@euthyna/sdk/roles";
+import { BASE_PROFILE, ETHEREUM_CHAIN_ID } from "./evm-chains.js";
 import { vaultNotices } from "./vault-notices.js";
 import { TtlCache } from "./ttl-cache.js";
 import { chequeChain, finalTransaction, NearChequeRelayer, storageRegistered } from "./market/near-market.js";
@@ -119,7 +120,7 @@ const omniroles = new OmniRolesService(prisma, near, {
   sealedOrdersId: env.SEALED_ORDERS_ACCOUNT_ID,
   baseRpcUrl: env.BASE_SEPOLIA_RPC_URL,
   extraRpcUrls: {
-    11155111: env.ETHEREUM_SEPOLIA_RPC_URL,
+    [ETHEREUM_CHAIN_ID]: env.ETHEREUM_SEPOLIA_RPC_URL,
     ...(env.EVM_RPC_URLS_1 ? { 1: env.EVM_RPC_URLS_1 } : {}),
     ...(env.EVM_RPC_URLS_42161 ? { 42161: env.EVM_RPC_URLS_42161 } : {}),
     ...(env.EVM_RPC_URLS_8453 ? { 8453: env.EVM_RPC_URLS_8453 } : {}),
@@ -357,7 +358,7 @@ const app = createApp({
     async transactionDrafts(vault, transactions) {
       try {
         const drafts = await omniroles.draftTransactions(vault, transactions);
-        return { drafts, ...describeDaoTransactions(drafts, { profile: BASE_SEPOLIA }) };
+        return { drafts, ...describeDaoTransactions(drafts, { profile: BASE_PROFILE }) };
       } catch (error) {
         if (error instanceof OmniRolesError) throw new ApiError(error.status, error.code, error.message);
         throw error;

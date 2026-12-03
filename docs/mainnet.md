@@ -1,0 +1,71 @@
+# Opening mainnet
+
+A server serves one network. The mainnet server is a second deployment (its own Fly apps, its own
+database), configured as below. Nothing here has run on mainnet yet: the code paths are the
+testnet ones, selected by `NEAR_NETWORK_ID=mainnet`, and are covered by unit tests only.
+
+## What was checked on chain (3 December 2026)
+
+| | Result |
+| --- | --- |
+| NEAR MPC `v1.signer` | Same code as `v1.signer-prod.testnet` (hash `GyLc4x4iNZ9cKNPeJE1DD5knt6i5YKmvmEDHY8GZgUjE`), same domains: 0 ECDSA, 1 Ed25519, 3 ForeignTx. The vault needs no change |
+| Chains MPC attests (`get_available_foreign_chains`) | Solana, Base, Bnb, Arbitrum, Polygon, Avalanche, and others. **Not Ethereum, not Bitcoin** |
+| Base tokens and routers | USDC, EURC, WETH, SwapRouter02, Uniswap V2 router: addresses from Circle's and Uniswap's documentation, read back on Base (symbol, decimals, WETH9, factory) |
+
+Ethereum is not attested by MPC: owners' transactions work there, agents' operations do not
+settle. It was already so on Sepolia.
+
+## What the server does differently on mainnet
+
+- Chains: Base (8453) and Ethereum (1) instead of Base Sepolia and Sepolia (`src/evm-chains.ts`).
+- New vaults are created with `settlement_config.mainnet = true`: the vault then asks MPC for
+  `Finalized` blocks and the mainnet chain ids.
+- It refuses to start unless `NEAR_RPC_URL`, `SOLANA_RPC_URL`, `BASE_RPC_URL` and `ETHEREUM_RPC_URL`
+  name mainnet endpoints and `NOMOS_ID`, `MPC_CONTRACT_ID`, `DAO_FACTORY_ID` and the relayer are
+  mainnet accounts. No public endpoint is used as a fallback.
+- Delegated mode (EIP-7702) is closed until `EuthynaExecutor` is deployed on Base and its address
+  added to `EUTHYNA_EXECUTORS` (packages/sdk/src/roles.ts).
+- Kits and the token-named role blocks stay testnet-only: mainnet roles are written with contract
+  calls (`evm-call`, `near-call`, `solana-program`, `evm-signatures`, `hyperliquid`).
+- The gas tank runs when `BASE_GAS_TANK_PRIVATE_KEY` is set: it then gives **real ETH** to wallets,
+  capped by `BASE_GAS_TANK_PER_WALLET_DAY_WEI`. Leave the key unset to make wallets pay their own gas.
+
+## Steps, in order
+
+Costs are paid by the operator.
+
+1. **NEAR accounts.** The relayer (it is also the parent of every vault: `NEAR_ACCOUNT_PARENT` must
+   be the relayer) and the Nomos account, both with full-access keys kept offline after setup.
+2. **Nomos.** Deploy `contracts/res/nomos.wasm` on the Nomos account (`new` with its owner), then
+   publish the vault: `node nomos-publish.cjs contracts/res/vault.wasm "<notes>"`. The hash must be
+   `86kQkbibScqEajp64YJ95nh8uEDhTeZ3JKr57FdPfUZx` (version 15, sha256 `697acbba…`): the build is
+   reproducible, so the testnet and mainnet versions are the same bytes. Publishing costs the
+   storage of 1.4 MB as a global contract: about 140 NEAR on testnet.
+3. **Executor** (optional, for delegated mode). Deploy `contracts/evm/executor` on Base, verify it,
+   add its address to `EUTHYNA_EXECUTORS[8453]`, release.
+4. **Endpoints.** Paid RPC for NEAR, Base, Ethereum and Solana (docs/rpc.md).
+5. **Server.** New Fly apps and PostgreSQL. Secrets:
+
+   ```
+   NEAR_NETWORK_ID=mainnet
+   NEAR_RPC_URL=…            NEAR_RPC_URLS=…
+   NEAR_RELAYER_ACCOUNT_ID=… NEAR_RELAYER_PRIVATE_KEY=…
+   NOMOS_ID=…                MPC_CONTRACT_ID=v1.signer
+   DAO_FACTORY_ID=sputnik-dao.near
+   BASE_RPC_URL=…            ETHEREUM_RPC_URL=…         SOLANA_RPC_URL=…
+   OMNIROLES_RULE_DELAY_SECONDS=86400
+   BASE_GAS_TANK_PRIVATE_KEY=…   (optional)
+   ```
+
+   plus the secrets every server has (database, auth, webhooks, mail). Build the console with
+   `VITE_NEAR_NETWORK=mainnet`.
+6. **Fund** the relayer (it pays every owner action and agent call) and, if used, the gas tank.
+7. **Prove it.** Run `examples/quickstart` and the end-to-end campaign against the mainnet API
+   with small amounts before opening it.
+
+## Not done
+
+- The bank rail, email recovery, Omni Bridge fees and the shares contracts still default to testnet
+  accounts: each is off or must be named for mainnet before use.
+- No Aave pool and no bridge in the Base profile: neither address was checked against its issuer.
+- No third-party audit.

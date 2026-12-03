@@ -105,7 +105,8 @@ let chosenNearModule: string | undefined;
 
 export function nearSelector(): Promise<WalletSelector> {
   selectorPromise ??= setupWalletSelector({
-    network: "testnet",
+    // The console is built for one network, as its server serves one.
+    network: import.meta.env.VITE_NEAR_NETWORK === "mainnet" ? "mainnet" : "testnet",
     modules: [setupMeteorWallet(), setupHotWallet(), setupIntearWallet(), setupMyNearWallet()],
   });
   return selectorPromise;

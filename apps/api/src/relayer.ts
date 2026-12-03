@@ -1,6 +1,7 @@
 import { bytesToHex, createPublicClient, keccak256, TransactionReceiptNotFoundError, type Address, type Hex } from "viem";
 import type { Quota } from "./quota.js";
 import { endpointsFor, evmTransport } from "./endpoints.js";
+import { BASE_CHAIN_IDS, ETHEREUM_CHAIN_IDS } from "./evm-chains.js";
 import type { Env } from "./env.js";
 import { GasTank, type WalletAuthorization } from "./gas-tank.js";
 import { NearClient } from "./near.js";
@@ -118,8 +119,9 @@ export class BaseRelayer {
 
 /** `quota`: where the gas tank counts what it sent each day (PostgreSQL in production, A-12). */
 export function createBaseRelayer(env: Env, near: NearClient, quota?: Quota): BaseRelayer {
-  const tank = env.BASE_GAS_TANK_PRIVATE_KEY && env.NEAR_NETWORK_ID === "testnet"
-    ? new GasTank(env.BASE_GAS_TANK_PRIVATE_KEY as `0x${string}`, baseSepolia(env), 84532, BigInt(env.BASE_GAS_TANK_PER_WALLET_DAY_WEI), undefined, quota)
+  // On mainnet too once its key is set: it then pays real ETH, within the cap per wallet and day.
+  const tank = env.BASE_GAS_TANK_PRIVATE_KEY
+    ? new GasTank(env.BASE_GAS_TANK_PRIVATE_KEY as `0x${string}`, baseSepolia(env), BASE_CHAIN_IDS[network(env)], BigInt(env.BASE_GAS_TANK_PER_WALLET_DAY_WEI), undefined, quota)
     : null;
   if (tank) console.info(JSON.stringify({ event: "gas_tank.on", address: tank.address }));
   return new BaseRelayer(baseSepolia(env), near, tank, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized");
@@ -127,10 +129,11 @@ export function createBaseRelayer(env: Env, near: NearClient, quota?: Quota): Ba
 
 /** Relayers for the other EVM chains a company wallet can act on, by chain id. */
 export function createChainRelayers(env: Env, near: NearClient): Record<number, BaseRelayer> {
-  return { 11155111: new BaseRelayer(endpointsFor("eip155:11155111", [env.ETHEREUM_SEPOLIA_RPC_URL], network(env)), near, null, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized") };
+  const ethereum = ETHEREUM_CHAIN_IDS[network(env)];
+  return { [ethereum]: new BaseRelayer(endpointsFor(`eip155:${ethereum}`, [env.ETHEREUM_SEPOLIA_RPC_URL], network(env)), near, null, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized") };
 }
 
 
 const network = (env: Pick<Env, "NEAR_NETWORK_ID">) => (env.NEAR_NETWORK_ID === "mainnet" ? "mainnet" : "testnet");
-/** Base Sepolia's endpoints: the configured ones, then the public ones. */
-export const baseSepolia = (env: Pick<Env, "NEAR_NETWORK_ID" | "BASE_SEPOLIA_RPC_URL">) => endpointsFor("eip155:84532", [env.BASE_SEPOLIA_RPC_URL], network(env));
+/** Base's endpoints on this network (Base Sepolia on testnet): the configured ones, then on testnet the public ones. */
+export const baseSepolia = (env: Pick<Env, "NEAR_NETWORK_ID" | "BASE_SEPOLIA_RPC_URL">) => endpointsFor(`eip155:${BASE_CHAIN_IDS[network(env)]}`, [env.BASE_SEPOLIA_RPC_URL], network(env));
