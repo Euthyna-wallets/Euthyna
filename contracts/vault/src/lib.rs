@@ -101,7 +101,8 @@ trait ExtSelf {
         cancellation: bool,
         tx_hash: [u8; 32],
         signature: Base64VecU8,
-    ) -> bool;
+        asked_testnet_registry: bool,
+    ) -> PromiseOrValue<bool>;
     fn on_delegation_signature(&mut self, chain_id: u64, digest: [u8; 32]);
     fn on_settle_sponsored_verified(&mut self, op_id: OperationId, expected_payload_hash: [u8; 32]);
 }

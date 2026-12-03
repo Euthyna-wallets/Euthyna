@@ -9,6 +9,9 @@ pub(crate) struct VerifyArgs {
     payload_version: u8,
     expected_payload_hash: String,
 }
+/// Testnet only: where the first Nomos (`euthyna-accounts.testnet`, without code for it) is asked
+/// in vain, this account names the attester's key. Mainnet's Nomos names it itself.
+const TESTNET_ATTESTER_REGISTRY: &str = "euthyna-attester.testnet";
 /// What the attester signs: this vault, this operation, this chain, this transaction, and
 /// whether it is the operation's cancellation. The first line keeps it from being anything else.
 pub(crate) fn attestation_message(
@@ -146,8 +149,8 @@ impl Vault {
             .attester_key()
             .then(
                 ext_self::ext(vault)
-                    .with_static_gas(Gas::from_tgas(25))
-                    .on_attester_key(op_id, cancellation, tx_hash, signature),
+                    .with_static_gas(Gas::from_tgas(45))
+                    .on_attester_key(op_id, cancellation, tx_hash, signature, false),
             )
     }
     #[private]
@@ -157,63 +160,30 @@ impl Vault {
         cancellation: bool,
         tx_hash: [u8; 32],
         signature: Base64VecU8,
+        asked_testnet_registry: bool,
         #[callback_result] key: Result<Option<String>, PromiseError>,
-    ) -> bool {
-        // A parent that is not Nomos, or names no key: nothing is accepted.
-        let Some(key) = key
-            .ok()
-            .flatten()
-            .and_then(|hex| hex::decode(hex).ok())
-            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
-        else {
-            return false;
-        };
-        let Some(op) = self.operations.get(&op_id) else {
-            return false;
-        };
-        if op.state != OperationState::PossiblySigned {
-            return false;
+    ) -> PromiseOrValue<bool> {
+        // The first Nomos on testnet has no code to name a key and cannot be changed: there, and
+        // only there, a parent that cannot answer sends the question to the testnet registry, once.
+        if key.is_err() && !asked_testnet_registry && !self.settlement_config.mainnet {
+            return PromiseOrValue::Promise(
+                ext_nomos::ext(TESTNET_ATTESTER_REGISTRY.parse().unwrap())
+                    .with_static_gas(Gas::from_tgas(5))
+                    .attester_key()
+                    .then(
+                        ext_self::ext(env::current_account_id())
+                            .with_static_gas(Gas::from_tgas(25))
+                            .on_attester_key(op_id, cancellation, tx_hash, signature, true),
+                    ),
+            );
         }
-        // The transaction may have been replaced while Nomos answered: the hash is read again.
-        let raw = if cancellation {
-            op.cancellation
-                .as_ref()
-                .and_then(|c| c.signed_transaction.as_ref())
-        } else {
-            op.signed_transaction.as_ref()
-        };
-        if !raw.is_some_and(|raw| env::keccak256_array(raw) == tx_hash) {
-            return false;
-        }
-        let Ok(signature) = <[u8; 64]>::try_from(signature.0) else {
-            return false;
-        };
-        let message = attestation_message(
-            env::current_account_id().as_str(),
-            &op_id,
-            op.request.chain_id,
-            &tx_hash,
-            cancellation,
-        );
-        if !env::ed25519_verify(&signature, &message, &key) {
-            return false;
-        }
-        env::log_str(&format!(
-            "SETTLED_ATTESTED:{}:{}",
-            hex::encode(op_id),
-            hex::encode(tx_hash)
-        ));
-        // Never a rollback: what the operation reserved stays spent, whatever was attested.
-        self.release_operation(
+        PromiseOrValue::Value(self.settle_on_attestation(
             op_id,
-            if cancellation {
-                OperationState::Cancelled
-            } else {
-                OperationState::Confirmed
-            },
-            false,
-        );
-        true
+            cancellation,
+            tx_hash,
+            signature,
+            key.ok().flatten(),
+        ))
     }
     #[private]
     pub fn on_settle_verified(
@@ -276,6 +246,69 @@ impl Vault {
     }
 }
 impl Vault {
+    /// The attestation checked against the key a registry named; false leaves everything as it was.
+    fn settle_on_attestation(
+        &mut self,
+        op_id: OperationId,
+        cancellation: bool,
+        tx_hash: [u8; 32],
+        signature: Base64VecU8,
+        key: Option<String>,
+    ) -> bool {
+        // No key named: nothing is accepted.
+        let Some(key) = key
+            .and_then(|hex| hex::decode(hex).ok())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        else {
+            return false;
+        };
+        let Some(op) = self.operations.get(&op_id) else {
+            return false;
+        };
+        if op.state != OperationState::PossiblySigned {
+            return false;
+        }
+        // The transaction may have been replaced while Nomos answered: the hash is read again.
+        let raw = if cancellation {
+            op.cancellation
+                .as_ref()
+                .and_then(|c| c.signed_transaction.as_ref())
+        } else {
+            op.signed_transaction.as_ref()
+        };
+        if !raw.is_some_and(|raw| env::keccak256_array(raw) == tx_hash) {
+            return false;
+        }
+        let Ok(signature) = <[u8; 64]>::try_from(signature.0) else {
+            return false;
+        };
+        let message = attestation_message(
+            env::current_account_id().as_str(),
+            &op_id,
+            op.request.chain_id,
+            &tx_hash,
+            cancellation,
+        );
+        if !env::ed25519_verify(&signature, &message, &key) {
+            return false;
+        }
+        env::log_str(&format!(
+            "SETTLED_ATTESTED:{}:{}",
+            hex::encode(op_id),
+            hex::encode(tx_hash)
+        ));
+        // Never a rollback: what the operation reserved stays spent, whatever was attested.
+        self.release_operation(
+            op_id,
+            if cancellation {
+                OperationState::Cancelled
+            } else {
+                OperationState::Confirmed
+            },
+            false,
+        );
+        true
+    }
     fn start_settlement(
         &mut self,
         op_id: OperationId,
