@@ -1060,7 +1060,7 @@ Object.assign(steps, {
       const list = await until("signed", () => api<{ data: Sent[] }>(`/accounts/${state.accountId}/bitcoin-transactions`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 600);
       const mine = list.data.find((item) => item.sequence > before)!;
       // The network takes it only if every input's signature is right.
-      const seen = await until("broadcast", () => fetch(`https://mempool.space/testnet4/api/tx/${mine.txid}/status`).then((response) => ({ ok: response.ok })), (now) => now.ok, 300);
+      const seen = await until("broadcast", () => fetch(`https://mempool.space/testnet4/api/tx/${mine.txid}`).then((response) => ({ ok: response.ok })), (now) => now.ok, 300);
       check(seen.ok, "not on the network");
       return `address ${btc.address}; ${mine.inputs} input(s) signed by MPC, fee ${mine.fee_sats} sats, accepted by the network: ${mine.txid}`;
     });
@@ -1221,6 +1221,29 @@ Object.assign(steps, {
       check(await signedBy(digest, r, s, publicKey), "the signature is not over this message");
       check(!(await signedBy(bip322Digest(hexToBytes(`0x${ownScript.slice(4)}`), new TextEncoder().encode(`${message}!`)), r, s, publicKey)), "it also signs another message");
       return `${address} signed it: ${String(mine.bip322_signature).slice(0, 24)}… (BIP-322 simple)`;
+    });
+  },
+  /** After `v18`, with confirmed coins on the account's address: the agent's payment on the network itself. */
+  async v18paid() {
+    await step("SDK: the agent pays with the account's real coins; the Bitcoin network takes the transaction", async () => {
+      const { NearVaultGateway, OnchainAgentClient } = await import("@euthyna/sdk");
+      const { esploraApi } = await import("@euthyna/sdk/bitcoin");
+      const ROLE = "btc-payouts";
+      const PAYEE = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+      const mempool = "https://mempool.space/testnet4/api";
+      const gateway = await NearVaultGateway.connect({
+        networkId: "testnet", rpcUrl: NEAR_RPC, accountId: String(state.btcAgentAccount), vaultAccountId: String(state.vault), role: ROLE, chainId: 84532,
+        privateKey: String(state.btcAgentKey),
+        relay: async (signedDelegate) => (await request<{ outcome: import("@euthyna/sdk").RelayOutcome }>(`${API}/v1/agent/relay`, { method: "POST", headers: { "x-api-key": String(state.btcAgentApiKey), "content-type": "application/json" }, body: JSON.stringify({ signedDelegate }) })).outcome,
+      });
+      const agent = new OnchainAgentClient(gateway as never, (async () => { throw new Error("no EVM RPC"); }) as never);
+      const result = (await agent.bitcoinPayment({ to: PAYEE, amount: "10000", chainId: 84532, reference: `e2e-btc-paid-${Date.now()}` }, esploraApi(mempool))) as Record<string, unknown>;
+      check(result.outcome === "sent", `payment: ${JSON.stringify(result).slice(0, 400)}`);
+      // The network's own nodes checked every signature and amount before relaying it.
+      const seen = await until("on the network", () => fetch(`${mempool}/tx/${result.txid}`).then(async (response) => (response.ok ? ((await response.json()) as { vout: Array<{ scriptpubkey_address: string; value: number }>; fee: number }) : null)), (now) => now !== null, 120);
+      check(seen!.vout[0]?.scriptpubkey_address === PAYEE && seen!.vout[0]?.value === 10_000, `outputs ${JSON.stringify(seen!.vout)}`);
+      check(seen!.fee > 0 && seen!.fee <= 3_000, `fee ${seen!.fee}`);
+      return `${result.txid}: 10000 sats to ${PAYEE}, fee ${seen!.fee} sats, accepted by the Bitcoin network`;
     });
   },
   async bank() {

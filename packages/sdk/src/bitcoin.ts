@@ -49,10 +49,14 @@ export function esploraApi(base: string, fetcher: typeof fetch = fetch): Bitcoin
       return text.trim();
     },
     async status(txid) {
-      const response = await get(`/tx/${txid}/status`);
+      // The transaction itself: `/tx/{txid}/status` answers 200 `{"confirmed":false}` for a
+      // transaction no node has seen (mempool.space, seen on testnet4), which would pass for sent.
+      const response = await get(`/tx/${txid}`);
       if (response.status === 404) return { known: false, confirmed: false };
       if (!response.ok) throw new Error(`Bitcoin API: ${response.status} reading ${txid}`);
-      return { known: true, confirmed: Boolean(((await response.json()) as { confirmed?: boolean }).confirmed) };
+      const tx = (await response.json()) as { txid?: string; status?: { confirmed?: boolean } };
+      if (tx.txid !== txid) return { known: false, confirmed: false };
+      return { known: true, confirmed: Boolean(tx.status?.confirmed) };
     },
   };
 }
