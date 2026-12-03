@@ -51,12 +51,20 @@ describe("a Bitcoin transaction laid out for the owners", () => {
       if (url.endsWith("/utxo")) return Response.json([{ txid: "ab", vout: 1, value: 7, status: { confirmed: true } }]);
       if (url.endsWith("/v1/fees/recommended")) return new Response("not found", { status: 404 });
       if (url.endsWith("/fee-estimates")) return Response.json({ "6": 3.2 });
-      if (url.endsWith("/status")) return new Response("Transaction not found", { status: 404 });
+      // As mempool.space answers: `/status` says 200 for a transaction nobody has seen; the
+      // transaction itself is 404 until a node has it.
+      if (url.endsWith("/status")) return Response.json({ confirmed: false });
+      if (url.endsWith("/tx/ab")) return new Response("Transaction not found", { status: 404 });
+      if (url.endsWith("/tx/cd")) return Response.json({ txid: "cd", status: { confirmed: false } });
+      if (url.endsWith("/tx/ef")) return Response.json({ txid: "ef", status: { confirmed: true, block_height: 9 } });
       return new Response("txid-1\n");
     }) as never);
     expect(await api.utxos("tb1q")).toEqual([{ txid: "ab", vout: 1, value: 7, confirmed: true }]);
     expect(await api.feeRate()).toBe(3.2);
     expect(await api.status("ab")).toEqual({ known: false, confirmed: false });
+    expect(await api.status("cd")).toEqual({ known: true, confirmed: false });
+    expect(await api.status("ef")).toEqual({ known: true, confirmed: true });
+    expect(calls.some((call) => call.endsWith("/status"))).toBe(false);
     expect(await api.broadcast("00")).toBe("txid-1");
     expect(calls).toContain("POST https://btc.example/api/tx");
   });
