@@ -1035,6 +1035,36 @@ Object.assign(steps, {
       return `${proposed.summary}; vault runs version ${latest.number}; an unpublished hash is refused`;
     });
   },
+  async bitcoin() {
+    type Btc = { network: string; address: string; balance_sats: string; unconfirmed_sats: string; coins: number };
+    type Sent = { sequence: number; state: string; txid: string | null; inputs: number; inputs_signed: number; fee_sats: string };
+    await step("Bitcoin: the account's native SegWit address; a send the owners approve is signed input by input and broadcast", async () => {
+      const btc = await api<Btc>(`/accounts/${state.accountId}/bitcoin`);
+      check(/^tb1q[0-9a-z]{38}$/.test(btc.address) && btc.network === "bitcoin-testnet4", `address ${btc.address} on ${btc.network}`);
+      const send = (json: unknown) => api<{ id: string; summary: string }>(`/accounts/${state.accountId}/bitcoin-transactions`, { method: "POST", json });
+      const refused = async (json: unknown) => send(json).then(() => "accepted", (error: HttpError) => `${error.status} ${(error.body as { error?: { code?: string } })?.error?.code ?? ""}`);
+      const elsewhere = await refused({ payments: [{ to: "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", amount_sats: "1000" }] });
+      check(elsewhere.startsWith("400"), `a mainnet address: ${elsewhere}`);
+      const dust = await refused({ payments: [{ to: btc.address, amount_sats: "100" }] });
+      check(dust.startsWith("400"), `dust: ${dust}`);
+      const tooMuch = await refused({ payments: [{ to: btc.address, amount_sats: String(Number(btc.balance_sats) + 1_000) }] });
+      check(tooMuch.startsWith("409 insufficient_funds"), `more than it holds: ${tooMuch}`);
+      if (Number(btc.balance_sats) < 2_000) return `address ${btc.address}; holds ${btc.balance_sats} sats: a mainnet address, dust and an amount over the balance refused; NOT SENT (send testnet4 coins to the address to run the rest)`;
+      const before = (await api<{ data: Sent[] }>(`/accounts/${state.accountId}/bitcoin-transactions`)).data[0]?.sequence ?? 0;
+      const proposed = await send({ title: "E2E", payments: [{ to: btc.address, amount_sats: "1000" }] });
+      const action = await api<{ owner_action?: { text?: string } }>(`/actions/${proposed.id}`);
+      const text = action.owner_action?.text ?? "";
+      check(text.includes("0.00001000 BTC") && text.includes(btc.address) && /fee/i.test(text), `the owners read: ${text.slice(0, 400)}`);
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      const list = await until("signed", () => api<{ data: Sent[] }>(`/accounts/${state.accountId}/bitcoin-transactions`), (now) => now.data.some((item) => item.sequence > before && item.state === "signed"), 600);
+      const mine = list.data.find((item) => item.sequence > before)!;
+      // The network takes it only if every input's signature is right.
+      const seen = await until("broadcast", () => fetch(`https://mempool.space/testnet4/api/tx/${mine.txid}/status`).then((response) => ({ ok: response.ok })), (now) => now.ok, 300);
+      check(seen.ok, "not on the network");
+      return `address ${btc.address}; ${mine.inputs} input(s) signed by MPC, fee ${mine.fee_sats} sats, accepted by the network: ${mine.txid}`;
+    });
+  },
   async bank() {
     await step("bank: simulated holder verification, IBAN, simulated SEPA transfer", async () => {
       const started = await api<{ verification: string; hosted_url: string | null }>(`/accounts/${state.accountId}/bank/onboarding`, { method: "POST", json: { holder: "business" } });

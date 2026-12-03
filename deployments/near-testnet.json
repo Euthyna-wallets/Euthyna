@@ -363,10 +363,22 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
     "changes": ["settle_attested: on a chain NEAR MPC does not attest, the vault settles on the attester's Ed25519 signature, by the key its Nomos names; never a rollback"]
   },
+  "vault_v17": {
+    "observed_at": "2026-12-03T12:00:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "FFWyCrApaGGbPr2DNRhS21RYLCF8ck6mAhraTDKBBGMp",
+    "version": 17,
+    "wasm_size": 1478816,
+    "sha256_hex": "d3bba267d0bc7e7c97199544b4946eb98a45368b9fcdc53390e8f3c391fc7643",
+    "source_commit": "50099d3a83331f76aafb4b5d0fefb6b4208a121d",
+    "publish_tx": "FM3FyVa9N4nzNbq1323mwEt5nhktej4rUsFCkrFdUEM9",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest)",
+    "changes": ["The owners send bitcoin from the native SegWit address of the account's EVM key: submit_bitcoin_transactions, one MPC signature per input (BIP-143)"]
+  },
   "attester_registry": {
     "observed_at": "2026-12-03T08:00:00Z",
     "account": "euthyna-attester.testnet",
-    "code": "contracts/res/nomos.wasm (sha256 2a11569dd33e372eb22ba0d8cf585bbe92711bc74586ce93b1b7b4a025641679), used only for attester_key",
+    "code": "nomos.wasm as built at commit 3069219 (sha256 2a11569dd33e372eb22ba0d8cf585bbe92711bc74586ce93b1b7b4a025641679), used only for attester_key",
     "owner": "euthyna-vaults-owner.testnet",
     "attester_key": "fe696ccc61eb6102bb5593ba490d967e0b2fe1a6fe7b797e12625b4806c5e4e6",
     "deploy_tx": "7f8fWYacN3bG5T5hTfHfowUzLHGAzEeA8mkiVi94sUg2",
