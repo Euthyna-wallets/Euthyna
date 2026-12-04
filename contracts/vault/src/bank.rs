@@ -326,6 +326,7 @@ fn code_source_json(config: &BankConfig) -> String {
 }
 
 /// Asks OutLayer to run the bank signer for this payout; the callback queues the transfer.
+#[cfg(feature = "bank")]
 fn call_signer(
     config: &BankConfig,
     entry: &SealedBeneficiary,
@@ -487,6 +488,8 @@ fn json_string(value: &str) -> String {
     near_sdk::serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
 }
 
+// The entry points of this module: built only with `bank` (Cargo.toml, features).
+#[cfg(feature = "bank")]
 #[near]
 impl Vault {
     pub fn get_bank_config(&self) -> Option<BankConfig> {

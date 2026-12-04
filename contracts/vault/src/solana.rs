@@ -354,6 +354,8 @@ trait ExtSolanaSelf {
     fn on_solana_settled(&mut self, op_id: OperationId, expected_payload_hash: [u8; 32]);
 }
 
+// The entry points of this module: built only with `solana` (Cargo.toml, features).
+#[cfg(feature = "solana")]
 #[near]
 impl Vault {
     pub fn get_solana_wallet(&self) -> Option<SolanaWallet> {

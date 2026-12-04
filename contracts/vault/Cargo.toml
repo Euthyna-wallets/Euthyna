@@ -16,6 +16,19 @@ container_build_command = ["cargo", "near", "build", "non-reproducible-wasm", "-
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# What a vault is built with. State and rule changes are the same in every build: a feature adds
+# the entry points of a chain or a protocol, and what only they reach is not in the wasm without it.
+# Without any: owners, recovery, roles and budgets, EVM transactions and their settlement.
+[features]
+default = ["bitcoin", "solana", "near", "hyperliquid", "bank", "typed", "sponsored"]
+bitcoin = []
+solana = []
+near = []
+hyperliquid = []
+bank = []
+typed = []
+sponsored = []
+
 [dependencies]
 lean-json = { path = "../lean-json" }
 borsh.workspace = true

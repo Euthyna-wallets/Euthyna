@@ -440,6 +440,8 @@ trait ExtSolanaProgramSelf {
     fn on_solana_program_settled(&mut self, op_id: OperationId, expected_payload_hash: [u8; 32]);
 }
 
+// The entry points of this module: built only with `solana` (Cargo.toml, features).
+#[cfg(feature = "solana")]
 #[near]
 impl Vault {
     pub fn get_solana_program_permissions(&self, role: String) -> Vec<SolanaProgramPermission> {
