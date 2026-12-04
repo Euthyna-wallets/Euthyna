@@ -132,6 +132,8 @@ struct Admitted {
     transaction: BitcoinTransactionRequest,
 }
 
+// The entry points of this module: built only with `bitcoin` (Cargo.toml, features).
+#[cfg(feature = "bitcoin")]
 #[near]
 impl Vault {
     pub fn get_bitcoin_permissions(&self, role: String) -> Vec<BitcoinPermission> {
@@ -367,6 +369,7 @@ impl Vault {
 
     /// A held payment the role's co-signer or delay released: its transaction may be signed for a
     /// day from now, and its first input is.
+    #[cfg(feature = "bitcoin")]
     pub(crate) fn start_bitcoin(&mut self, op_id: OperationId) -> Promise {
         let op = operation(&op_id).unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"));
         let now = env::block_timestamp();

@@ -722,6 +722,8 @@ trait ExtTypedSelf {
     fn on_typed_data_signature(&mut self, op_id: OperationId);
 }
 
+// The entry points of this module: built only with `typed` (Cargo.toml, features).
+#[cfg(feature = "typed")]
 #[near]
 impl Vault {
     pub fn get_typed_data_permission(&self, role: String) -> Option<TypedDataPermission> {

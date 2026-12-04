@@ -41,14 +41,24 @@ impl Vault {
         for id in ids {
             let done = match kind {
                 PurgeKind::Evm => self.purge_evm(&id, now),
+                #[cfg(feature = "typed")]
                 PurgeKind::TypedData => crate::typed_roles::purge_one(&id, now),
+                #[cfg(feature = "hyperliquid")]
                 PurgeKind::Hyperliquid => crate::hyperliquid_roles::purge_one(&id, now),
+                #[cfg(feature = "near")]
                 PurgeKind::NearTransfer => crate::near_tokens::purge_one(&id, now),
+                #[cfg(feature = "near")]
                 PurgeKind::NearCall => crate::near_calls::purge_one(&id, now),
+                #[cfg(feature = "solana")]
                 PurgeKind::Solana => crate::solana::purge_one(&id, now),
+                #[cfg(feature = "solana")]
                 PurgeKind::SolanaProgram => crate::solana_programs::purge_one(&id, now),
+                #[cfg(feature = "bitcoin")]
                 PurgeKind::Bitcoin => crate::bitcoin_roles::purge_one(&id, now),
                 PurgeKind::OwnerAction => crate::owners::purge_used(&id, now),
+                // A kind this vault was built without: it holds nothing of it.
+                #[allow(unreachable_patterns)]
+                _ => env::panic_str(crate::NOT_IN_THIS_BUILD),
             };
             if done {
                 purged += 1;

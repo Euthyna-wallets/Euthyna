@@ -430,6 +430,7 @@ trait ExtOwnerTxsSelf {
     fn on_owner_typed_data_signature(&mut self, sequence: u64);
 }
 
+#[cfg(feature = "near")]
 #[near]
 impl Vault {
     pub fn get_near_wallet(&self) -> Option<NearWalletView> {
@@ -486,7 +487,11 @@ impl Vault {
         );
         env::log_str(&format!("OMNIROLES_NEAR_WALLET:{}", hex::encode(key)));
     }
+}
 
+#[cfg(feature = "solana")]
+#[near]
+impl Vault {
     /// Owners only: Solana messages the account signs once the rule delay has passed.
     pub fn submit_solana_transactions(&mut self, messages: Vec<Base64VecU8>) -> Vec<u64> {
         self.assert_owner();
@@ -523,7 +528,11 @@ impl Vault {
         write(KEY_SOLANA_COUNT, &count);
         sequences
     }
+}
 
+#[cfg(feature = "near")]
+#[near]
+impl Vault {
     /// Owners only: NEAR transactions from the account's NEAR address, signed after the rule delay.
     pub fn submit_near_transactions(
         &mut self,
@@ -567,7 +576,10 @@ impl Vault {
         write(KEY_NEAR_COUNT, &count);
         sequences
     }
+}
 
+#[near]
+impl Vault {
     /// Owners only: EIP-712 messages the account's EVM key signs once the rule delay has passed.
     pub fn submit_typed_data(&mut self, messages: Vec<TypedDataRequest>) -> Vec<u64> {
         self.assert_owner();
@@ -619,14 +631,21 @@ impl Vault {
     pub fn submit_personal_messages(&mut self, messages: Vec<PersonalMessage>) -> Vec<u64> {
         self.schedule_messages(messages, false)
     }
+}
 
+#[cfg(feature = "bitcoin")]
+#[near]
+impl Vault {
     /// Owners only (version 18): messages signed by the account's Bitcoin address, as BIP-322
     /// "simple" signatures (a proof of address). Kept and signed as personal messages are; the
     /// `domain_separator` of each reads `bip322`.
     pub fn submit_bitcoin_messages(&mut self, messages: Vec<PersonalMessage>) -> Vec<u64> {
         self.schedule_messages(messages, true)
     }
+}
 
+#[near]
+impl Vault {
     pub fn get_owner_typed_data(&self, sequence: u64) -> Option<OwnerTypedData> {
         read(&tx_key(KEY_TYPED, sequence))
     }
@@ -711,7 +730,11 @@ impl Vault {
         write(&tx_key(KEY_TYPED, sequence), &message);
         env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_SIGNED:{sequence}"));
     }
+}
 
+#[cfg(feature = "solana")]
+#[near]
+impl Vault {
     pub fn get_owner_solana_transaction(&self, sequence: u64) -> Option<OwnerSolanaTransaction> {
         read(&tx_key(KEY_SOLANA_TX, sequence))
     }
@@ -729,7 +752,11 @@ impl Vault {
             limit,
         )
     }
+}
 
+#[cfg(feature = "near")]
+#[near]
+impl Vault {
     pub fn get_owner_near_transaction(&self, sequence: u64) -> Option<OwnerNearTransaction> {
         read(&tx_key(KEY_NEAR_TX, sequence))
     }
@@ -747,7 +774,11 @@ impl Vault {
             limit,
         )
     }
+}
 
+#[cfg(feature = "solana")]
+#[near]
+impl Vault {
     /// Anyone, once the rule delay has passed: writes a fresh blockhash in and has MPC sign. Once.
     pub fn start_owner_solana_transaction(
         &mut self,
@@ -833,7 +864,11 @@ impl Vault {
             bs58::encode(signature).into_string()
         ));
     }
+}
 
+#[cfg(feature = "near")]
+#[near]
+impl Vault {
     /// Anyone, once the rule delay has passed: the transaction with a recent block hash, signed by
     /// MPC. Again, a minute later at the soonest, with the same nonce: at most one lands.
     pub fn start_owner_near_transaction(

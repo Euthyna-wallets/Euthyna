@@ -510,6 +510,8 @@ fn any_log_payload_hash(
     env::sha256_array(&p)
 }
 
+// The entry points of this module: built only with `sponsored` (Cargo.toml, features).
+#[cfg(feature = "sponsored")]
 #[near]
 impl Vault {
     /// The executor the wallet runs sponsored calls through on this chain (`SetEvmExecutor`).

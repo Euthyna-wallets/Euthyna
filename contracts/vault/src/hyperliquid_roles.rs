@@ -304,6 +304,8 @@ trait ExtHyperliquidSelf {
     fn on_hyperliquid_signature(&mut self, op_id: OperationId);
 }
 
+// The entry points of this module: built only with `hyperliquid` (Cargo.toml, features).
+#[cfg(feature = "hyperliquid")]
 #[near]
 impl Vault {
     pub fn get_hyperliquid_permission(&self, role: String) -> Option<HyperliquidPermission> {

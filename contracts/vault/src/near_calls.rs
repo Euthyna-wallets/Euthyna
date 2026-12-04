@@ -433,6 +433,8 @@ trait ExtNearCallSelf {
     fn on_near_call(&mut self, op_id: OperationId) -> near_tokens::NearOperationState;
 }
 
+// The entry points of this module: built only with `near` (Cargo.toml, features).
+#[cfg(feature = "near")]
 #[near]
 impl Vault {
     pub fn get_near_call_permissions(&self, role: String) -> Vec<NearCallPermission> {

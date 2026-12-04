@@ -214,13 +214,23 @@ impl Vault {
         env::log_str(&format!("OMNIROLES_HELD_RELEASED:{}", hex::encode(op_id)));
         let blockhash = recent_blockhash.map(<[u8; 32]>::from);
         match hold.kind {
+            #[cfg(feature = "typed")]
             HeldKind::TypedData => self.start_typed_data(op_id),
+            #[cfg(feature = "hyperliquid")]
             HeldKind::Hyperliquid => self.start_hyperliquid(op_id),
+            #[cfg(feature = "near")]
             HeldKind::NearTransfer => self.start_near_transfer(op_id),
+            #[cfg(feature = "near")]
             HeldKind::NearCall { gas_tgas } => self.start_near_call(op_id, gas_tgas),
+            #[cfg(feature = "solana")]
             HeldKind::Solana => self.start_solana(op_id, blockhash),
+            #[cfg(feature = "solana")]
             HeldKind::SolanaProgram => self.start_solana_program(op_id, blockhash),
+            #[cfg(feature = "bitcoin")]
             HeldKind::Bitcoin => self.start_bitcoin(op_id),
+            // A kind this build has no entry point for: nothing of it was ever held here.
+            #[allow(unreachable_patterns)]
+            _ => env::panic_str(NOT_IN_THIS_BUILD),
         }
     }
 

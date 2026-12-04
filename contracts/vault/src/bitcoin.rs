@@ -615,6 +615,8 @@ impl Vault {
     }
 }
 
+// The entry points of this module: built only with `bitcoin` (Cargo.toml, features).
+#[cfg(feature = "bitcoin")]
 #[near]
 impl Vault {
     /// The account's Bitcoin address (native SegWit), from the key of its EVM wallet on `chain_id`.

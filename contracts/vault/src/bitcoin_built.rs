@@ -263,6 +263,8 @@ pub fn built_transaction_text(
     Ok(lines.join("\n"))
 }
 
+// The entry points of this module: built only with `bitcoin` (Cargo.toml, features).
+#[cfg(feature = "bitcoin")]
 #[near]
 impl Vault {
     /// Owners only: Bitcoin transactions built elsewhere, to sign with the account's coins. The

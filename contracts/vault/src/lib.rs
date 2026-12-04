@@ -1,3 +1,18 @@
+// A vault built without some of its features (Cargo.toml) keeps their types and helpers, for the
+// state and the rule changes are the same in every build: what only their entry points used is
+// then unused, and left out of the wasm by the linker.
+#![cfg_attr(
+    not(all(
+        feature = "bitcoin",
+        feature = "solana",
+        feature = "near",
+        feature = "hyperliquid",
+        feature = "bank",
+        feature = "typed",
+        feature = "sponsored"
+    )),
+    allow(dead_code, unused_imports, unused_variables)
+)]
 #![allow(clippy::too_many_arguments)]
 pub mod agent_quota;
 pub mod bank;
@@ -51,6 +66,9 @@ const MPC_DERIVE_CALLBACK_GAS: Gas = Gas::from_tgas(10);
 const MPC_SIGN_DEPOSIT: NearToken = NearToken::from_yoctonear(1);
 /// Role name of the transactions voted by the DAO; no role can be created with it.
 pub const DAO_ROLE: &str = "__dao__";
+/// What a call answers when it reaches a chain or a protocol this vault was built without
+/// (Cargo.toml, features).
+pub(crate) const NOT_IN_THIS_BUILD: &str = "ERR_NOT_IN_THIS_BUILD";
 const MAX_DAO_TRANSACTIONS_PER_PROPOSAL: usize = 10;
 /// Bounds on what a rule may store (NEAR security checklist: inputs and sizes).
 const MAX_ROLE_CHARS: usize = 64;
@@ -448,10 +466,6 @@ impl Vault {
             "OMNIROLES_WALLET_DERIVED:{chain_id}:{}",
             hex::encode(address)
         ));
-    }
-
-    pub fn evm_address_from_public_key(&self, public_key: String) -> Base64VecU8 {
-        Base64VecU8(derive_evm_address(&public_key).to_vec())
     }
 
     pub fn preview_rule_queue_id(&self, change: RuleChange) -> QueueId {
@@ -1137,13 +1151,6 @@ impl Vault {
         U64(self.rule_delay_ns / 1_000_000_000)
     }
 
-    pub fn dao_queue(&self) -> Vec<Base64VecU8> {
-        self.dao_queue
-            .iter()
-            .map(|op_id| Base64VecU8(op_id.to_vec()))
-            .collect()
-    }
-
     pub fn cancel_prepared(&mut self, op_id: OperationId) {
         let operation = self
             .operations
@@ -1820,6 +1827,7 @@ impl Vault {
                 env::log_str(&format!("OMNIROLES_CODE_SOURCE:{account_id}"));
                 self.code_source = account_id;
             }
+            #[cfg(feature = "bank")]
             change @ (RuleChange::SetBankConfig { .. }
             | RuleChange::AddBankBeneficiary { .. }
             | RuleChange::RemoveBankBeneficiary { .. }
@@ -1832,6 +1840,7 @@ impl Vault {
             | RuleChange::SetBankSignerSource { .. }) => {
                 self.apply_bank_rule(&change);
             }
+            #[cfg(feature = "sponsored")]
             RuleChange::SetEvmExecutor { chain_id, executor } => {
                 sponsored::set_executor(chain_id, executor);
             }
@@ -1855,37 +1864,47 @@ impl Vault {
                 env::log_str(&format!("OMNIROLES_RULE_DELAY:{}", seconds.0));
             }
             // Independent of SetRole's order in the same vote; RemoveRole clears it.
+            #[cfg(feature = "solana")]
             RuleChange::SetSolanaPermissions { role, permissions } => {
                 solana::set_permissions(&role, permissions);
             }
+            #[cfg(feature = "bitcoin")]
             RuleChange::SetBitcoinPermissions { role, permissions } => {
                 bitcoin_roles::set_permissions(&role, permissions);
             }
+            #[cfg(feature = "near")]
             RuleChange::SetNearPermissions { role, permissions } => {
                 near_tokens::set_permissions(&role, permissions);
             }
+            #[cfg(feature = "near")]
             RuleChange::SetNearCallPermissions { role, permissions } => {
                 near_calls::set_permissions(&role, permissions);
             }
             RuleChange::SetAgentCoSigners { role, allowed } => {
                 set_agent_cosigners(&role, allowed);
             }
+            #[cfg(feature = "solana")]
             RuleChange::SetSolanaProgramPermissions { role, permissions } => {
                 solana_programs::set_permissions(&role, permissions);
             }
+            #[cfg(feature = "hyperliquid")]
             RuleChange::SetHyperliquidPermission { role, permission } => {
                 hyperliquid_roles::set_permission(&role, permission);
             }
+            #[cfg(feature = "typed")]
             RuleChange::SetTypedDataPermission { role, permission } => {
                 typed_roles::set_permission(&role, permission);
             }
+            #[cfg(feature = "typed")]
             RuleChange::SetTypedDataAppData { role, app_data } => {
                 typed_roles::set_app_data(&role, app_data);
             }
+            #[cfg(feature = "typed")]
             RuleChange::SetTypedDataMinPrices { role, prices } => {
                 typed_roles::set_min_prices(&role, prices);
             }
             // The registration call is made by `execute_rule_change`.
+            #[cfg(feature = "near")]
             RuleChange::NearStorageDeposit { .. } => {}
 
             RuleChange::SetRole { role, config } => {
@@ -2010,6 +2029,9 @@ impl Vault {
                 self.policy_version = policy_version;
                 self.registry_version = registry_version;
             }
+            // A rule of a chain or a protocol this vault was built without.
+            #[allow(unreachable_patterns)]
+            _ => env::panic_str(NOT_IN_THIS_BUILD),
         }
     }
 
@@ -2067,6 +2089,7 @@ impl Vault {
                 *account_id != env::current_account_id(),
                 "ERR_CODE_SOURCE_SELF"
             ),
+            #[cfg(feature = "bank")]
             change @ (RuleChange::SetBankConfig { .. }
             | RuleChange::AddBankBeneficiary { .. }
             | RuleChange::RemoveBankBeneficiary { .. }
@@ -2087,6 +2110,7 @@ impl Vault {
             RuleChange::SetRuleDelay { seconds } => {
                 require!(seconds.0 >= 60, "ERR_RULE_DELAY_TOO_SHORT");
             }
+            #[cfg(feature = "sponsored")]
             RuleChange::SetEvmExecutor { chain_id, executor } => {
                 // A chain whose transactions NEAR MPC can attest, so the vault can settle.
                 require!(
@@ -2098,18 +2122,22 @@ impl Vault {
                     "ERR_EVM_EXECUTOR"
                 );
             }
+            #[cfg(feature = "solana")]
             RuleChange::SetSolanaPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 solana::validate_permissions(permissions);
             }
+            #[cfg(feature = "bitcoin")]
             RuleChange::SetBitcoinPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 bitcoin_roles::validate_permissions(permissions);
             }
+            #[cfg(feature = "near")]
             RuleChange::SetNearPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 near_tokens::validate_permissions(permissions);
             }
+            #[cfg(feature = "near")]
             RuleChange::SetNearCallPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 near_calls::validate_permissions(permissions);
@@ -2117,26 +2145,31 @@ impl Vault {
             RuleChange::SetAgentCoSigners { role, .. } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
             }
+            #[cfg(feature = "solana")]
             RuleChange::SetSolanaProgramPermissions { role, permissions } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 solana_programs::validate_permissions(permissions);
             }
+            #[cfg(feature = "hyperliquid")]
             RuleChange::SetHyperliquidPermission { role, permission } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 if let Some(permission) = permission {
                     hyperliquid_roles::validate_permission(permission);
                 }
             }
+            #[cfg(feature = "typed")]
             RuleChange::SetTypedDataPermission { role, permission } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 if let Some(permission) = permission {
                     typed_roles::validate_permission(permission);
                 }
             }
+            #[cfg(feature = "typed")]
             RuleChange::SetTypedDataAppData { role, app_data } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 require!(app_data.len() <= 16, "ERR_TYPED_APP_DATA");
             }
+            #[cfg(feature = "typed")]
             RuleChange::SetTypedDataMinPrices { role, prices } => {
                 require!(role != DAO_ROLE && !role.is_empty(), "ERR_RESERVED_ROLE");
                 require!(
@@ -2147,6 +2180,7 @@ impl Vault {
                     "ERR_TYPED_MIN_PRICE"
                 );
             }
+            #[cfg(feature = "near")]
             RuleChange::NearStorageDeposit { token } => {
                 require!(token != &env::current_account_id(), "ERR_NEAR_SELF");
             }
@@ -2229,6 +2263,9 @@ impl Vault {
             RuleChange::RemoveRole { .. }
             | RuleChange::RevokeMembership { .. }
             | RuleChange::SetVersions { .. } => {}
+            // A rule of a chain or a protocol this vault was built without.
+            #[allow(unreachable_patterns)]
+            _ => env::panic_str(NOT_IN_THIS_BUILD),
         }
     }
 

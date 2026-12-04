@@ -147,6 +147,8 @@ pub(crate) fn storage_deposit(token: AccountId) -> Promise {
         .storage_deposit(Some(env::current_account_id()), Some(true))
 }
 
+// The entry points of this module: built only with `near` (Cargo.toml, features).
+#[cfg(feature = "near")]
 #[near]
 impl Vault {
     pub fn get_near_permissions(&self, role: String) -> Vec<NearPermission> {
