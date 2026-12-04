@@ -79,7 +79,7 @@ Every statement on the public site (`/`, `/whitepaper`) and what proves it. Stat
 
 | Claim | Status | Proof |
 | --- | --- | --- |
-| A founder who lost their NEAR account gets their DAO seat back: a zero-knowledge proof of the enrolled mailbox (ZK Email: DKIM, proved in the browser, only a salted hash of the address), **verified on chain** by `euthyna-recovery.testnet` (no access key), a waiting period the contract enforces and the lost account can cancel, then the founders' vote | Testnet | [docs/recovery.md](./docs/recovery.md); `contracts/email-recovery`, `contracts/tests/tests/email_recovery.rs`, `circuits/email-recovery`; deploy `9TQFJBzjXRJ1iEsqGmNJzBcw2UeqCcH6E1h1dmLN7x3g`, enroll `6Cgo1kQcuqfSShZz5ohYHGhfpzLvu98WajdinoxEoFBP`, request `4T4dcaZkUBpRifivsuYRGRMGah7h6ACrsTTjGm7Ugp4b` on `eut-rec-11526.sputnikv2.testnet`. A real iCloud email is proved and verified on chain in the sandbox suite. |
+| An account's owners can name mailboxes as guardians: a zero-knowledge proof of an email from the mailbox (ZK Email: DKIM, only a salted hash of the address) is **verified on chain** by a keyless contract, and the guardians' approvals replace the owners after a delay the owners can cancel. (The earlier founder seat recovery for DAO accounts was removed on 4 December 2026.) | Testnet | [docs/email-recovery.md](./docs/email-recovery.md), `contracts/tests/tests/email_recovery.rs` |
 | Recovery of a member's NEAR account with passkey, ZKPassport or a trusted contact, 2 factors | NEXT | Whitepaper, "Recovery and identity (planned)". No code yet. |
 | Company last-resort recovery by a director's ZKPassport proof, 14 to 30 day delay | NEXT | Same |
 
