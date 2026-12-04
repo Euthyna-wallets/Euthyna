@@ -112,4 +112,6 @@ registry!(
     crate::types::QueuedRuleChange,
     crate::types::ListAddress,
     crate::types::SettlementConfig,
+    crate::foreign::Finality,
+    crate::foreign::EvmSettlement,
 );

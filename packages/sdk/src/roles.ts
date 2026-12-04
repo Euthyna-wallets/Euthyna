@@ -97,6 +97,12 @@ export type RuleChange =
   | { SetCodeSource: { account_id: string } }
   /** Sponsored execution (EIP-7702): the wallet delegates to this executor, Euthyna's relayer pays the gas. null turns it off. */
   | { SetEvmExecutor: { chain_id: number; executor: number[] | null } }
+  /**
+   * How the vault settles on an EVM chain (vault version 21): the chain as NEAR MPC attests it
+   * (its name and number in `ForeignChainRpcRequest`) and the finality asked. `null` takes the
+   * chain back to what every vault knows of it.
+   */
+  | { SetEvmSettlement: { chain_id: number; settlement: { name: string; tag: number; finality: "Latest" | "Safe" | "Finalized" } | null } }
   /** The veto window of later rule changes and voted transactions (testnet: 60 s at least; mainnet: a day). */
   | { SetRuleDelay: { seconds: string } }
   /** Euro payouts to voted IBANs: where the bank signer runs and how the transfer settles. */
@@ -2316,6 +2322,12 @@ export function describeChange(change: RuleChange, context: DescribeContext): { 
     const seconds = Number(change.SetRuleDelay.seconds);
     const text = seconds % 3600 === 0 ? `${seconds / 3600} hour${seconds === 3600 ? "" : "s"}` : seconds % 60 === 0 ? `${seconds / 60} minute${seconds === 60 ? "" : "s"}` : `${seconds} seconds`;
     return { title: `Set the veto window to ${text}`, details: ["Later rule changes and voted transactions wait this long before they apply; any council member can veto them meanwhile."] };
+  }
+  if ("SetEvmSettlement" in change) {
+    const { chain_id, settlement } = change.SetEvmSettlement;
+    return settlement
+      ? { title: `Settle transactions on ${chainName(chain_id)} on NEAR MPC's proof`, details: [`NEAR MPC reads ${chainName(chain_id)} as its chain "${settlement.name}" (number ${settlement.tag}), at ${settlement.finality.toLowerCase()} blocks`] }
+      : { title: `Settle on ${chainName(chain_id)} as every vault does`, details: [] };
   }
   if ("SetEvmExecutor" in change) {
     const { chain_id, executor } = change.SetEvmExecutor;

@@ -20,6 +20,7 @@ expire_rule_change
 get_address_list
 get_agent_quota
 get_allowance
+get_evm_settlement
 get_held_operation
 get_membership
 get_operation

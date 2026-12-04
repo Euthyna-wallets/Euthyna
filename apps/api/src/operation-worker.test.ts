@@ -222,7 +222,13 @@ class FakeNear implements WorkerNearGateway {
     return Promise.resolve(`near-cancel-${this.cancellations}`);
   }
 
+  /** What a vault of version 21 answers for the operation's chain; "absent" is an older vault, without the view. */
+  evmSettlement: "absent" | null | { name: string; tag: number; finality: string } = "absent";
+
   viewFunction<T>(_accountId: string, methodName: string): Promise<T> {
+    if (methodName === "get_evm_settlement") {
+      return this.evmSettlement === "absent" ? Promise.reject(new Error("wasm execution failed with error: MethodResolveError(MethodNotFound)")) : Promise.resolve(this.evmSettlement as T);
+    }
     if (methodName === "get_settlement_config") return Promise.resolve({ cancel_after_ns: "10000000000", unconfirmed_after_ns: "21600000000000" } as T);
     if (methodName === "get_sponsored_operation") return Promise.resolve(null as T);
     if (methodName === "is_paused") return Promise.resolve(true as T);
@@ -346,6 +352,42 @@ describe("OperationWorker", () => {
     expect(test.base.broadcasts).toHaveLength(1);
     expect(test.near.settlements).toBe(1);
     expect(test.store.operation).toMatchObject({ state: "Confirmed", receiptBlock: 99n });
+  });
+
+  it("asks the vault whether MPC attests the chain: a chain its owners named settles on MPC's proof, not on the attester's word", async () => {
+    const attester = attesterOf("07".repeat(32));
+    // A chain no vault knew before: by the static list it would go to the attester.
+    const test = harness({ request: { ...operation().request, chain_id: 36900 } }, { attester });
+    test.near.evmSettlement = { name: "Adi", tag: 14, finality: "Finalized" };
+    let attested = 0;
+    (test.near as unknown as { settleAttested: WorkerNearGateway["settleAttested"] }).settleAttested = () => {
+      attested += 1;
+      return Promise.resolve("near-settle-attested");
+    };
+    await test.createWorker().tick();
+    test.base.receipts.set(originalHash, { status: "success", blockNumber: 99n });
+    test.advance(1_000);
+    await test.createWorker().tick();
+    expect(attested).toBe(0);
+    expect(test.near.settlements).toBe(1);
+  });
+
+  it("a vault that says MPC does not attest the chain settles on the attester's word, whatever the static list says", async () => {
+    const attester = attesterOf("07".repeat(32));
+    const test = harness({ request: { ...operation().request, chain_id: 84532 } }, { attester });
+    test.near.evmSettlement = null;
+    let attested = 0;
+    (test.near as unknown as { settleAttested: WorkerNearGateway["settleAttested"] }).settleAttested = () => {
+      attested += 1;
+      test.near.operation = { ...test.near.operation, state: "Confirmed" };
+      return Promise.resolve("near-settle-attested");
+    };
+    await test.createWorker().tick();
+    test.base.receipts.set(originalHash, { status: "success", blockNumber: 99n });
+    test.advance(1_000);
+    await test.createWorker().tick();
+    expect(attested).toBe(1);
+    expect(test.near.settlements).toBe(0);
   });
 
   it("on a chain MPC does not attest, settles on the attester's signature and asks MPC for nothing", async () => {

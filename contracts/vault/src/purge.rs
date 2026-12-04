@@ -57,7 +57,15 @@ impl Vault {
                 PurgeKind::Bitcoin => crate::bitcoin_roles::purge_one(&id, now),
                 PurgeKind::OwnerAction => crate::owners::purge_used(&id, now),
                 // A kind this vault was built without: it holds nothing of it.
-                #[allow(unreachable_patterns)]
+                #[cfg(not(all(
+                    feature = "bitcoin",
+                    feature = "solana",
+                    feature = "near",
+                    feature = "hyperliquid",
+                    feature = "bank",
+                    feature = "typed",
+                    feature = "sponsored"
+                )))]
                 _ => env::panic_str(crate::NOT_IN_THIS_BUILD),
             };
             if done {

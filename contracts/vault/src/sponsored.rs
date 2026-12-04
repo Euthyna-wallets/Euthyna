@@ -710,8 +710,10 @@ impl Vault {
             .get(&op.request.chain_id)
             .and_then(|wallet| wallet.address)
             .expect("ERR_WALLET_NOT_DERIVED");
-        let (name, tag) = foreign::chain(op.request.chain_id, self.settlement_config.mainnet);
-        let (finality, finality_byte) = foreign::evm_finality(self.settlement_config.mainnet);
+        let chain = foreign::settlement(op.request.chain_id, self.settlement_config.mainnet)
+            .unwrap_or_else(|| env::panic_str("ERR_FOREIGN_CHAIN_UNAVAILABLE"));
+        let (name, tag) = (chain.name.as_str(), chain.tag);
+        let (finality, finality_byte) = (chain.finality.name(), chain.finality.byte());
         let expected = log_payload_hash(
             tag,
             tx_hash,
@@ -903,13 +905,19 @@ mod tests {
             6,
             h32("bd86d63ee74974f553caf69d9bb9d296656e0490725bb249c47b7c32c386f9a0"),
             h32("dc4cd027b9c09fb9612bfdbc9397a8cc502b6cdf61bb9418a7447e399aa9d1f0"),
-            foreign::evm_finality(false).1,
+            foreign::Finality::Safe.byte(),
         );
         assert_eq!(
             hex::encode(hash),
             "04c233fa17b054bde153f1cdd13e055fa9d962ebefabd6de6c52fb1af52c1514"
         );
-        assert_eq!(foreign::evm_finality(true), ("Finalized", 2));
+        assert_eq!(
+            (
+                foreign::Finality::Finalized.name(),
+                foreign::Finality::Finalized.byte()
+            ),
+            ("Finalized", 2)
+        );
     }
 
     /// The payload NEAR MPC (v1.signer-prod.testnet) signed on 9 Nov 2026 for a log of Base Sepolia

@@ -229,7 +229,15 @@ impl Vault {
             #[cfg(feature = "bitcoin")]
             HeldKind::Bitcoin => self.start_bitcoin(op_id),
             // A kind this build has no entry point for: nothing of it was ever held here.
-            #[allow(unreachable_patterns)]
+            #[cfg(not(all(
+                feature = "bitcoin",
+                feature = "solana",
+                feature = "near",
+                feature = "hyperliquid",
+                feature = "bank",
+                feature = "typed",
+                feature = "sponsored"
+            )))]
             _ => env::panic_str(NOT_IN_THIS_BUILD),
         }
     }

@@ -878,12 +878,33 @@ export class OperationWorker {
   }
 
   /**
+   * Whether this vault settles on `chainId` on NEAR MPC's proof. The vault says it (version 21:
+   * its owners can name a chain MPC came to attest); an older vault has no such view and knows the
+   * chains of `mpcAttests`. Kept for ten minutes: a rule of the owners takes their delay to change.
+   */
+  private readonly attested = new Map<string, { value: boolean; until: number }>();
+  private async mpcAttests(vaultAccountId: string, chainId: number): Promise<boolean> {
+    const key = `${vaultAccountId}:${chainId}`;
+    const kept = this.attested.get(key);
+    if (kept && kept.until > this.now().getTime()) return kept.value;
+    const value = await this.near.viewFunction<unknown>(vaultAccountId, "get_evm_settlement", { chain_id: chainId }).then(
+      (settlement) => settlement !== null,
+      (error: unknown) => {
+        if (/MethodNotFound|MethodResolveError|not found/i.test(String(error))) return mpcAttests(chainId);
+        throw error;
+      },
+    );
+    this.attested.set(key, { value, until: this.now().getTime() + 10 * 60_000 });
+    return value;
+  }
+
+  /**
    * On a chain NEAR MPC does not attest, Euthyna's attester says the transaction was mined (success
    * or revert: it is included, and the budget stays spent either way) and the vault frees the
    * wallet. False where MPC attests, or without an attester: the caller goes on as before.
    */
   private async settledByAttestation(record: WorkerOperationRecord, chainId: number, hash: Hex, receiptBlock: bigint, cancellation: boolean): Promise<boolean> {
-    if (mpcAttests(chainId) || !this.config.attester || !this.near.settleAttested) return false;
+    if (!this.config.attester || !this.near.settleAttested || (await this.mpcAttests(record.vaultAccountId, chainId))) return false;
     const id = opBytes(record.opId);
     const signature = this.config.attester.attest(record.vaultAccountId, Uint8Array.from(id), chainId, hexToBytes(hash), cancellation);
     await this.near.settleAttested(record.vaultAccountId, id, signature, cancellation);
