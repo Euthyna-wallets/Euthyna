@@ -387,6 +387,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), ABI not embedded (contracts/res/vault_abi.json, from cargo near abi at the same commit)",
     "changes": ["execute_bitcoin: a role pays listed Bitcoin addresses from a budget in satoshis, the vault writes the outputs", "submit_bitcoin_messages: BIP-322 simple signatures by the account's Bitcoin address", "25,809 bytes smaller than version 17"]
   },
+  "vault_v19": {
+    "observed_at": "2026-12-04T09:30:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "4y3kpg6by7NhepostgQJRKBSV231yX9fA4tg4JP2s184",
+    "version": 19,
+    "wasm_size": 1482390,
+    "sha256_hex": "3aeeb3a9176becc12971f55e1992fd5d537769e86373ded4d549fba16ab5b8f9",
+    "source_commit": "bba6d7e53fa636ccca5730852b4e110ea0826220",
+    "publish_tx": "DSmvkkCTg9ErDxdNeVD6ACcvYWAwCp3GgtFLzj6rWSMG",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), ABI not embedded (contracts/res/vault_abi.json)",
+    "changes": ["submit_bitcoin_built_transactions: the owners sign the account's inputs of a Bitcoin transaction built elsewhere (PSBT)", "check_bitcoin_built, get_owner_bitcoin_built"]
+  },
   "attester_registry": {
     "observed_at": "2026-12-03T08:00:00Z",
     "account": "euthyna-attester.testnet",
