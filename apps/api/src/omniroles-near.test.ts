@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@euthyna/db";
-import { BASE_SEPOLIA, compileRole, decodeVaultCalls, NEAR_TESTNET_TOKENS, type RoleDraft } from "@euthyna/sdk/roles";
+import { BASE_SEPOLIA, compileRole, NEAR_TESTNET_TOKENS, type RoleDraft } from "@euthyna/sdk/roles";
 import { describe, expect, it, vi } from "vitest";
 
 import type { NearClient } from "./near.js";
@@ -39,50 +39,8 @@ const refill: RoleDraft = {
   members: [{ accountId: LARRY, kind: "Agent" }],
 };
 const evmOnly: RoleDraft = { name: "card-refill", blocks: [{ kind: "wrap", budget: { amount: "0.1", periodDays: 1 } }], members: [] };
-const kinds = (draft: { args: { proposal: { kind: unknown } } }) =>
-  decodeVaultCalls(draft.args.proposal.kind as Parameters<typeof decodeVaultCalls>[0], treasury.vaultAccountId)!
-    .map((call) => (call.method === "queue_rule_change" ? Object.keys(call.change)[0] : call.method));
-
-describe("NEAR transfer roles", () => {
-  it("drafts the registration and the permissions", async () => {
-    const draft = await service().roleProposal("org-1", refill);
-    expect(kinds(draft)).toEqual(["SetAllowance", "SetRole", "GrantMembership", "NearStorageDeposit", "SetNearPermissions"]);
-  });
-
-  it("refuses a NEAR block on a vault that cannot send NEAR tokens", async () => {
-    await expect(service({ legacy: true }).roleProposal("org-1", refill)).rejects.toMatchObject({ code: "invalid_role", message: expect.stringMatching(/upgrade/) });
-  });
-
-  it("clears NEAR permissions whenever a role is saved without them, on vaults that have NEAR", async () => {
-    expect(kinds(await service({ existing: [{ token: USDC.accountId }] }).roleProposal("org-1", evmOnly))).toContain("SetNearPermissions");
-    // Even with none executed yet: an earlier vote may still be in the veto queue.
-    expect(kinds(await service().roleProposal("org-1", evmOnly))).toContain("SetNearPermissions");
-    // Older vaults never get the change they do not know.
-    expect(kinds(await service({ legacy: true }).roleProposal("org-1", evmOnly))).not.toContain("SetNearPermissions");
-  });
-
-  it("ignores a clear flag sent by the client", async () => {
-    const draft = await service({ legacy: true }).roleProposal("org-1", { ...evmOnly, clearNearPermissions: true });
-    expect(kinds(draft)).not.toContain("SetNearPermissions");
-  });
-
-  it("stops on an RPC error instead of guessing the vault's version", async () => {
-    const failing = service();
-    (failing as unknown as { near: { viewFunction: (account: string, method: string) => Promise<unknown> } }).near.viewFunction = async () => { throw new Error("fetch failed"); };
-    await expect(failing.roleProposal("org-1", evmOnly)).rejects.toThrow(/fetch failed/);
-  });
-});
 
 describe("NEAR holdings and activity", () => {
-  it("reads the vault's and the cards' token balances", async () => {
-    const holdings = await service({ balances: { [`${USDC.accountId}:${treasury.vaultAccountId}`]: "25000000", [`${USDC.accountId}:${CARD}`]: "3500000" } }).holdings("org-1").catch((error: unknown) => error);
-    // holdings() also reads EVM and Solana; the NEAR part is what matters here.
-    const near = (holdings as { chains?: Array<{ chain: string; assets: unknown[] }> }).chains?.find((chain) => chain.chain === "NEAR testnet");
-    expect(near?.assets).toEqual([
-      { symbol: "USDC", amount: "25", where: "vault", usd: 25 },
-      { symbol: "USDC", amount: "3.5", where: "Larry's card", usd: 3.5 },
-    ]);
-  });
 
   it("names card refills and plain transfers", () => {
     const agents = [{ name: "Larry", nearAccountId: LARRY }];

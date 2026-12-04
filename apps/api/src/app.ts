@@ -2,7 +2,6 @@ import { timingSafeEqual } from "node:crypto";
 
 import { checkInvoice } from "./payments.js";
 import { emlFromBytes } from "@euthyna/sdk/email-proof";
-import type { RoleDraft } from "@euthyna/sdk/roles";
 import { OmniRolesError, type OmniRolesService } from "./omniroles.js";
 import { listingCreateSchema, listingUpdateSchema, registerMarketPublicRoutes, registerMarketWorkerRoutes } from "./market/routes.js";
 import { registerRobRoutes } from "./rob/routes.js";
@@ -1006,14 +1005,6 @@ export function createApp({
   });
 
   if (omniroles) {
-    const daoNameSchema = z.object({ daoName: z.string().min(2).max(60) });
-    const membershipSchema = z.object({
-      role: z.string().min(2).max(32),
-      member: z.string().min(2).max(64),
-      kind: z.enum(["Agent", "Human"]),
-      action: z.enum(["grant", "revoke"]),
-      maxUses: z.number().int().positive().nullable().optional(),
-    });
     // A page the server has not seen (a new tab, F5) reads the chain again: see pageOpened.
     const orgOf = (context: AppContext) => {
       const organizationId = context.get("console").organizationId;
@@ -1021,175 +1012,13 @@ export function createApp({
       if (page && omniroles.pageOpened(organizationId, page)) recovery?.forgetLists();
       return organizationId;
     };
-    app.get("/v1/console/omniroles/status", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.status(orgOf(context))));
-    app.post("/v1/console/omniroles/plan", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, daoNameSchema);
-      return context.json(await omniroles.plan(orgOf(context), input.daoName));
-    });
-    app.post("/v1/console/omniroles/create", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, daoNameSchema);
-      const result = await omniroles.create(orgOf(context), input.daoName);
-      await auth.recordAudit({
-        organizationId: orgOf(context),
-        actorType: "console",
-        actorId: context.get("console").userId,
-        action: "treasury.created",
-        targetType: "treasury",
-        targetId: input.daoName,
-        metadata: result,
-      });
-      return context.json(result);
-    });
-    app.get("/v1/console/omniroles/holdings", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.holdings(orgOf(context))));
-    app.get("/v1/console/omniroles/versions", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.versions(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/upgrade", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ codeHash: z.string().regex(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/) }));
-      return context.json(await omniroles.upgradeProposal(orgOf(context), input.codeHash));
-    });
-    app.post("/v1/console/omniroles/proposals/sponsor", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ enable: z.boolean() }));
-      return context.json(await omniroles.sponsorProposal(orgOf(context), input.enable));
-    });
-    app.post("/v1/console/omniroles/proposals/wallet", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ chainId: z.number().int().positive().optional(), solana: z.boolean().optional() }));
-      return context.json(await omniroles.walletProposal(orgOf(context), input.chainId, input.solana ?? false));
-    });
-    app.post("/v1/console/omniroles/proposals/transaction", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({
-        title: z.string().max(120).optional(),
-        transactions: z.array(z.object({
-          chainId: z.number().int().positive(),
-          to: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
-          value: z.string().regex(/^\d+$/).optional(),
-          data: z.string().regex(/^0x([0-9a-fA-F]{2})*$/).max(50_000).optional(),
-          gas: z.string().regex(/^\d+$/).optional(),
-        })).min(1).max(10),
-      }));
-      return context.json(await omniroles.transactionProposal(orgOf(context), input));
-    });
-    app.get("/v1/console/omniroles/suppliers", requireConsole(auth, consoleLimiter), async (context) => context.json(await omniroles.suppliers(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/suppliers", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ entries: z.array(z.object({ address: z.string().regex(/^0x[0-9a-fA-F]{40}$/), label: z.string().max(64) })).max(256), migrate: z.boolean().optional() }));
-      return context.json(await omniroles.suppliersProposal(orgOf(context), input));
-    });
-    app.post("/v1/console/omniroles/proposals/role", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, roleDraftSchema);
-      return context.json(await omniroles.roleProposal(orgOf(context), input.draft as RoleDraft));
-    });
-    app.post("/v1/console/omniroles/proposals/membership", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, membershipSchema);
-      return context.json(await omniroles.membershipProposal(orgOf(context), {
-        role: input.role,
-        member: input.member,
-        kind: input.kind,
-        action: input.action,
-        maxUses: input.maxUses ?? null,
-      }));
-    });
-    app.post("/v1/console/omniroles/proposals/members", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ members: z.array(z.string().min(2).max(64)).min(3).max(20) }));
-      return context.json(await omniroles.membersProposals(orgOf(context), input.members));
-    });
-    app.post("/v1/console/omniroles/proposals/fire", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ member: z.string().regex(/^[a-z0-9._-]{2,64}$/) }));
-      return context.json(await omniroles.fireProposal(orgOf(context), input.member));
-    });
-    app.post("/v1/console/omniroles/proposals/budget", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ key: z.string().regex(/^0x[0-9a-fA-F]{64}$/), amount: z.string().regex(/^\d+(\.\d+)?$/) }));
-      return context.json(await omniroles.budgetProposal(orgOf(context), input));
-    });
-    app.post("/v1/console/omniroles/proposals/pause", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ pause: z.boolean() }));
-      return context.json(await omniroles.pauseProposal(orgOf(context), input.pause));
-    });
-    app.get("/v1/console/omniroles/shares", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.shares(orgOf(context), context.get("console").nearAccountId ?? null)));
-    app.post("/v1/console/omniroles/shares", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({
-        name: z.string().min(2).max(60),
-        symbol: z.string().regex(/^[A-Z0-9]{2,8}$/),
-        totalSupply: z.number().int().min(1).max(1_000_000_000),
-        priceNear: z.string().regex(/^\d+(\.\d{1,24})?$/),
-        allocations: z.array(z.object({ accountId: z.string().min(2).max(64), shares: z.number().int().min(1) })).max(20),
-      }));
-      const result = await omniroles.createShares(orgOf(context), input);
-      await auth.recordAudit({
-        organizationId: orgOf(context),
-        actorType: "console",
-        actorId: context.get("console").userId,
-        action: "shares.created",
-        targetType: "shares",
-        targetId: result.accountId,
-        metadata: { transaction: result.transaction, wasmSha256: result.wasmSha256, symbol: input.symbol, totalSupply: input.totalSupply },
-      });
-      return context.json(result);
-    });
-    app.post("/v1/console/omniroles/proposals/shares", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.sharesProposals(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/revenue", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ amountNear: z.string().regex(/^\d+(\.\d{1,24})?$/) }));
-      return context.json(await omniroles.revenueProposal(orgOf(context), input.amountNear));
-    });
-    app.post("/v1/console/omniroles/proposals/proceeds", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ chainId: z.number().int().positive(), amountNear: z.string().regex(/^\d+(\.\d{1,24})?$/) }));
-      return context.json(await omniroles.proceedsProposals(orgOf(context), input));
-    });
-    app.get("/v1/console/omniroles/sealed", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.sealedOrders(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/sealed-order", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({
-        role: z.string().min(1).max(64),
-        commitment: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
-        slippageBps: z.number().int().min(0).max(500),
-        terms: z.string().max(8192).nullable(),
-        approveUsdc: z.string().regex(/^\d+(\.\d{1,6})?$/).nullable(),
-        sell: z.enum(["USDC", "EURC"]).optional(),
-      }));
-      return context.json(await omniroles.sealedOrderProposal(orgOf(context), input));
-    });
     // A sealed order's router approval or swap, signed by the vault after a member's vote or fill in
     // the console: the relayer sends it now (sponsored gas) instead of on its next round. Only an
     // operation of this company's vault asked by the sealed-orders contract is accepted.
-    app.post("/v1/console/omniroles/sealed/announce", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ opId: z.string().regex(/^0x[0-9a-fA-F]{64}$/) }));
-      const vaultAccountId = await omniroles.vaultAccountIdOf(orgOf(context));
-      const announced = await payments.announce(orgOf(context), { nearAccountId: "", vaultAccountId }, Array.from(Buffer.from(input.opId.slice(2), "hex")));
-      omniroles.agentActed(vaultAccountId);
-      return context.json(announced);
-    });
-    app.post("/v1/console/omniroles/proposals/sealed-cancel", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ id: z.number().int().min(0) }));
-      return context.json(await omniroles.sealedCancelProposal(orgOf(context), input.id));
-    });
-    app.get("/v1/console/omniroles/directory", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.directory(orgOf(context))));
-    app.post("/v1/console/omniroles/proposals/registry", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ name: z.string().min(1).max(64), description: z.string().max(280).default("") }));
-      return context.json(await omniroles.registryProposal(orgOf(context), input));
-    });
-    app.get("/v1/console/omniroles/members", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json({ ...(await omniroles.members(orgOf(context))), me: context.get("console").nearAccountId ?? null }));
-    app.post("/v1/console/omniroles/members", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ nearAccountId: z.string().min(2).max(64), name: z.string().max(80).optional() }));
-      return context.json(await omniroles.addMember(orgOf(context), input));
-    });
-    app.delete("/v1/console/omniroles/members/:id", requireConsoleAdmin(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.removeMember(orgOf(context), context.req.param("id") ?? "", context.get("console").memberId)));
     app.post("/v1/console/omniroles/refresh", requireConsole(auth, consoleLimiter), async (context) => {
       await omniroles.refresh(orgOf(context));
       return context.json({ ok: true });
     });
-    app.get("/v1/console/omniroles/governance", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.governance(orgOf(context))));
-    app.post("/v1/console/omniroles/rules/activate", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json({ transactions: await omniroles.activateReadyRules(orgOf(context)) }));
-    app.get("/v1/console/omniroles/roles", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.roles(orgOf(context))));
-    app.get("/v1/console/omniroles/activity", requireConsole(auth, consoleLimiter), async (context) =>
-      context.json(await omniroles.activity(orgOf(context))));
     app.get("/v1/agent/share-revenue", requireAgent(auth, agentLimiter), async (context) => {
       const amountWei = context.req.query("amountWei") ?? "";
       if (!/^\d{1,30}$/.test(amountWei)) return context.json({ error: "invalid_amount", message: "amountWei must be a whole number of wei" }, 400);

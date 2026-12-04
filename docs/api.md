@@ -152,41 +152,14 @@ stderr; stdout is reserved exclusively for the MCP protocol.
 
 ## Console routes
 
-### Company and members
-
-- `GET /v1/console/omniroles/status`: DAO, vault, company wallet, balances per
-  chain, and whether the vault is paused.
-- `POST /v1/console/omniroles/plan` and `POST /v1/console/omniroles/create`
-  (admin): `{ daoName }`. Both deploy the Sputnik DAO (official factory
-  `sputnikv2.testnet`, `DAO_FACTORY_ID`) and its vault (`euthyna-nomos.testnet`, `NOMOS_ID`).
-- `GET /v1/console/omniroles/members`, `POST /v1/console/omniroles/members`
-  (`{ nearAccountId, name? }`) and `DELETE /v1/console/omniroles/members/:id`.
-  These edit the list of members *before* the DAO exists. Afterwards, members
-  change only through `proposals/members`.
-
-### Proposals (signed by the member's wallet)
-
-Each route returns `{ receiverId, args, deposit, title, summary }`. The console
-decodes `args` again in the browser and shows exactly what will be voted. The
-member then signs `add_proposal` with their wallet. Sputnik's `act_proposal`
-must repeat the exact proposal kind, so a vote cannot apply to something other
-than what was shown.
-
-| Route | Body | Vote on |
-| --- | --- | --- |
-| `proposals/role` | `{ draft }` | create or change a role (transfer, swap; budgets, period, max approval) |
-| `proposals/membership` | `{ role, member, kind, action, maxUses? }` | give or remove a role |
-| `proposals/members` | `{ members: string[] }` (3–20) | change the council (`ChangePolicy`, threshold `ceil(2n/3)`) |
-| `proposals/pause` | `{ pause }` | pause or resume the vault |
-| `proposals/wallet` | `{ chainId? }` | create the company wallet on a chain |
-| `proposals/transaction` | `{ title?, transactions: [{ chainId, to, value?, data?, gas? }] }` (≤ 10) | transactions outside any role |
-
-Rule changes go through a veto window (`queue_rule_change`, then
-`execute_rule_change`). During the window any council member can veto.
+The console acts through the public API (`/v1/console/api/…`, the contract in `api/openapi.yaml`):
+accounts, owner actions, roles, agents. The routes of the former console, which built proposals for a
+Sputnik DAO (`/v1/console/omniroles/…`: company, proposals, shares, governance, activity), were
+removed on 4 December 2026. What follows is what remains beside the public API.
 
 ### Voted transactions (multisig)
 
-`proposals/transaction` covers anything a role does not allow, such as a
+`POST /v1/accounts/{id}/transactions` (an owner action) covers anything a role does not allow, such as a
 deposit on Aave, a bridge, or a payment to a new recipient. The API adds the
 network fees and nothing else:
 
@@ -194,7 +167,7 @@ network fees and nothing else:
   `eth_estimateGas` × 1.3. The next ones run in one `eth_simulateV1` after the
   earlier calls (gas used × 1.5 + 30k), so an approve-then-supply is estimated
   on the right state. Several RPCs are tried per chain. A call that would
-  revert refuses the proposal with its reason (`422 would_revert`); no RPC
+  revert refuses the action with its reason (`422 would_revert`); no RPC
   answering refuses it too (`503 gas_estimate_unavailable`). No limit is
   guessed;
 - max fee: `max(3 × gasPrice + priority, floor per chain)`;
@@ -278,55 +251,8 @@ change after the delay on older versions.
 - `GET /v1/accounts/{id}/solana-transactions` and `…/near-transactions` list them as the vault
   keeps them.
 
-### Shares
+### Cached reads
 
-See [shares.md](./shares.md).
-
-- `GET /v1/console/omniroles/shares`: the shares contract next to the vault
-  (supply, price, revenue shared), whether its account is keyless, whether the
-  DAO counts locked shares and has the `shareholders` role, and the signed-in
-  member's position.
-- `POST /v1/console/omniroles/shares` (admin): `{ name, symbol, totalSupply,
-  priceNear, allocations: [{ accountId, shares }] }`. It deploys the contract
-  on an account with no access key, then returns the proposals that turn it on.
-- `POST /v1/console/omniroles/proposals/shares`: the proposals still missing
-  (`SetStakingContract`, the shareholders role).
-- `GET /v1/console/omniroles/directory`: the registry, the company's DAO,
-  vault and shares accounts, and its listing as read on chain.
-- `POST /v1/console/omniroles/proposals/registry`: `{ name, description }`. A
-  vote that lists the company in the public directory (`docs/registry.md`).
-- `POST /v1/console/omniroles/proposals/revenue`: `{ amountNear }`. It returns
-  a `FunctionCall` to `deposit_revenue`, paid from the DAO.
-- `POST /v1/console/omniroles/proposals/proceeds`: `{ chainId, amountNear }`
-  (84532 Base Sepolia, 11155111 Ethereum Sepolia). It returns two proposals that
-  send NEAR held by the DAO to the company wallet as wNEAR through Omni Bridge:
-  the bridge storage (members who may cast the last vote, and the transfer
-  message account), then `near_deposit` + `ft_transfer_call` on `wrap.testnet`.
-  The bridge fee comes from the Omni Bridge API. Errors: `wallet_missing`,
-  `unsupported_chain`, `dao_balance_low`, `bridge_fee_unavailable`.
-
-Buying, locking, unlocking and claiming are wallet calls to the contract. The
-API is not involved.
-
-### Governance and activity
-
-- `GET /v1/console/omniroles/governance`: proposals (decoded), the veto window
-  (rules and `Scheduled` transactions), and the voted transactions with their
-  state.
-- `POST /v1/console/omniroles/rules/activate`: executes ready rules and starts
-  ready transactions. The API also does this on its own loop.
-- `GET /v1/console/omniroles/roles`: roles, budgets, and who holds each role.
-- `GET /v1/console/omniroles/activity`: what the chains record.
-  - `operations`: each operation read from the vault (`get_operation`: who,
-    which role, what, state, nonce), then from the EVM chain (receipt of the
-    signed transaction: executed or reverted). The database only says which
-    operations to look up, and gives names.
-  - `integrity`: per chain, the wallet's nonce on the EVM chain against the
-    vault's `next_nonce`. Only the vault hands out nonces, so the chain can
-    never count more transactions than the vault signed. If it does, a
-    transaction left the wallet outside Euthyna (`alert`).
-  - `requests`: refusals and dry runs, Euthyna's own record. They never
-    reach a chain.
 - `POST /v1/console/omniroles/refresh`: clears the API's cached reads.
 
 ### Suppliers
