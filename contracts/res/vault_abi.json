@@ -688,19 +688,6 @@
         }
       },
       {
-        "name": "dao_queue",
-        "kind": "view",
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "type": "array",
-            "items": {
-              "$ref": "#/definitions/Base64VecU8"
-            }
-          }
-        }
-      },
-      {
         "name": "delegate_wallet",
         "doc": " Permissionless: has NEAR MPC sign the wallet's EIP-7702 authorization to the voted\n executor. It takes the wallet's next nonce, so no transaction of the wallet may be waiting.",
         "kind": "call",
@@ -760,27 +747,6 @@
               "format": "uint32",
               "minimum": 0.0
             }
-          }
-        }
-      },
-      {
-        "name": "evm_address_from_public_key",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "public_key",
-              "type_schema": {
-                "type": "string"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/Base64VecU8"
           }
         }
       },
@@ -1502,6 +1468,37 @@
             "type": [
               "string",
               "null"
+            ]
+          }
+        }
+      },
+      {
+        "name": "get_evm_settlement",
+        "doc": " How this vault settles on an EVM chain; nothing when NEAR MPC does not attest it here.",
+        "kind": "view",
+        "params": {
+          "serialization_type": "json",
+          "args": [
+            {
+              "name": "chain_id",
+              "type_schema": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0.0
+              }
+            }
+          ]
+        },
+        "result": {
+          "serialization_type": "json",
+          "type_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EvmSettlement"
+              },
+              {
+                "type": "null"
+              }
             ]
           }
         }
@@ -7101,6 +7098,28 @@
           "format": "uint8",
           "minimum": 0.0
         },
+        "EvmSettlement": {
+          "description": "How the vault settles on an EVM chain: the chain as NEAR MPC knows it (`ForeignChainRpcRequest` in near/mpc: its name in a request, its number in the signed payload) and the finality asked.",
+          "type": "object",
+          "required": [
+            "finality",
+            "name",
+            "tag"
+          ],
+          "properties": {
+            "finality": {
+              "$ref": "#/definitions/Finality"
+            },
+            "name": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0.0
+            }
+          }
+        },
         "Field": {
           "oneOf": [
             {
@@ -7119,6 +7138,15 @@
                 "address"
               ]
             }
+          ]
+        },
+        "Finality": {
+          "description": "How final a block must be before NEAR MPC attests it, as MPC names it and writes it.",
+          "type": "string",
+          "enum": [
+            "Latest",
+            "Safe",
+            "Finalized"
           ]
         },
         "Guardian": {
@@ -10600,6 +10628,39 @@
                     },
                     "role": {
                       "type": "string"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "How the vault settles on an EVM chain (the chain as NEAR MPC attests it), so that a chain MPC comes to attest needs no new version of the vault. None: back to what every vault knows of that chain.",
+              "type": "object",
+              "required": [
+                "SetEvmSettlement"
+              ],
+              "properties": {
+                "SetEvmSettlement": {
+                  "type": "object",
+                  "required": [
+                    "chain_id"
+                  ],
+                  "properties": {
+                    "chain_id": {
+                      "type": "integer",
+                      "format": "uint64",
+                      "minimum": 0.0
+                    },
+                    "settlement": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/definitions/EvmSettlement"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     }
                   }
                 }

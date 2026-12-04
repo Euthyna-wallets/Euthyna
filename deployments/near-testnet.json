@@ -411,6 +411,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), ABI not embedded (contracts/res/vault_abi.json)",
     "changes": ["JSON types and arguments read by lean_json::Deserialize instead of serde's derive: 244,915 bytes less", "structs and arguments given as JSON arrays are refused; no other change (contracts/scripts/json-differential.sh, json-arguments-testnet.cjs)"]
   },
+  "vault_v21": {
+    "observed_at": "2026-12-04T21:00:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "BbPpPW25gUWih32swzXi7fKjGh11WfeFwH8yYVrk3G3d",
+    "version": 21,
+    "wasm_size": 1242910,
+    "sha256_hex": "9d646a83d2ff8602a9f564decf6571410e2b4911c9f19ba4359d4c76e00e21d4",
+    "source_commit": "9e59405b6b0db42beaf629e2c560746d4568ec26",
+    "publish_tx": "Ar5SJAHpzuHyChEVLYbFTkHFJhRpGNCqm9LYW2XKhTX5",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), every feature, ABI not embedded (contracts/res/vault_abi.json)",
+    "changes": ["SetEvmSettlement and get_evm_settlement: how the vault settles on an EVM chain is a rule of its owners, then a built-in table", "built-in: Abstract and HyperEVM added, Finalized on Polygon Amoy", "chains and protocols are build features (all on)", "views dao_queue and evm_address_from_public_key removed"]
+  },
   "attester_registry": {
     "observed_at": "2026-12-03T08:00:00Z",
     "account": "euthyna-attester.testnet",
