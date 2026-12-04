@@ -2558,7 +2558,11 @@ const KNOWN_CONTRACTS: Record<string, string> = {
   "0x68a86e0ea5b1d39f385c1326e4d493526dfe4401": "NEAR Omni Bridge",
 };
 
-const CHAIN_NAMES: Record<number, string> = { 1: "Ethereum", 8453: "Base", 84532: "Base Sepolia", 11155111: "Ethereum Sepolia" };
+const CHAIN_NAMES: Record<number, string> = {
+  1: "Ethereum", 8453: "Base", 84532: "Base Sepolia", 11155111: "Ethereum Sepolia",
+  42161: "Arbitrum One", 421614: "Arbitrum Sepolia", 56: "BNB Chain", 97: "BNB Chain Testnet",
+  43114: "Avalanche C-Chain", 43113: "Avalanche Fuji", 137: "Polygon", 80002: "Polygon Amoy",
+};
 
 export function chainName(chainId: number): string {
   return CHAIN_NAMES[chainId] ?? `chain ${chainId}`;

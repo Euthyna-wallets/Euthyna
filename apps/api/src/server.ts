@@ -123,10 +123,11 @@ const omniroles = new OmniRolesService(prisma, near, {
   baseRpcUrl: env.BASE_SEPOLIA_RPC_URL,
   extraRpcUrls: {
     [ETHEREUM_CHAIN_ID]: env.ETHEREUM_SEPOLIA_RPC_URL,
-    ...(env.EVM_RPC_URLS_1 ? { 1: env.EVM_RPC_URLS_1 } : {}),
-    ...(env.EVM_RPC_URLS_42161 ? { 42161: env.EVM_RPC_URLS_42161 } : {}),
-    ...(env.EVM_RPC_URLS_8453 ? { 8453: env.EVM_RPC_URLS_8453 } : {}),
-    ...(env.EVM_RPC_URLS_999 ? { 999: env.EVM_RPC_URLS_999 } : {}),
+    // Every `EVM_RPC_URLS_<chain id>` of the environment, by chain id.
+    ...Object.fromEntries(Object.entries(env).flatMap(([name, value]) => {
+      const chainId = /^EVM_RPC_URLS_(\d+)$/.exec(name)?.[1];
+      return chainId && typeof value === "string" && value ? [[Number(chainId), value]] : [];
+    })),
   },
   ruleDelayNs: env.OMNIROLES_RULE_DELAY_SECONDS * 1_000_000_000,
   ruleExpirationNs: (env.OMNIROLES_RULE_DELAY_SECONDS + 7 * 86_400) * 1_000_000_000,

@@ -1,7 +1,7 @@
 import { bytesToHex, createPublicClient, keccak256, TransactionReceiptNotFoundError, type Address, type Hex } from "viem";
 import type { Quota } from "./quota.js";
 import { endpointsFor, evmTransport } from "./endpoints.js";
-import { BASE_CHAIN_IDS, ETHEREUM_CHAIN_IDS } from "./evm-chains.js";
+import { BASE_CHAIN_IDS, ETHEREUM_CHAIN_IDS, servedEvmChains } from "./evm-chains.js";
 import type { Env } from "./env.js";
 import { GasTank, type WalletAuthorization } from "./gas-tank.js";
 import { NearClient } from "./near.js";
@@ -127,10 +127,15 @@ export function createBaseRelayer(env: Env, near: NearClient, quota?: Quota): Ba
   return new BaseRelayer(baseSepolia(env), near, tank, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized");
 }
 
-/** Relayers for the other EVM chains a company wallet can act on, by chain id. */
+/** Relayers for the other EVM chains a wallet can act on, by chain id (`servedEvmChains`, Base aside). */
 export function createChainRelayers(env: Env, near: NearClient): Record<number, BaseRelayer> {
-  const ethereum = ETHEREUM_CHAIN_IDS[network(env)];
-  return { [ethereum]: new BaseRelayer(endpointsFor(`eip155:${ethereum}`, [env.ETHEREUM_SEPOLIA_RPC_URL], network(env)), near, null, env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized") };
+  const net = network(env);
+  const settleAt = env.NEAR_NETWORK_ID === "testnet" ? "safe" : "finalized";
+  const configured = env as unknown as Record<string, string | undefined>;
+  return Object.fromEntries(servedEvmChains(configured).filter((chainId) => chainId !== BASE_CHAIN_IDS[net]).map((chainId) => {
+    const own = chainId === ETHEREUM_CHAIN_IDS[net] ? env.ETHEREUM_SEPOLIA_RPC_URL : undefined;
+    return [chainId, new BaseRelayer(endpointsFor(`eip155:${chainId}`, [configured[`EVM_RPC_URLS_${chainId}`], own], net), near, null, settleAt)];
+  }));
 }
 
 
