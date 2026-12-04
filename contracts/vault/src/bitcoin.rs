@@ -16,16 +16,16 @@ use near_sdk::{PromiseError, env, ext_contract, near, require};
 use crate::owner_txs::{MAX_TRANSACTIONS, OwnerTxState};
 use crate::*;
 
-const KEY_COUNT: &[u8] = b"own:bc";
+pub(crate) const KEY_COUNT: &[u8] = b"own:bc";
 const KEY_TX: &[u8] = b"own:b:";
 const MAX_INPUTS: usize = 8;
 const MAX_OUTPUTS: usize = 8;
 /// The most a transaction may pay in fee: 0.01 BTC. A fee above it is a mistake.
 pub(crate) const MAX_FEE_SATS: u64 = 1_000_000;
 /// The least an output may hold (below it the network does not relay it).
-const DUST_SATS: u64 = 294;
+pub(crate) const DUST_SATS: u64 = 294;
 /// 21 million bitcoin, in satoshis.
-const MAX_MONEY: u64 = 2_100_000_000_000_000;
+pub(crate) const MAX_MONEY: u64 = 2_100_000_000_000_000;
 const RESIGN_AFTER_NS: u64 = 60 * 1_000_000_000;
 /// Replaceable (BIP-125) and without lock time.
 const DEFAULT_SEQUENCE: u32 = 0xffff_fffd;
@@ -80,16 +80,16 @@ pub struct OwnerBitcoinTransaction {
     pub txid: Option<String>,
 }
 
-fn read<T: near_sdk::borsh::BorshDeserialize>(key: &[u8]) -> Option<T> {
+pub(crate) fn read<T: near_sdk::borsh::BorshDeserialize>(key: &[u8]) -> Option<T> {
     env::storage_read(key).and_then(|bytes| near_sdk::borsh::from_slice(&bytes).ok())
 }
-fn write<T: near_sdk::borsh::BorshSerialize>(key: &[u8], value: &T) {
+pub(crate) fn write<T: near_sdk::borsh::BorshSerialize>(key: &[u8], value: &T) {
     env::storage_write(key, &near_sdk::borsh::to_vec(value).unwrap());
 }
-fn tx_key(sequence: u64) -> Vec<u8> {
+pub(crate) fn tx_key(sequence: u64) -> Vec<u8> {
     [KEY_TX, &sequence.to_be_bytes()[..]].concat()
 }
-fn sha256d(bytes: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256d(bytes: &[u8]) -> [u8; 32] {
     env::sha256_array(env::sha256_array(bytes))
 }
 
@@ -246,8 +246,8 @@ pub(crate) fn hash160(bytes: &[u8]) -> [u8; 20] {
     env::ripemd160_array(env::sha256_array(bytes))
 }
 
-fn outpoint(input: &BitcoinInput) -> Result<[u8; 36], &'static str> {
-    let mut txid: [u8; 32] = hex::decode(&input.txid)
+pub(crate) fn outpoint(txid: &str, vout: u32) -> Result<[u8; 36], &'static str> {
+    let mut txid: [u8; 32] = hex::decode(txid)
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or("ERR_BITCOIN_TXID")?;
@@ -255,10 +255,10 @@ fn outpoint(input: &BitcoinInput) -> Result<[u8; 36], &'static str> {
     txid.reverse();
     let mut out = [0u8; 36];
     out[..32].copy_from_slice(&txid);
-    out[32..].copy_from_slice(&input.vout.to_le_bytes());
+    out[32..].copy_from_slice(&vout.to_le_bytes());
     Ok(out)
 }
-fn var_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
+pub(crate) fn var_bytes(out: &mut Vec<u8>, bytes: &[u8]) {
     // Every script and count here is under 253.
     out.push(bytes.len() as u8);
     out.extend_from_slice(bytes);
@@ -279,7 +279,7 @@ pub(crate) fn validate(
     let mut seen = Vec::with_capacity(request.inputs.len());
     let mut total_in: u64 = 0;
     for input in &request.inputs {
-        let point = outpoint(input)?;
+        let point = outpoint(&input.txid, input.vout)?;
         if seen.contains(&point) {
             return Err("ERR_BITCOIN_INPUT_TWICE");
         }
@@ -319,29 +319,58 @@ pub(crate) fn sighashes(
     outputs: &[BitcoinOutput],
     key_hash: &[u8; 20],
 ) -> Result<Vec<[u8; 32]>, &'static str> {
-    let points: Vec<[u8; 36]> = inputs.iter().map(outpoint).collect::<Result<_, _>>()?;
+    let points: Vec<[u8; 36]> = inputs
+        .iter()
+        .map(|input| outpoint(&input.txid, input.vout))
+        .collect::<Result<_, _>>()?;
     let hash_prevouts = sha256d(&points.concat());
     let hash_sequence = sha256d(&DEFAULT_SEQUENCE.to_le_bytes().repeat(inputs.len()));
     let hash_outputs = sha256d(&serialized_outputs(output_scripts, outputs));
-    let script_code = [&[0x19, 0x76, 0xa9, 0x14][..], key_hash, &[0x88, 0xac]].concat();
     Ok(inputs
         .iter()
         .zip(&points)
         .map(|(input, point)| {
-            let mut preimage = Vec::with_capacity(182);
-            preimage.extend_from_slice(&2u32.to_le_bytes());
-            preimage.extend_from_slice(&hash_prevouts);
-            preimage.extend_from_slice(&hash_sequence);
-            preimage.extend_from_slice(point);
-            preimage.extend_from_slice(&script_code);
-            preimage.extend_from_slice(&input.value.0.to_le_bytes());
-            preimage.extend_from_slice(&DEFAULT_SEQUENCE.to_le_bytes());
-            preimage.extend_from_slice(&hash_outputs);
-            preimage.extend_from_slice(&0u32.to_le_bytes());
-            preimage.extend_from_slice(&1u32.to_le_bytes());
-            sha256d(&preimage)
+            segwit_digest(
+                2,
+                &hash_prevouts,
+                &hash_sequence,
+                point,
+                key_hash,
+                input.value.0,
+                DEFAULT_SEQUENCE,
+                &hash_outputs,
+                0,
+            )
         })
         .collect())
+}
+/// BIP-143: what one native SegWit input of the account signs (SIGHASH_ALL).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn segwit_digest(
+    version: u32,
+    hash_prevouts: &[u8; 32],
+    hash_sequence: &[u8; 32],
+    point: &[u8; 36],
+    key_hash: &[u8; 20],
+    value: u64,
+    sequence: u32,
+    hash_outputs: &[u8; 32],
+    locktime: u32,
+) -> [u8; 32] {
+    let mut preimage = Vec::with_capacity(182);
+    preimage.extend_from_slice(&version.to_le_bytes());
+    preimage.extend_from_slice(hash_prevouts);
+    preimage.extend_from_slice(hash_sequence);
+    preimage.extend_from_slice(point);
+    preimage.extend_from_slice(&[0x19, 0x76, 0xa9, 0x14]);
+    preimage.extend_from_slice(key_hash);
+    preimage.extend_from_slice(&[0x88, 0xac]);
+    preimage.extend_from_slice(&value.to_le_bytes());
+    preimage.extend_from_slice(&sequence.to_le_bytes());
+    preimage.extend_from_slice(hash_outputs);
+    preimage.extend_from_slice(&locktime.to_le_bytes());
+    preimage.extend_from_slice(&1u32.to_le_bytes());
+    sha256d(&preimage)
 }
 /// What MPC signs for a message by the account's address: the BIP-322 "simple" signature hash for
 /// a native SegWit address. BIP-322 has the key sign a transaction that cannot be mined
@@ -447,7 +476,7 @@ pub(crate) fn assemble(
 ) -> Result<(Vec<u8>, String), &'static str> {
     let mut ins = vec![inputs.len() as u8];
     for input in inputs {
-        ins.extend_from_slice(&outpoint(input)?);
+        ins.extend_from_slice(&outpoint(&input.txid, input.vout)?);
         ins.push(0);
         ins.extend_from_slice(&DEFAULT_SEQUENCE.to_le_bytes());
     }
@@ -468,7 +497,7 @@ pub(crate) fn assemble(
 }
 
 /// An amount in bitcoin, to the satoshi.
-fn btc(sats: u64) -> String {
+pub(crate) fn btc(sats: u64) -> String {
     format!("{}.{:08} BTC", sats / 100_000_000, sats % 100_000_000)
 }
 
@@ -718,7 +747,12 @@ impl Vault {
         // s in the lower half, as the network's relay policy requires (BIP-146).
         let low = crate::hyperliquid_roles::low_s(&signature);
         tx.signatures[at] = Some(Base64VecU8(der_signature(&low.r, &low.s)));
-        if tx.signatures.iter().all(Option::is_some) {
+        if tx.signatures.iter().all(Option::is_some) && crate::bitcoin_built::is_built(sequence) {
+            // Built elsewhere: its other inputs are not the account's to sign, so the vault keeps
+            // the signatures and whoever built it assembles it (bitcoin_built.rs).
+            tx.state = OwnerTxState::Signed;
+            env::log_str(&format!("OMNIROLES_OWNER_BITCOIN_SIGNED:{sequence}:built"));
+        } else if tx.signatures.iter().all(Option::is_some) {
             let (key, _, _) = self.bitcoin_key(tx.chain_id);
             let mainnet = self.settlement_config.mainnet;
             let scripts: Vec<Vec<u8>> = tx
