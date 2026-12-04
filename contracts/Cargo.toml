@@ -1,5 +1,5 @@
 [workspace]
-members = ["vault", "nomos", "omniroles-conditions", "dao-factory", "mock-mpc", "test-ft", "leash", "shares", "registry", "email-recovery", "sealed-orders", "owner", "hyperliquid", "tests"]
+members = ["vault", "nomos", "omniroles-conditions", "dao-factory", "mock-mpc", "test-ft", "leash", "shares", "registry", "email-recovery", "sealed-orders", "owner", "hyperliquid", "tests", "lean-json", "lean-json-derive"]
 exclude = ["vendor"]
 resolver = "2"
 
@@ -56,3 +56,8 @@ opt-level = "z"
 opt-level = "z"
 [profile.release.package.ark-models-ext]
 opt-level = "z"
+
+# near-sdk's macros with one change: the vault's JSON types and arguments are read by
+# `lean_json::Deserialize` (contracts/lean-json). See vendor/README.md.
+[patch.crates-io]
+near-sdk-macros = { path = "vendor/near-sdk-macros" }

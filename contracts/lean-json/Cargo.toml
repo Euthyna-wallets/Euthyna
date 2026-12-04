@@ -1,0 +1,12 @@
+[package]
+name = "lean-json"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "A smaller serde::Deserialize for the vault's JSON arguments: maps only, shared field matching."
+
+[dependencies]
+lean-json-derive = { path = "../lean-json-derive" }
+serde = { workspace = true }

@@ -2593,6 +2593,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "lean-json"
+version = "0.1.0"
+dependencies = [
+ "lean-json-derive",
+ "serde",
+]
+
+[[package]]
+name = "lean-json-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "leash"
 version = "0.1.0"
 dependencies = [
@@ -3176,8 +3193,6 @@ dependencies = [
 [[package]]
 name = "near-sdk-macros"
 version = "5.30.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1441a9312301198021a288919d4a71206f3abfd227db110601eefdb49485b90"
 dependencies = [
  "Inflector",
  "darling 0.20.11",
@@ -5520,6 +5535,7 @@ dependencies = [
  "hex",
  "hyperliquid",
  "k256",
+ "lean-json",
  "near-sdk",
  "omni-transaction",
  "omniroles-conditions",
