@@ -131,7 +131,8 @@ export type AccountSetup = { networks: string[]; kit?: { id: string; profile: st
 
 /** A vault version published on Nomos, newest first, numbered from 1. */
 export type Bitcoin = { network: "bitcoin" | "bitcoin-testnet4"; address: string; balance_sats: string; unconfirmed_sats: string; coins: number };
-export type BitcoinTransaction = { sequence: number; state: "scheduled" | "signing" | "signed"; outputs: Array<{ address: string; value: string }>; fee_sats: string; inputs: number; inputs_signed: number; txid: string | null; signed_transaction: string | null; execute_after: string; expires_at: string };
+export type BitcoinPsbt = { sequence: number; state: "scheduled" | "signing" | "signed"; text: string; inputs: number; inputs_signed: number; psbt: string | null; signed_transaction: string | null; txid: string | null };
+export type BitcoinTransaction = { sequence: number; built?: boolean; state: "scheduled" | "signing" | "signed"; outputs: Array<{ address: string; value: string }>; fee_sats: string; inputs: number; inputs_signed: number; txid: string | null; signed_transaction: string | null; execute_after: string; expires_at: string };
 export type VaultVersion = { number: number; code_hash: string; size: number; notes: string; published_at: string };
 
 export type Kit = { id: string; name: string; description: string; networks: string[]; roles: { name: string; summary: string }[]; parameters: Record<string, unknown> };
@@ -249,6 +250,10 @@ export const consoleApi = {
   /** A message the account's Bitcoin address signs (BIP-322), as an owner action (vault version 18). */
   proposeBitcoinMessage: (accountId: string, body: { title?: string; message: string }) =>
     call<Action>(`/accounts/${enc(accountId)}/bitcoin-messages`, { method: "POST", body: json(body), idempotent: true }),
+  /** A transaction built elsewhere, as a PSBT: the owners sign the account's inputs (vault version 19). */
+  bitcoinPsbts: (accountId: string) => call<{ data: BitcoinPsbt[] }>(`/accounts/${enc(accountId)}/bitcoin-psbts?limit=20`),
+  proposeBitcoinPsbt: (accountId: string, body: { title?: string; psbt: string }) =>
+    call<Action>(`/accounts/${enc(accountId)}/bitcoin-psbts`, { method: "POST", body: json(body), idempotent: true }),
   proposeBitcoinTransaction: (accountId: string, body: { title?: string; payments: Array<{ to: string; amount_sats: string }>; fee_rate?: number }) =>
     call<Action>(`/accounts/${enc(accountId)}/bitcoin-transactions`, { method: "POST", body: json(body), idempotent: true }),
   typedData: (accountId: string) => call<{ data: OwnerTypedData[] }>(`/accounts/${enc(accountId)}/typed-data?limit=20`),

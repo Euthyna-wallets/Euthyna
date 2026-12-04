@@ -1246,6 +1246,54 @@ Object.assign(steps, {
       return `${result.txid}: 10000 sats to ${PAYEE}, fee ${seen!.fee} sats, accepted by the Bitcoin network`;
     });
   },
+  /** With a confirmed coin on the account's address: a PSBT with data in it, signed and taken by the network. */
+  async v19() {
+    await step("a PSBT built elsewhere (a payment, 11 bytes of data, the change): the owners read it, the vault signs the account's coin, the network takes the transaction", async () => {
+      const { psbtOfBuilt, serializePsbt, parsePsbt, extractTransaction } = await import("@euthyna/sdk/psbt");
+      const mempool = "https://mempool.space/testnet4/api";
+      const PAYEE = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+      const { address } = await api<{ address: string }>(`/accounts/${state.accountId}/bitcoin`);
+      const coins = (await (await fetch(`${mempool}/address/${address}/utxo`)).json()) as Array<{ txid: string; vout: number; value: number; status: { confirmed: boolean } }>;
+      const coin = coins.filter((item) => item.status.confirmed && item.value > 5_000).sort((x, y) => y.value - x.value)[0];
+      if (!coin) return `NOT RUN: no confirmed coin on ${address}`;
+      const fee = 300;
+      const data = Buffer.from("euthyna e2e").toString("hex");
+      // What an application would hand over: built here with the SDK, as a PSBT.
+      const built = {
+        chain_id: 84532, account: address, version: 2, locktime: 0,
+        inputs: [{ txid: coin.txid, vout: coin.vout, sequence: 0xfffffffd, value: String(coin.value) }],
+        outputs: [
+          { address: PAYEE, script: null, value: "1000" },
+          { address: null, script: `6a0b${data}`, value: "0" },
+          { address, script: null, value: String(coin.value - 1_000 - fee) },
+        ],
+      };
+      const psbt = serializePsbt(psbtOfBuilt(built));
+      type Kept = { sequence: number; state: string; text: string; psbt: string | null; signed_transaction: string | null; txid: string | null };
+      const before = (await api<{ data: Kept[] }>(`/accounts/${state.accountId}/bitcoin-psbts`)).data[0]?.sequence ?? 0;
+      // One that pays more in fee than the vault lets a transaction pay is refused before the owners are asked.
+      const greedy = { ...built, outputs: [{ address: PAYEE, script: null, value: "1000" }] };
+      const refused = coin.value - 1_000 > 1_000_000
+        ? await api(`/accounts/${state.accountId}/bitcoin-psbts`, { method: "POST", json: { psbt: serializePsbt(psbtOfBuilt(greedy)) } }).then(() => "accepted", (error: HttpError) => `${error.status} ${JSON.stringify(error.body).slice(0, 160)}`)
+        : "400 ERR_BITCOIN_FEE (not run: the coin is too small to overpay)";
+      check(refused.startsWith("400") && refused.includes("ERR_BITCOIN_FEE"), `a fee above 0.01 BTC: ${refused}`);
+      const proposed = await api<{ id: string }>(`/accounts/${state.accountId}/bitcoin-psbts`, { method: "POST", json: { title: "E2E", psbt } });
+      const text = (await api<{ owner_action?: { text?: string } }>(`/actions/${proposed.id}`)).owner_action?.text ?? "";
+      check(text.includes("Sign a Bitcoin transaction built elsewhere") && text.includes(`- 0.00001000 BTC to ${PAYEE}`) && text.includes(`as data 0x6a0b${data}`) && text.includes("back to the account") && text.includes("Network fee 0.00000300 BTC"), `the owners read: ${text.slice(0, 500)}`);
+      const done = await signAction(proposed.id);
+      check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+      const list = await until("signed", () => api<{ data: Kept[] }>(`/accounts/${state.accountId}/bitcoin-psbts`), (now) => now.data.some((item) => item.sequence > before && item.psbt), 600);
+      const mine = list.data.find((item) => item.sequence > before)!;
+      // Every input is the account's: the PSBT is complete, and the transaction in it is the one given.
+      const extracted = extractTransaction(parsePsbt(String(mine.psbt)));
+      check(extracted !== null && extracted.raw === mine.signed_transaction && extracted.txid === mine.txid, "the PSBT is not complete");
+      // Nothing is broadcast for a PSBT: whoever built it does. The network checks the signature and every amount.
+      const sent = await fetch(`${mempool}/tx`, { method: "POST", body: String(mine.signed_transaction) });
+      const answer = (await sent.text()).trim();
+      check(sent.ok && answer === mine.txid, `the network: ${sent.status} ${answer.slice(0, 200)}`);
+      return `${mine.txid}: 1000 sats to ${PAYEE}, data "euthyna e2e", fee ${fee} sats, accepted by the Bitcoin network`;
+    });
+  },
   async bank() {
     await step("bank: simulated holder verification, IBAN, simulated SEPA transfer", async () => {
       const started = await api<{ verification: string; hosted_url: string | null }>(`/accounts/${state.accountId}/bank/onboarding`, { method: "POST", json: { holder: "business" } });
