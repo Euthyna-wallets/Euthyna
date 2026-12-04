@@ -290,6 +290,28 @@
         }
       },
       {
+        "name": "check_bitcoin_built",
+        "doc": " Dry run: why the vault would refuse this transaction, or nothing (an empty text).",
+        "kind": "view",
+        "params": {
+          "serialization_type": "json",
+          "args": [
+            {
+              "name": "transaction",
+              "type_schema": {
+                "$ref": "#/definitions/BitcoinBuiltTransaction"
+              }
+            }
+          ]
+        },
+        "result": {
+          "serialization_type": "json",
+          "type_schema": {
+            "type": "string"
+          }
+        }
+      },
+      {
         "name": "check_hyperliquid",
         "doc": " Dry run: would `execute_hyperliquid` accept this from `member`?",
         "kind": "view",
@@ -1856,6 +1878,37 @@
           "serialization_type": "json",
           "type_schema": {
             "$ref": "#/definitions/OwnerAgents"
+          }
+        }
+      },
+      {
+        "name": "get_owner_bitcoin_built",
+        "doc": " A transaction built elsewhere, as the owners approved it; nothing for the account's own sends.",
+        "kind": "view",
+        "params": {
+          "serialization_type": "json",
+          "args": [
+            {
+              "name": "sequence",
+              "type_schema": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0.0
+              }
+            }
+          ]
+        },
+        "result": {
+          "serialization_type": "json",
+          "type_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/BitcoinBuiltTransaction"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -5166,6 +5219,36 @@
         }
       },
       {
+        "name": "submit_bitcoin_built_transactions",
+        "doc": " Owners only: Bitcoin transactions built elsewhere, to sign with the account's coins. The\n same vote and delay as the account's own sends. Each is kept among the account's Bitcoin\n transactions (`get_owner_bitcoin_transaction`: its inputs there are the account's own, one\n signature each) and, as it was given, under `get_owner_bitcoin_built`.",
+        "kind": "call",
+        "params": {
+          "serialization_type": "json",
+          "args": [
+            {
+              "name": "transactions",
+              "type_schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/definitions/BitcoinBuiltTransaction"
+                }
+              }
+            }
+          ]
+        },
+        "result": {
+          "serialization_type": "json",
+          "type_schema": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            }
+          }
+        }
+      },
+      {
         "name": "submit_bitcoin_messages",
         "doc": " Owners only (version 18): messages signed by the account's Bitcoin address, as BIP-322\n \"simple\" signatures (a proof of address). Kept and signed as personal messages are; the\n `domain_separator` of each reads `bip322`.",
         "kind": "call",
@@ -6263,6 +6346,106 @@
             "type": "integer",
             "format": "uint8",
             "minimum": 0.0
+          }
+        },
+        "BitcoinBuiltInput": {
+          "type": "object",
+          "required": [
+            "sequence",
+            "txid",
+            "vout"
+          ],
+          "properties": {
+            "sequence": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "txid": {
+              "type": "string"
+            },
+            "value": {
+              "description": "The coin's amount when it is the account's own (native SegWit): the vault signs it. Nothing for another party's input.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "vout": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
+          }
+        },
+        "BitcoinBuiltOutput": {
+          "type": "object",
+          "required": [
+            "value"
+          ],
+          "properties": {
+            "address": {
+              "description": "An address of the vault's network, or",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "script": {
+              "description": "a script that has none (hex), shown to the owners as it is.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "value": {
+              "type": "string"
+            }
+          }
+        },
+        "BitcoinBuiltTransaction": {
+          "type": "object",
+          "required": [
+            "account",
+            "chain_id",
+            "inputs",
+            "locktime",
+            "outputs",
+            "version"
+          ],
+          "properties": {
+            "account": {
+              "description": "The account's Bitcoin address. The owners' text says which outputs come back to it; the vault refuses a transaction that names another address here.",
+              "type": "string"
+            },
+            "chain_id": {
+              "description": "The EVM wallet whose key signs (the same key on every EVM chain).",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0.0
+            },
+            "inputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BitcoinBuiltInput"
+              }
+            },
+            "locktime": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            },
+            "outputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/BitcoinBuiltOutput"
+              }
+            },
+            "version": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0.0
+            }
           }
         },
         "BitcoinInput": {
