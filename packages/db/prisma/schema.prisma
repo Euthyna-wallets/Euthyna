@@ -398,6 +398,8 @@ model Operation {
   agentId                 String?
   vaultAccountId          String?
   reference               String
+  /// The EVM chain of its transaction; null for an operation recorded before 4 December 2026.
+  chainId                 Int?
   state                   String
   txDigest                String
   evmNonce                BigInt

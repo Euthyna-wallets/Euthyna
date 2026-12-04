@@ -53,6 +53,7 @@ type Row = {
   agentId: string | null;
   vaultAccountId: string | null;
   reference: string;
+  chainId?: number | null;
   state: string;
   txHash: string | null;
   lastError: string | null;
@@ -70,7 +71,8 @@ export function operationView(row: Row, treasury: { id: string; baseChainId: num
     kind: null,
     status,
     reference: row.reference,
-    network: treasury ? evmNetwork(treasury.baseChainId, network) : null,
+    // The chain of its transaction; an operation recorded before chains were is on the account's first.
+    network: treasury ? evmNetwork(row.chainId ?? treasury.baseChainId, network) : null,
     transaction: row.txHash,
     refusal: status === "refused" || status === "failed" ? (row.lastError?.slice(0, 200) ?? null) : null,
     created_at: row.createdAt.toISOString(),

@@ -42,3 +42,6 @@ primary_region = "cdg"
 
 [deploy]
   strategy = "rolling"
+  # The database's pending migrations (packages/db/prisma/migrations), before the new code
+  # starts. A migration that fails stops the deployment: the running version stays.
+  release_command = "pnpm --filter @euthyna/db exec prisma migrate deploy"

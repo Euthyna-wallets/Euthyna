@@ -1051,6 +1051,14 @@ describe("operations", () => {
     expect((await call(`/operations/${"aa".repeat(32)}?wait=soon`, { key: reader })).status).toBe(400);
   });
 
+  it("shows an operation on the chain of its transaction, and on the account's first chain when none was recorded", () => {
+    const row = { opId: `0x${"aa".repeat(32)}`, agentId: null, vaultAccountId: "v.testnet", reference: "r", state: "Confirmed", txHash: null, lastError: null, createdAt: new Date(0), updatedAt: new Date(0) };
+    const account = { id: "a1", baseChainId: 84532 };
+    expect(operationView({ ...row, chainId: 421614 }, account, "testnet").network).toBe("eip155:421614");
+    expect(operationView({ ...row, chainId: null }, account, "testnet").network).toBe("eip155:84532");
+    expect(operationView(row, account, "testnet").network).toBe("eip155:84532");
+  });
+
   it("never shows a state it does not know as a success", () => {
     expect(operationStatus("PossiblySigned")).toBe("signed");
     expect(operationStatus("CancellationMined")).toBe("cancelled");
