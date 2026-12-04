@@ -18,3 +18,4 @@ packages/sdk/.mandateos/
 *-key.json
 
 contracts/target-ci/
+prototypes/*/target/

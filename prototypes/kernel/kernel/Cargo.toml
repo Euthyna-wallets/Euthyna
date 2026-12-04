@@ -1,0 +1,18 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The rule compiled into the kernel, for the comparison: the vault as it is built today.
+inline = ["dep:rule"]
+
+[dependencies]
+near-sdk.workspace = true
+hex.workspace = true
+rule = { path = "../rule", optional = true }
