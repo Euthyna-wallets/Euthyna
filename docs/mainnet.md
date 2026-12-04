@@ -26,7 +26,7 @@ hence `euthyna-attester.testnet` there), and its owner sets the key once.
 - New vaults are created with `settlement_config.mainnet = true`: the vault then asks MPC for
   `Finalized` blocks and the mainnet chain ids.
 - It refuses to start unless `NEAR_RPC_URL`, `SOLANA_RPC_URL`, `BASE_RPC_URL`, `ETHEREUM_RPC_URL`
-  and `BITCOIN_API_URL` (an Esplora API, e.g. `https://mempool.space/api`) name mainnet endpoints and `NOMOS_ID`, `MPC_CONTRACT_ID`, `DAO_FACTORY_ID` and the relayer are
+  and `BITCOIN_API_URL` (an Esplora API, e.g. `https://mempool.space/api`) name mainnet endpoints and `NOMOS_ID`, `MPC_CONTRACT_ID` and the relayer are
   mainnet accounts. No public endpoint is used as a fallback.
 - Delegated mode (EIP-7702) uses `EuthynaExecutor` on Base, `0xAD20b890eABbF6087Bde1deEa68DbA7201D3Ac22`
   (deployed on 3 December 2026, transaction `0x5b1539da1e01d5ccd467cd328cc3d860a6597e0efcfbef968b5ef4a0508540a2`;
@@ -63,7 +63,6 @@ Costs are paid by the operator.
    NEAR_RPC_URL=…            NEAR_RPC_URLS=…
    NEAR_RELAYER_ACCOUNT_ID=… NEAR_RELAYER_PRIVATE_KEY=…
    NOMOS_ID=…                MPC_CONTRACT_ID=v1.signer
-   DAO_FACTORY_ID=sputnik-dao.near
    BASE_RPC_URL=…            ETHEREUM_RPC_URL=…         SOLANA_RPC_URL=…
    BITCOIN_API_URL=https://mempool.space/api
    OMNIROLES_RULE_DELAY_SECONDS=86400

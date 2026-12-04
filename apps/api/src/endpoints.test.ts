@@ -53,7 +53,7 @@ describe("mainnet configuration", () => {
   });
   it("names every chain's mainnet endpoints and every contract's mainnet account", () => {
     const chains = { NEAR_NETWORK_ID: "mainnet", NEAR_RPC_URL: "https://rpc.mainnet.fastnear.com", SOLANA_RPC_URL: "https://solana.example" };
-    const accounts = { NOMOS_ID: "accounts.euthyna.near", MPC_CONTRACT_ID: "v1.signer", DAO_FACTORY_ID: "sputnik-dao.near" };
+    const accounts = { NOMOS_ID: "accounts.euthyna.near", MPC_CONTRACT_ID: "v1.signer" };
     const btc = { BITCOIN_API_URL: "https://btc.example/api" };
     expect(() => loadEnv({ ...base, ...chains, ...btc, ...accounts })).toThrow(/BASE_RPC_URL/);
     expect(() => loadEnv({ ...base, ...chains, ...btc, ...accounts, BASE_RPC_URL: "https://sepolia.base.org", ETHEREUM_RPC_URL: "https://eth.example" })).toThrow(/BASE_RPC_URL/);

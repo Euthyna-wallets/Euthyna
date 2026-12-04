@@ -36,7 +36,7 @@ export interface PublicApiDependencies {
   roles?: RoleDirectory;
   agents?: Pick<PublicAgents, "list" | "create">;
   creation?: Pick<AccountCreation, "challenge" | "create" | "creationRequest"> & { network: ServerNetwork; evmChains: number[] };
-  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "ruleChanges" | "setOwnerDelay" | "moveToMultisig" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "emailGuardianStatus" | "list">;
+  actions?: Pick<OwnerActions, "create" | "get" | "sign" | "agentAccount" | "ownersOf" | "addOwner" | "addSigner" | "signerProofRequest" | "vetoRequest" | "humanVeto" | "removeOwner" | "setThreshold" | "suspend" | "payees" | "roleNames" | "ruleChanges" | "setOwnerDelay" | "recoveryOf" | "setRecovery" | "cancelRecovery" | "recoveryChallenge" | "approveRecovery" | "emailGuardian" | "emailGuardianStatus" | "list">;
   webhooks?: Pick<WebhookService, "list" | "create" | "remove" | "verificationKey">;
   /** The account's bank account at the partner (bank.ts); absent: no partner on this server. */
   bank?: Pick<AccountBank, "view" | "startOnboarding" | "openIban" | "rails" | "enableChanges" | "beneficiaryChanges" | "simulateDeposit">;
@@ -536,19 +536,6 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     decide(context, async (raw, base) => {
       const { seconds } = parse(raw, z.strictObject({ seconds: z.number().int().min(0).max(90 * 86_400) }));
       return actions().setOwnerDelay({ ...base, seconds });
-    }));
-  app.post("/accounts/:account_id/multisig", right("admin"), (context) =>
-    decide(context, async (raw, base) => {
-      const input = parse(raw || "{}", z.strictObject({
-        owners: z.array(z.strictObject({ kind: z.literal("wallet"), address: z.string().min(2).max(64), public_key: z.string().min(1).max(128), signature: z.string().min(1).max(256), nonce: z.string().min(1).max(64) })).min(1).max(20).optional(),
-        threshold: z.number().int().min(1).max(20).optional(),
-      }));
-      const moved = await actions().moveToMultisig({
-        ...base,
-        ...(input.owners ? { owners: input.owners.map((owner) => ({ address: owner.address, publicKey: owner.public_key, signature: owner.signature, nonce: owner.nonce })) } : {}),
-        ...(input.threshold ? { threshold: input.threshold } : {}),
-      });
-      return moved && { ...moved.action, stage: moved.stage };
     }));
   // ---- Recovery by guardians ----
   const ownersSchema = z.strictObject({ owners: z.array(signerSchema).min(1).max(20), threshold: z.number().int().min(1).max(20) });
@@ -1170,16 +1157,13 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     return context.json(action);
   });
   app.post("/actions/:action_id/signatures", right("admin"), async (context) => {
-    // A delegate for an account whose owners are a DAO; a NEP-413 signature when the vault is its own multisig.
-    const input = await body(context, z.union([
-      z.strictObject({ owner_id: z.string().min(2).max(64), signed_delegate: z.string().min(1).max(65_536) }),
-      z.strictObject({ owner_id: z.string().min(2).max(400), ...signedSchema }),
-    ]));
+    // The owner's signature over the vault's text for the action, in its wallet's form.
+    const input = await body(context, z.strictObject({ owner_id: z.string().min(2).max(400), ...signedSchema }));
     const action = await actions().sign(
       context.get("integrator").organizationId,
       context.req.param("action_id") ?? "",
       input.owner_id,
-      "signed_delegate" in input ? input.signed_delegate : { signature: input.signature, ...(input.authenticator_data ? { authenticator_data: input.authenticator_data } : {}), ...(input.client_data_json ? { client_data_json: input.client_data_json } : {}) },
+      { signature: input.signature, ...(input.authenticator_data ? { authenticator_data: input.authenticator_data } : {}), ...(input.client_data_json ? { client_data_json: input.client_data_json } : {}) },
     );
     if (!action) throw new ApiError(404, "not_found", "No such action");
     return context.json(action);

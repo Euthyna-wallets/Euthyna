@@ -1,5 +1,7 @@
 # Shares
 
+
+> **Not served by the API since 4 December 2026.** The console routes that deployed and drove the shares contract for a company DAO were removed with the DAO model; the contract and this description remain for reference.
 A Euthyna company can sell shares. Holders vote with them in the company's
 Sputnik DAO. Revenue goes to the holders who vote.
 

@@ -67,7 +67,7 @@ function world(now: { ms: number }) {
     },
     operation: { findUnique: async () => null, create: async () => ({}) },
   } as unknown as PrismaClient;
-  const service = new OmniRolesService(prisma, near, { proposalBondYocto: "1", proposalPeriodNs: "1" } as OmniRolesConfig);
+  const service = new OmniRolesService(prisma, near, {} as OmniRolesConfig);
   return { service, reads, executed, lanes, rules, standing, payouts, follow, active, calls, banks, refuse, duringRead };
 }
 
@@ -393,9 +393,6 @@ describe("rule activation job", () => {
     await service.activateAllReadyRules();
     await screen();
     expect(chainReads()).toBe(2);
-    // Someone asks for a seat from the recovery page: the company's processes are told.
-    expect(await service.recoveryRequested("dao.testnet")).toBe(true);
-    expect(published).toContain("vault-of-dao.testnet:recovery");
   });
 
   it("tries a refused rule at once when a payment of the vault ends, and tells the other process what it ran", async () => {

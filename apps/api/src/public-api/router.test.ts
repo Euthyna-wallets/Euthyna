@@ -191,7 +191,7 @@ class MemoryActions {
     return { id: `act-${method}`, kind: method } as never;
   }
   async ownersOf(organizationId: string, accountId: string) {
-    return organizationId === "acme" && accountId === "a1" ? { multisig: "dao.testnet", threshold: 2, owners: [] } : null;
+    return organizationId === "acme" && accountId === "a1" ? { multisig: "a1.vault.testnet", threshold: 2, owners: [], owner_change_delay_seconds: 0, agents_alone: false } : null;
   }
   async addOwner(input: Record<string, unknown>) {
     return this.record("addOwner", input);
@@ -246,10 +246,6 @@ class MemoryActions {
   async emailGuardianStatus(organizationId: string, accountId: string) {
     this.calls.push({ method: "emailGuardianStatus", input: { organizationId, accountId } });
     return accountId === "a1" ? { to: "proof@recover.euthyna.io", subject: "euthyna guardian vault:a1.vault.testnet", contract: "recovery.testnet", proved: null } : null;
-  }
-  async moveToMultisig(input: Record<string, unknown>) {
-    const action = this.record("moveToMultisig", input);
-    return action && { stage: "adopt" as const, action };
   }
   async payees(organizationId: string, accountId: string) {
     return organizationId === "acme" && accountId === "a1" ? [{ address: "0x000000000000000000000000000000000000dEaD", label: "Supplier" }] : null;
@@ -853,7 +849,7 @@ describe("public API v1", () => {
 
   it("reads the owners and asks them to change themselves", async () => {
     const { call, admin, reader, actions } = await setup();
-    expect(await (await call("/accounts/a1/owners", { key: reader })).json()).toEqual({ multisig: "dao.testnet", threshold: 2, owners: [] });
+    expect(await (await call("/accounts/a1/owners", { key: reader })).json()).toEqual({ multisig: "a1.vault.testnet", threshold: 2, owners: [], owner_change_delay_seconds: 0, agents_alone: false });
     expect((await call("/accounts/a9/owners", { key: reader })).status).toBe(404);
     const post = (body: unknown, idem: string) => call("/accounts/a1/owners", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
     const proof = { kind: "wallet", address: "carol.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln", nonce: "AAAA" };
@@ -932,34 +928,22 @@ describe("public API v1", () => {
     expect((await call("/accounts/zz/recovery/email-guardian", { key: admin })).status).toBe(404);
   });
 
-  it("asks a DAO to hand its vault over to the owners' keys", async () => {
-    const { call, admin, actions } = await setup();
-    const owner = { kind: "wallet", address: "alice.testnet", public_key: "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp", signature: "c2ln", nonce: "AA==" };
-    const moved = await call("/accounts/a1/multisig", { method: "POST", key: admin, body: JSON.stringify({ owners: [owner], threshold: 1 }), headers: { "idempotency-key": "move-00001" } });
-    expect(moved.status).toBe(202);
-    expect(await moved.json()).toMatchObject({ stage: "adopt" });
-    expect(actions.calls.at(-1)).toMatchObject({ method: "moveToMultisig", input: { owners: [{ address: "alice.testnet", publicKey: owner.public_key }], threshold: 1 } });
-    expect((await call("/accounts/a9/multisig", { method: "POST", key: admin, headers: { "idempotency-key": "move-00002" } })).status).toBe(404);
-  });
-
-  it("shows an action and takes an owner's signed delegate", async () => {
+  it("shows an action and takes an owner's signature", async () => {
     const { call, admin, reader, actions } = await setup();
     expect((await call("/actions/act-1", { key: reader })).status).toBe(200);
     expect((await call("/actions/act-9", { key: reader })).status).toBe(404);
-    const body = JSON.stringify({ owner_id: "alice.testnet", signed_delegate: "AAAA" });
-    expect((await call("/actions/act-1/signatures", { method: "POST", key: reader, body })).status).toBe(403);
-    const signed = await call("/actions/act-1/signatures", { method: "POST", key: admin, body });
-    expect(await signed.json()).toEqual({ id: "act-1", signed_by: "alice.testnet" });
-    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: "alice.testnet" }) })).status).toBe(400);
-    // An owner of a multisig vault sends its NEP-413 signature instead; never both.
     const key = "ed25519:6E8sCci9badyRkXb3JoRpBj5p8C6Tw41ELDZoiihKEtp";
-    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln" }) })).status).toBe(200);
+    const body = JSON.stringify({ owner_id: key, signature: "c2ln" });
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: reader, body })).status).toBe(403);
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body })).status).toBe(200);
     expect(actions.signed.at(-1)).toEqual({ signature: "c2ln" });
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key }) })).status).toBe(400);
     // A passkey's assertion comes with its authenticator data and client data.
     const passkey = "passkey:euthyna.xyz:AnMQPsMLPM9X2q4I6TU0rvFEo1lAz2u7oSoM98vV1lpk";
     expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: passkey, signature: "c2ln", authenticator_data: "YQ==", client_data_json: "Yg==" }) })).status).toBe(200);
     expect(actions.signed.at(-1)).toEqual({ signature: "c2ln", authenticator_data: "YQ==", client_data_json: "Yg==" });
-    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: key, signature: "c2ln", signed_delegate: "x" }) })).status).toBe(400);
+    // A signed delegate (owners that were a DAO) is no longer taken.
+    expect((await call("/actions/act-1/signatures", { method: "POST", key: admin, body: JSON.stringify({ owner_id: "alice.testnet", signed_delegate: "AAAA" }) })).status).toBe(400);
   });
 
   it("reads an account's roles with the read right, in its own organization only", async () => {

@@ -112,13 +112,6 @@ const schema = z.object({
   NEAR_AGENT_TOPUPS_PER_DAY: z.coerce.number().int().min(0).max(24).default(3),
   /** All agents together, per day. */
   NEAR_AGENT_TOPUP_TOTAL_PER_DAY_YOCTO: z.string().regex(/^\d+$/).default("20000000000000000000000000"),
-  /**
-   * Where company DAOs are created: the official Sputnik factory, sputnikv2.testnet on testnet.
-   * The Euthyna directory (euthyna-directory.testnet) lists DAOs from this factory with a vault from
-   * euthyna-nomos.testnet; atlantis-registry.testnet keeps those with a vault from nomos.euthyna.testnet.
-   * factory-v2.mandateos.testnet DAOs belong to the first directory (registry.mandateos.testnet) only.
-   */
-  DAO_FACTORY_ID: z.string().min(1).default("sputnikv2.testnet"),
   /** Nomos factory: creates company vaults from published versions. */
   NOMOS_ID: z.string().min(1).default("euthyna-accounts.testnet"),
   /** Accounts Euthyna pays to open over 24 hours: per organization, and in all. */
@@ -159,9 +152,6 @@ const schema = z.object({
   SOLANA_FUEL_TOTAL_PER_DAY_LAMPORTS: z.string().regex(/^\d+$/).default("500000000"),
   /** NEAR transaction index used to read the vault's own logs (FastNEAR tx API). Empty disables it. */
   NEAR_TX_INDEXER_URL: z.string().optional(),
-  /** NEAR the relayer gives each new DAO: sputnikv2.testnet deploys the full Sputnik code into it, so 6 (a factory-v2 DAO with global code needs 1). */
-  DAO_CREATE_DEPOSIT_YOCTO: z.string().regex(/^\d+$/).default("6000000000000000000000000"),
-  DAO_GLOBAL_CODE_HASH: z.string().min(32).default("Ea8tHXFSQVszVwGASyzAfLq65DjcRDhkfab4FcPaRpgD"),
   DAO_FACTORY_DEPOSIT_YOCTO: z.string().regex(/^\d+$/).default("2000000000000000000000000"),
   MPC_CONTRACT_ID: z.string().min(1).default("v1.signer-prod.testnet"),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(100).default(5_000),
@@ -176,17 +166,9 @@ const schema = z.object({
   BASE_TX_GAS_LIMIT_CAP: z.string().regex(/^[1-9]\d*$/).default("300000"),
   BASE_TX_MAX_FEE_PER_GAS_CAP_WEI: z.string().regex(/^[1-9]\d*$/).default("100000000000"),
   BASE_TX_MAX_PRIORITY_FEE_PER_GAS_CAP_WEI: z.string().regex(/^[1-9]\d*$/).default("10000000000"),
-  CONTRACT_ARTIFACTS_DIR: z.string().default("contracts/res"),
   ETHEREUM_SEPOLIA_RPC_URL: z.string().min(1).default("https://ethereum-sepolia-rpc.publicnode.com"),
   // The veto window of new vaults. 60 s suits testnet demos; set a day or more on mainnet.
   OMNIROLES_RULE_DELAY_SECONDS: z.coerce.number().int().min(60).default(60),
-  OMNIROLES_SHARES_DEPOSIT_YOCTO: z.string().regex(/^\d+$/).default("2900000000000000000000000"),
-  /** Revenue epoch of new shares contracts. Default: 1 hour on testnet, 7 days elsewhere. */
-  OMNIROLES_SHARES_EPOCH_SECONDS: z.coerce.number().int().positive().optional(),
-  /** NEP-141 shared as revenue next to NEAR. Default: Base Sepolia ETH bridged by Omni Bridge. */
-  OMNIROLES_SHARES_REVENUE_TOKEN: z.string().default("base.omnidep.testnet"),
-  /** Public directory of AI companies (contracts/registry); empty disables listing. */
-  OMNIROLES_REGISTRY_ID: z.string().optional(),
   /** Noah Business API key (server only): a euro IBAN per company, settling into its wallet. Unset: no bank account. */
   NOAH_API_KEY: z.string().min(1).optional(),
   /** https://api.sandbox.noah.com/v1 (default) or https://api.noah.com/v1. */
@@ -207,10 +189,7 @@ const schema = z.object({
   BANK_SIGNER_SECRETS_OWNER: z.string().min(2).optional(),
   BANK_SIGNER_SECRETS_PROFILE: z.string().min(1).default("noah"),
   BANK_SIGNER_OUTLAYER_ID: z.string().min(2).default("outlayer.testnet"),
-  /** Earlier directories, comma-separated: companies whose vault comes from an earlier Nomos list there. */
-  OMNIROLES_PREVIOUS_REGISTRY_IDS: z.string().optional(),
   OMNI_BRIDGE_API_URL: z.string().url().default("https://testnet.api.bridge.nearone.org"),
-  OMNIROLES_PROPOSAL_BOND_YOCTO: z.string().regex(/^\d+$/).default("100000000000000000000000"),
   /** Euthyna Market. Enabled when the market relayer is set: a dedicated account, never the company relayer. */
   // Rob the Agent (/v1/rob): Ruggy's account and its full-access key, the demo company, the two suppliers (ours).
   ROB_RUGGY_ACCOUNT_ID: z.string().optional(),
@@ -251,11 +230,6 @@ const schema = z.object({
   MARKET_TRUST_PROXY: z.enum(["0", "1"]).default("0").transform((value) => value === "1"),
   MARKET_RELAYER_LOW_YOCTO: z.string().regex(/^\d+$/).default("2000000000000000000000000"),
   MARKET_SETTLEMENT_MARGIN_SECONDS: z.coerce.number().int().min(60).default(600),
-  /**
-   * Founder seat recovery: the recovery contract (contracts/email-recovery) that verifies the
-   * ZK Email proofs and runs the waiting period. Default on testnet: euthyna-recovery-v6.testnet (1-minute delay).
-   */
-  RECOVERY_CONTRACT_ID: z.string().optional(),
   /** The email-recovery contract that approves for a multisig vault's mailbox guardians. */
   VAULT_RECOVERY_CONTRACT_ID: z.string().optional(),
   /** Where guardian mailboxes send their emails (Cloudflare Email Routing → workers/recovery-inbound). */
@@ -293,7 +267,7 @@ export function loadEnv(input: NodeJS.ProcessEnv = process.env): Env {
     // The rest of the server reads one name per chain: on mainnet it holds the mainnet endpoints.
     parsed.BASE_SEPOLIA_RPC_URL = parsed.BASE_RPC_URL;
     parsed.ETHEREUM_SEPOLIA_RPC_URL = parsed.ETHEREUM_RPC_URL;
-    for (const [name, value] of [["NOMOS_ID", parsed.NOMOS_ID], ["MPC_CONTRACT_ID", parsed.MPC_CONTRACT_ID], ["DAO_FACTORY_ID", parsed.DAO_FACTORY_ID], ["NEAR_RELAYER_ACCOUNT_ID", parsed.NEAR_RELAYER_ACCOUNT_ID]] as const) {
+    for (const [name, value] of [["NOMOS_ID", parsed.NOMOS_ID], ["MPC_CONTRACT_ID", parsed.MPC_CONTRACT_ID], ["NEAR_RELAYER_ACCOUNT_ID", parsed.NEAR_RELAYER_ACCOUNT_ID]] as const) {
       if (/\.testnet$/.test(value)) throw new Error(`${name} (${value}) is a testnet account: name its mainnet one on mainnet`);
     }
   }

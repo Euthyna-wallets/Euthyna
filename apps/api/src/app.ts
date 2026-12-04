@@ -10,7 +10,6 @@ import { MarketError, type MarketService } from "./market/service.js";
 import { CardError, createCard } from "./cards.js";
 import { InboundError, type InboundRecovery } from "./recovery/inbound.js";
 import { KeeperError, type DkimKeepers } from "./recovery/keepers.js";
-import { RecoveryError, type RecoveryService } from "./recovery/service.js";
 import { cardAccountIdOf, SOLANA_DEVNET } from "@euthyna/sdk";
 
 import { proposedAgentAccountId } from "@euthyna/sdk";
@@ -140,8 +139,6 @@ export interface AppDependencies {
   publicBaseUrl?: string;
   /** Trust the reverse proxy's X-Forwarded-For for market rate limits. */
   marketTrustProxy?: boolean;
-  /** Founder seat recovery with ZK Email; absent when not configured. */
-  recovery?: RecoveryService | undefined;
   /** Mailbox guardians of vaults (emails received at the recovery address) and the DKIM keys' keepers. */
   mailboxRecovery?: { inbound: InboundRecovery; keepers: DkimKeepers; inboundSecret: string | null } | undefined;
   agentGasKeeper?: AgentGasKeeper | undefined;
@@ -350,7 +347,6 @@ export function createApp({
   rob,
   publicBaseUrl,
   marketTrustProxy,
-  recovery,
   mailboxRecovery,
   agentGasKeeper,
   solanaFuel,
@@ -1009,7 +1005,7 @@ export function createApp({
     const orgOf = (context: AppContext) => {
       const organizationId = context.get("console").organizationId;
       const page = context.req.header("x-euthyna-page");
-      if (page && omniroles.pageOpened(organizationId, page)) recovery?.forgetLists();
+      if (page) omniroles.pageOpened(organizationId, page);
       return organizationId;
     };
     // A sealed order's router approval or swap, signed by the vault after a member's vote or fill in
@@ -1083,40 +1079,6 @@ export function createApp({
     await auth.recordAudit({ organizationId: agent.organizationId, actorType: "agent", actorId: agent.agentId, action: "agent.card.created", targetType: "near_account", targetId: result.cardAccountId, metadata: { token: input.token, created: result.created } });
     return context.json(result, result.created ? 201 : 200);
   });
-
-  if (recovery) {
-    const recoveryLimiter = limiter("recovery", 10, 60 * 60_000);
-    const limited = async (key: string) => {
-      if (!(await recoveryLimiter.allow(key))) throw new HTTPException(429, { message: "rate limit exceeded" });
-    };
-    // Enrollments, recoveries and cancellations are transactions on the recovery contract, signed
-    // in the browser. Here: what the contract holds, for the console, and the members' vote.
-    app.get("/v1/console/recovery", requireConsole(auth, consoleLimiter), async (context) => {
-      const page = context.req.header("x-euthyna-page");
-      if (page && omniroles?.pageOpened(context.get("console").organizationId, page)) recovery.forgetLists();
-      return context.json(await recovery.list(context.get("console").organizationId));
-    });
-    app.post("/v1/console/recovery/proposals", requireConsole(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, z.object({ lostAccountId: z.string().min(2).max(64) }));
-      return context.json(await recovery.proposals(context.get("console").organizationId, input.lostAccountId));
-    });
-    // The recovery page, after its request is on the contract: the company's founders are not the
-    // ones who signed, so their screens would not know. Nothing is trusted from this call, it only
-    // makes the server read the chain again.
-    app.post("/v1/recovery/requested", async (context) => {
-      const input = await parseJson(context, z.object({ daoId: z.string().min(2).max(64) }));
-      await limited(`recovery-requested:${input.daoId}`);
-      return context.json({ ok: (await omniroles?.recoveryRequested(input.daoId)) ?? false });
-    });
-    // The browser needs the domain's DKIM key to build a proof (it cannot query DNS); the
-    // contract only accepts keys in its own registry.
-    app.get("/v1/recovery/dkim-key", async (context) => {
-      const domain = (context.req.query("domain") ?? "").toLowerCase();
-      const selector = context.req.query("selector") ?? "";
-      await limited(`recovery-dkim:${domain}`);
-      return context.json({ records: await recovery.dkimRecords(domain, selector) });
-    });
-  }
 
   if (mailboxRecovery) {
     const { inbound, keepers, inboundSecret } = mailboxRecovery;
@@ -1271,9 +1233,6 @@ export function createApp({
     }
     if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof PeopleError) {
-      return context.json({ error: error.code, message: error.message }, error.status);
-    }
-    if (error instanceof RecoveryError) {
       return context.json({ error: error.code, message: error.message }, error.status);
     }
     if (error instanceof CardError) {

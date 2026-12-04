@@ -14,12 +14,14 @@ info:
     **Owner actions.** What only the owners of an account may decide (its
     owners, roles, kits, members, upgrades, bank beneficiaries) is never done
     by a key. The call answers `202` with an `Action`: the exact payloads each
-    owner signs. An account's owners hold it as a multisig: each owner signs,
-    with a key of its own wallet, a delegate action (NEP-366) that proposes the
-    action (the first owner) or approves it (the others), and
-    `POST /v1/actions/{action_id}/signatures` carries it. Euthyna checks it,
-    relays it and pays the gas; the multisig counts the approvals and runs the
-    action once its threshold is reached. Euthyna never signs for an owner.
+    owner signs. An account's vault is its own multisig: each owner signs
+    the vault's own text for the action, with its wallet (NEAR, EVM, Solana) or
+    its passkey, and `POST /v1/actions/{action_id}/signatures` carries it.
+    Euthyna checks it and, once a threshold of owners signed, relays their
+    approvals to the vault and pays the gas; the vault checks each signature
+    again and runs the action once. Euthyna never signs for an owner. An
+    account whose owners are a DAO (the console's first accounts) is refused
+    (`409 dao_unsupported`).
 
     **Rule changes** take effect after the account's rule delay; the account's
     council may veto them meanwhile.
@@ -430,61 +432,6 @@ paths:
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
-        4XX:
-          $ref: '#/components/responses/Error'
-        5XX:
-          $ref: '#/components/responses/Error'
-
-  /v1/accounts/{account_id}/multisig:
-    parameters:
-      - $ref: '#/components/parameters/AccountId'
-    post:
-      tags: [Owners]
-      operationId: moveToMultisig
-      summary: Hand a DAO-owned account over to its owners' keys
-      description: |
-        For an account whose owners are a DAO (the console's). Its owners
-        decide it, as any action. First, when the vault's version cannot hold
-        owners, the answer's `stage` is `upgrade`: an action that moves the
-        vault to the latest version, behind the rule delay. Then call again
-        with every owner's proof (NEP-413 over `Make <address>'s key an owner
-        of the Euthyna account <account id>`, recipient `api.euthyna.io`):
-        `stage` `adopt`, one action that makes those keys the vault's owners
-        at once and moves it to the version's global code behind the rule
-        delay. From then on the account's actions are signed as messages.
-      x-rights: [admin]
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              properties:
-                owners:
-                  type: array
-                  maxItems: 20
-                  items:
-                    $ref: '#/components/schemas/OwnerProof'
-                threshold:
-                  type: integer
-                  minimum: 1
-                  description: Default the DAO's.
-      responses:
-        '202':
-          description: The owner action, and the stage it is for (`upgrade` or `adopt`)
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: '#/components/schemas/Action'
-                  - type: object
-                    required: [stage]
-                    properties:
-                      stage:
-                        type: string
-                        enum: [upgrade, adopt]
         4XX:
           $ref: '#/components/responses/Error'
         5XX:
@@ -1702,16 +1649,15 @@ paths:
       operationId: signAction
       summary: One owner's signature
       description: |
-        One owner's signed delegate, exactly as its payload asked. Euthyna
-        checks it (the owner, the key, the nonce, every call) before it pays
-        to relay it; the chain and the multisig check it again. The first owner's
-        proposes and approves, the others' approve; the multisig runs the
-        action once its threshold is reached.
+        One owner's signature over the action's payload, as its wallet returned
+        it. Euthyna checks it against the vault's challenge for the action and
+        keeps it; once a threshold of owners signed, it sends their approvals
+        to the vault (`owner_act`), which checks each again and runs the
+        action once.
 
         Refusals: `invalid_signature` (400, says why), `not_an_owner` (403),
-        `action_closed` or `action_busy` (409: read the action again),
-        `relay_refused` (422: the multisig refused the call, nothing was decided),
-        `relay_failed` (502).
+        `action_closed` (409: read the action again), `dao_action` (410: an
+        action of the account's former DAO).
       x-rights: [admin]
       requestBody:
         required: true
@@ -2303,10 +2249,8 @@ paths:
         as it is relayed (`suspend_member`, vault versions with EIP-712
         messages; `threshold` is 1). On an older version, the owners sign it
         and the agent's roles are taken away as a rule change, after the
-        account's rule delay. On an account governed by a
-        DAO, one member of its security council signs and it takes effect as
-        soon as it is relayed (`suspend_member`). Giving a role back is a
-        membership grant, decided by the owners.
+        account's rule delay. Giving a role back is a membership grant,
+        decided by the owners.
 
         From vault version 13 the same action revokes the EIP-712 signatures
         the agent obtained and that may still be used (`revoke_typed_data`,
@@ -3569,6 +3513,7 @@ components:
           description: The vault's address.
         multisig:
           type: string
+          description: The owners' multisig, the vault itself.
         code_hash:
           type: string
           description: The vault's code hash on chain, a build of this repository.
@@ -3751,13 +3696,10 @@ components:
           description: What the owners decide (`role.put`, `role.delete`, `membership.grant`, `membership.revoke`).
         multisig:
           type: string
-          description: |
-            The owners' multisig (a suspension is signed by the vault's council,
-            at once). For an account made through the API it is the vault
-            itself: its owners are keys it holds, and they sign messages.
+          description: The owners' multisig, the vault itself; its owners are keys it holds.
         proposal_id:
           type: [integer, 'null']
-          description: The multisig's proposal, once the first owner proposed it.
+          description: Always null (kept from the time owners were a DAO).
         created_at:
           type: string
           format: date-time
@@ -3813,37 +3755,6 @@ components:
 
     Payload:
       oneOf:
-        - type: object
-          title: Delegate action (NEP-366)
-          description: |
-            Sign a NEP-366 delegate action from `owner_id` to `receiver_id`
-            with exactly these function calls (same order, arguments, gas and
-            deposit), with one of your account's keys (a full-access key to
-            propose, as the bond is a deposit), a nonce above the key's and a
-            `max_block_height` ahead of the chain. Send it as base64 borsh
-            (`SignedDelegate`), as wallets and `@near-js/transactions` produce it.
-          required: [owner_id, kind, receiver_id, actions]
-          properties:
-            owner_id:
-              type: string
-            kind:
-              const: delegate
-            receiver_id:
-              type: string
-            actions:
-              type: array
-              items:
-                type: object
-                required: [method_name, args, gas, deposit]
-                properties:
-                  method_name:
-                    type: string
-                  args:
-                    description: JSON arguments; any key order.
-                  gas:
-                    type: string
-                  deposit:
-                    type: string
         - type: object
           title: Message (NEP-413)
           description: |
@@ -3924,37 +3835,25 @@ components:
               type: string
 
     Signature:
-      oneOf:
-        - type: object
-          title: Delegate
-          additionalProperties: false
-          required: [owner_id, signed_delegate]
-          properties:
-            owner_id:
-              type: string
-            signed_delegate:
-              type: string
-              description: The owner's NEP-366 `SignedDelegate`, base64 borsh, exactly as its payload asked.
-        - type: object
-          title: Message
-          additionalProperties: false
-          required: [owner_id, signature]
-          properties:
-            owner_id:
-              type: string
-              description: The owner, as the payload names it (`Signer`).
-            signature:
-              type: string
-              description: |
-                As the owner's wallet returned it: NEAR and Solana, ed25519,
-                base64; EVM, 0x hex (65 bytes); a passkey, DER or `r || s`,
-                base64.
-            authenticator_data:
-              type: string
-              description: A passkey's, base64.
-            client_data_json:
-              type: string
-              description: A passkey's, base64, exactly as the browser returned it.
+      type: object
+      additionalProperties: false
+      required: [owner_id, signature]
+      properties:
+        owner_id:
+          type: string
+          description: The owner, as the payload names it (`Signer`).
+        signature:
+          type: string
+          description: |
+            As the owner's wallet returned it: NEAR and Solana, ed25519,
+            base64; EVM, 0x hex (65 bytes); a passkey, DER or `r || s`,
+            base64.
+        authenticator_data:
+          type: string
+          description: A passkey's, base64.
+        client_data_json:
+          type: string
+          description: A passkey's, base64, exactly as the browser returned it.
 
     RoleView:
       type: object

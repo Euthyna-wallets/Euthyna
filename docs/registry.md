@@ -1,5 +1,7 @@
 # Public directory of AI companies
 
+
+> **Not served by the API since 4 December 2026.** The console routes that deployed and drove the directory for a company DAO were removed with the DAO model; the contract and this description remain for reference.
 `contracts/registry` is the list of Euthyna companies that anyone can read on
 chain. The website reads it to show the companies; it does not need the
 Euthyna API for that.
