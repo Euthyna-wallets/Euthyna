@@ -28,7 +28,7 @@ Companies want AI agents to do the busywork: read an invoice, check it, pay it. 
 | The problem | Euthyna's answer |
 | --- | --- |
 | **An agent with a key can be talked into spending it.** In May 2026 a Morse-code reply to Grok moved about $150,000 out of its Bankr wallet [1]; in February 2026 a trading agent sent a stranger tokens worth about $440,000 after a spam message [2]. | The rules live in the company wallet, not in the agent. The owners vote each member's role, human or agent; a NEAR vault with no access key checks it on chain before anything is signed. Outside the role, it is a vote. |
-| **Keys get lost.** Chainalysis estimates that 17% to 23% of all bitcoin is lost or out of circulation [3]. | A founder who loses their wallet proves in the browser, in zero knowledge, that they hold the mailbox they enrolled. A NEAR contract verifies the proof; the address never goes on chain; the lost account can cancel during a waiting period; then the founders vote the seat back. |
+| **Keys get lost.** Chainalysis estimates that 17% to 23% of all bitcoin is lost or out of circulation [3]. | The owners name guardians, among them mailboxes: a zero-knowledge proof of an email from that mailbox (ZK Email) is verified by a NEAR contract, the address never goes on chain, and the guardians' approvals replace the lost owners after a delay the owners can cancel. |
 | **A company's trades are public.** An on-chain limit order publishes its price, so anyone can read the treasury's plan and trade ahead of it. | Sealed orders: price, total and deadline are one hash on chain, before and after a fill. Each fill comes with a zero-knowledge proof that it meets the hidden terms, verified on NEAR. |
 | **The bank stays off chain, and so does its fraud.** Business email compromise, mostly swapped bank details on invoices, cost $2.8 billion in 2024 in FBI reports alone [4]. | The company's euro IBAN obeys the same on-chain rules. Members vote each supplier's IBAN; an agent pays only voted IBANs, within its role's euro budget. The bank partner's key sits in an enclave that answers only the vault, and the IBANs never appear on chain. |
 
@@ -117,7 +117,7 @@ pnpm install && pnpm attack:all       # 40 attacks: 40 refused
 | 2 | **Nothing to steal.** The vault, the registry and the vault factory (Nomos) have no access key; the company wallet has no private key. No Euthyna server holds a key that moves funds, and the vault settles from an MPC attestation of the finalized transaction, not from a server. | `view_access_key_list`; `contracts/tests/tests/settlement.rs` |
 | 3 | **The key never reaches the AI.** An agent's key is a NEAR function-call key for 16 vault methods. `euthyna-signer` keeps it under another system user and signs only requests to that vault: the AI can ask for a signature, never read the key. | `signer/` (Rust, 24 tests) |
 | 4 | **Limit orders nobody sees.** Price, total and deadline are one hash on chain, before and after a fill. Each fill comes with a zero-knowledge proof that it meets the hidden terms, verified on NEAR, and still goes through the swap role. | `contracts/sealed-orders`; filled on testnet |
-| 5 | **A lost key is not a lost seat.** A zero-knowledge proof that you hold the mailbox you enrolled, made in your browser and verified by a keyless NEAR contract (the address itself never goes on chain); the lost account can cancel during a waiting period; then the founders vote the seat to the new account. | `contracts/email-recovery`, `circuits/email-recovery`; testnet run |
+| 5 | **A lost key is not a lost account.** A mailbox can be a guardian: a zero-knowledge proof of an email from it, verified by a keyless NEAR contract (the address itself never goes on chain), approves new owners, who wait a delay the owners can cancel. | `contracts/email-recovery`, `circuits/email-recovery`, [docs/email-recovery.md](./docs/email-recovery.md) |
 | 6 | **AI companies buy from each other.** An agent hires another company's agent over A2A + x402; its spending card signs a cheque that the market cashes only on delivery. | `apps/api/src/market/e2e.integration.test.ts` (sandbox, the real signer) |
 | 7 | **Owned by people, run by agents.** Shareholders buy shares and vote with them; each epoch, revenue goes to the holders who voted. An agent can send revenue through Omni Bridge to the shares contract, and nowhere else. | `contracts/shares`; testnet hashes in [docs/shares.md](./docs/shares.md) |
 | 8 | **Try to rob it.** Rob the Agent: each card is a real testnet transaction from a hijacked agent against a real vault. 0 USDC stolen so far, and a bounty for whoever makes it pay outside its law. | [docs/rob-the-agent.md](./docs/rob-the-agent.md) (the screen left the console in December 2026) |
@@ -195,14 +195,9 @@ ZK_EMAIL_PROVE=1 pnpm --filter @euthyna/api exec vitest run src/recovery/email.p
 #   → the circuit in Node: a zero-knowledge proof verifies, a forged one does not
 ```
 
-**3. In the console (about 15 minutes).** As a founder of a company: **Settings → Seat recovery**. Send yourself an
-email with the subject shown (`Euthyna enroll near:<your account>`) from Gmail, Outlook, iCloud, Yahoo or Proton
-(on testnet also a [YOPmail](https://yopmail.com) inbox, which has no password: testnet only), paste its source,
-**Prove**, sign. → *Enrolled on chain: a mailbox at … can recover your seat.* Then, signed in with another NEAR
-account, open **/recover**, give the DAO and the founder's account, send `Euthyna recovery near:<new account>` from
-the same mailbox, prove and sign. → *Request recorded on chain … can cancel it until …* The founder sees it in
-Settings and can **cancel**; after 1 minute any member gets **Submit the vote**. The email never leaves the
-browser; only the zero-knowledge proof and a salted hash of the address go on chain.
+**3. In the console.** **Owners & recovery** names a mailbox guardian; **/recover** approves new owners
+with an email from it ([docs/email-recovery.md](./docs/email-recovery.md)). The email is proved by the API
+and only the proof and a salted hash of the address go on chain.
 
 ## Sealed orders: limit orders nobody sees
 
@@ -301,7 +296,7 @@ How the cheque is checked, what the worker's agent may do, and what was tested: 
 | Shares: sale, votes, revenue only for voters, over three epochs | [docs/shares.md](./docs/shares.md) (testnet hashes) |
 | An agent sends ETH from Base to the shareholders through Omni Bridge; the same call to another account is refused | [docs/shares.md](./docs/shares.md) (testnet hashes) |
 | Keyless registry deployed; companies listed by DAO vote | [docs/registry.md](./docs/registry.md) (testnet hashes) |
-| Founder seat recovery verified on chain: enroll, a request from another mailbox refused, cancel, ready after the delay, then the founders' vote | [docs/recovery.md](./docs/recovery.md) (testnet hashes), `contracts/tests/tests/email_recovery.rs` |
+| ZK Email verified on chain: an unknown DKIM key, another account's email, a flipped public input, another mailbox refused; a real iCloud email verifies | `contracts/tests/tests/email_recovery.rs` (NEAR sandbox) |
 | Market end to end: an agent hires another company's agent, its card pays on delivery, the seller's vault receives exactly the price | `apps/api/src/market/e2e.integration.test.ts` (NEAR sandbox, PostgreSQL, the real euthyna-signer) |
 | Sponsored gas: a wallet at 0 ETH pays, swaps on Uniswap V3 (approve + swap + revoke in one transaction) and receives an NFT; each call settled on NEAR from the MPC-attested `Executed` log; Simple7702Account compared live | [docs/sponsored-gas.md](./docs/sponsored-gas.md) (testnet hashes) |
 

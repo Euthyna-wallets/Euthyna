@@ -1,5 +1,7 @@
 # Founder seat recovery (ZK Email, verified on NEAR)
 
+
+> **Removed on 4 December 2026, with the DAO model.** This founder seat recovery is no longer served by the API. A lost owner is replaced by the account's guardians, mailboxes included: [email-recovery.md](./email-recovery.md).
 A founder who loses their NEAR account gets their DAO seat back through the other founders' vote. The new
 account proves, with a zero-knowledge proof of an email, that it controls the mailbox the founder enrolled.
 The proof is verified **on chain**, by the recovery contract; no Euthyna server is in the path. Nothing changes
