@@ -242,8 +242,9 @@ export class Account {
     return this.view.wallets;
   }
 
-  /** The account's wallet on a chain, by CAIP-2 id or chain id; without one, its first EVM wallet. */
-  wallet(network?: string | number): Wallet {
+  /** The account's wallet on a chain, by name (`base`), CAIP-2 id or chain id; without one, its first EVM wallet. */
+  wallet(named?: string | number): Wallet {
+    const network = typeof named === "string" && !named.includes(":") ? this.networkOf(named) : named;
     const found = this.view.wallets.find((wallet) => wallet.address && (network === undefined ? wallet.network.startsWith("eip155:") : wallet.network === network || wallet.chain_id === network));
     if (!found) throw new Error(`the account has no wallet${network === undefined ? "" : ` on ${network}`}: ask for one with addWallet`);
     return found;
@@ -279,7 +280,7 @@ export class Account {
    */
   async send(transactions: EvmTransaction | EvmTransaction[], options: { title?: string; waitFor?: "sent" | "confirmed" } = {}): Promise<OperationView[]> {
     const list = Array.isArray(transactions) ? transactions : [transactions];
-    const asked = list.map((transaction) => ({ wallet: this.wallet(/^\d+$/.test(transaction.network) ? Number(transaction.network) : this.networkOf(transaction.network)), transaction }));
+    const asked = list.map((transaction) => ({ wallet: this.wallet(transaction.network), transaction }));
     const since = new Date(Date.now() - 2_000).toISOString();
     const body = {
       ...(options.title ? { title: options.title } : {}),
