@@ -4,7 +4,9 @@
  * agent's role pays; and the BIP-322 signature of a message, from what the vault had signed. The
  * vault computes what is signed; nothing here is trusted by it.
  */
-import { concat, hexToBytes, recoverPublicKey, sha256, toHex, type Hex } from "viem";
+import { concat, hexToBytes, recoverPublicKey, ripemd160, sha256, toHex, type Hex } from "viem";
+
+import { scriptOfAddress } from "./psbt.js";
 
 export type Utxo = { txid: string; vout: number; value: number; confirmed: boolean };
 
@@ -166,4 +168,32 @@ export async function bip322Simple(digest: Hex, signature: Hex): Promise<{ signa
   const stack = concat([Uint8Array.of(2, der.length), der, Uint8Array.of(publicKey.length), publicKey]);
   const witness = btoa(String.fromCharCode(...stack));
   return { signature: `smp${witness}`, witness, publicKey: toHex(publicKey) };
+}
+
+/**
+ * The key of a native SegWit address (33 bytes), from a digest it signed and the signature (DER,
+ * with or without its hash type byte); nothing when the signature is not that address's.
+ */
+export async function bitcoinKeyOf(digest: `0x${string}`, signature: Uint8Array, address: string): Promise<Uint8Array | null> {
+  const own = scriptOfAddress(address);
+  if (!own || own.script.length !== 22) return null;
+  // DER: 0x30, a length, then r and s as integers.
+  const integer = (at: number) => {
+    const length = signature[at + 1] ?? 0;
+    const value = signature.slice(at + 2, at + 2 + length);
+    const trimmed = value.length > 32 ? value.slice(value.length - 32) : value;
+    return { bytes: concat([new Uint8Array(32 - trimmed.length), trimmed]), next: at + 2 + length };
+  };
+  if (signature[0] !== 0x30 || signature[2] !== 0x02) return null;
+  const r = integer(2);
+  if (signature[r.next] !== 0x02) return null;
+  const s = integer(r.next);
+  for (const v of [27, 28]) {
+    const recovered = await recoverPublicKey({ hash: digest, signature: toHex(concat([r.bytes, s.bytes, Uint8Array.of(v)])) }).catch(() => null);
+    if (!recovered) continue;
+    const point = hexToBytes(recovered);
+    const key = concat([Uint8Array.of(2 + (point[64]! & 1)), point.slice(1, 33)]);
+    if (ripemd160(sha256(key, "bytes")) === toHex(own.script.slice(2))) return key;
+  }
+  return null;
 }

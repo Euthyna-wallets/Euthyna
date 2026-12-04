@@ -339,6 +339,19 @@ impl Vault {
             .collect()
     }
 
+    /// Dry run: why the vault would refuse this transaction, or nothing (an empty text).
+    pub fn check_bitcoin_built(&self, transaction: BitcoinBuiltTransaction) -> String {
+        if self.bitcoin_address(transaction.chain_id).as_deref()
+            != Some(transaction.account.as_str())
+        {
+            return "ERR_BITCOIN_ACCOUNT".to_owned();
+        }
+        check(&transaction, Some(self.settlement_config.mainnet))
+            .err()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
     /// A transaction built elsewhere, as the owners approved it; nothing for the account's own sends.
     pub fn get_owner_bitcoin_built(&self, sequence: u64) -> Option<BitcoinBuiltTransaction> {
         read(&built_key(sequence))
@@ -587,6 +600,13 @@ mod tests {
         assert_eq!(kept.inputs[1].txid, format!("{}02", "bb".repeat(31)));
         assert!(kept.outputs.is_empty());
         assert_eq!(kept.sighashes.len(), 2);
+        assert_eq!(v.check_bitcoin_built(transaction(true)), "");
+        let mut dust = transaction(true);
+        dust.outputs[0].value = U64(1);
+        assert_eq!(v.check_bitcoin_built(dust), "ERR_BITCOIN_AMOUNT");
+        let mut elsewhere = transaction(true);
+        elsewhere.account = TAPROOT.into();
+        assert_eq!(v.check_bitcoin_built(elsewhere), "ERR_BITCOIN_ACCOUNT");
         let given = v.get_owner_bitcoin_built(sequences[0]).unwrap();
         assert_eq!((given.inputs.len(), given.locktime), (3, 500));
         // The account's own sends are not "built".

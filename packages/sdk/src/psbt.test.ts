@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ownerActionText } from "./owner-actions.js";
-import { addressOfScript, builtTransactionOf, builtTransactionText, extractTransaction, parsePsbt, scriptOfAddress, serializePsbt, signPsbt } from "./psbt.js";
+import { addressOfScript, builtTransactionOf, builtTransactionText, combinePsbts, extractTransaction, parsePsbt, psbtOfBuilt, scriptOfAddress, serializePsbt, signPsbt } from "./psbt.js";
 
 const unhex = (text: string) => Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));
 const hex = (bytes: Uint8Array) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -136,6 +136,27 @@ describe("a PSBT", () => {
     expect(extractTransaction(parsePsbt(VECTORS.mixed.final))).toEqual({ raw: VECTORS.mixed.raw, txid: VECTORS.mixed.txid });
     expect(() => signPsbt(mixed, built, der(VECTORS.own).slice(0, 1), KEY)).toThrow(/one signature per input/);
     expect(() => signPsbt(own, built, der(VECTORS.mixed), KEY)).toThrow();
+  });
+
+  it("is rebuilt from what the vault keeps, and merged with what the other party holds", () => {
+    // The vault keeps the transaction, not the PSBT: rebuilt, it is the same transaction, with the
+    // account's coins and nothing of the other party's input.
+    const original = parsePsbt(VECTORS.mixed.unsigned);
+    const built = builtTransactionOf(original, account);
+    const rebuilt = psbtOfBuilt(built);
+    expect(builtTransactionOf(rebuilt, account)).toEqual(built);
+    expect(rebuilt.inputMaps[1]).toEqual([]);
+    expect(hex(rebuilt.global[0]!.value)).toBe(hex(original.global[0]!.value));
+    // Signed by the account from the rebuilt one, then combined with the original (which knows the
+    // other input's coin): what scure holds after the account signed.
+    const der = VECTORS.mixed.sigs.map((sig) => unhex(sig.signature));
+    const signed = signPsbt(rebuilt, built, der, KEY, false);
+    expect(serializePsbt(combinePsbts(original, signed))).toBe(VECTORS.mixed.partial);
+    // Combined with the other party's finished PSBT, the account's final inputs complete it.
+    const mine = signPsbt(rebuilt, built, der, KEY);
+    const complete = combinePsbts(mine, parsePsbt(VECTORS.mixed.final));
+    expect(extractTransaction(complete)).toEqual({ raw: VECTORS.mixed.raw, txid: VECTORS.mixed.txid });
+    expect(() => combinePsbts(original, parsePsbt(VECTORS.own.unsigned))).toThrow(/different transactions/);
   });
 
   it("refuses what the vault does not sign", () => {

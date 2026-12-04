@@ -296,6 +296,25 @@ const outdatedVaults = new Set<string>();
 const version15Vaults = new Set<string>();
 const version17Vaults = new Set<string>();
 const version18Vaults = new Set<string>();
+const version19Vaults = new Set<string>();
+let bitcoinAddress = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+let builtRefusal = "";
+let keptBuilt: unknown = null;
+let builtSighashes: string[] = [];
+let builtSignatures: Array<string | null> = [];
+// Built and signed by @scure/btc-signer 2.4.1 (packages/sdk/src/psbt.test.ts): the account's key is 32 bytes of 7.
+const PSBT_ACCOUNT = "tb1q50rtrmj2f8vl9tem8qpfw36ylw5jg9j20l03x8";
+const PSBT = {
+  "unsigned": "cHNidP8BALwCAAAAAgGqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAAAAAD+////Aru7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7sDAAAAAP3///8DwNQBAAAAAAAiUSCaCfdxiS8b4ud6wwL/iNU6/clOOtefZqYGW880M3ihTQAAAAAAAAAADWoLaGVsbG8gd29ybGSYNAEAAAAAABYAFKPGse5KSdnyrzs4ApdHRPupJBZK9AEAAAABAR/wSQIAAAAAABYAFKPGse5KSdnyrzs4ApdHRPupJBZKAAEBH1DDAAAAAAAAFgAUo8ax7kpJ2fKvOzgCl0dE+6kkFkoAAAAA",
+  "final": "cHNidP8BALwCAAAAAgGqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAAAAAD+////Aru7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7sDAAAAAP3///8DwNQBAAAAAAAiUSCaCfdxiS8b4ud6wwL/iNU6/clOOtefZqYGW880M3ihTQAAAAAAAAAADWoLaGVsbG8gd29ybGSYNAEAAAAAABYAFKPGse5KSdnyrzs4ApdHRPupJBZK9AEAAAABAR/wSQIAAAAAABYAFKPGse5KSdnyrzs4ApdHRPupJBZKAQhrAkcwRAIgI0d1EwU2TiALB8PwCcenPi/ibuhg7e4ehVRqrBZgAf4CIGD+78rZM5QdTNGgVcajKKpsksLt4bi/q98oHmrM2qCQASECmJwLdstWOXH9yb7zHsBsNWDzJJ1u6eXYPFdiVZbgX28AAQEfUMMAAAAAAAAWABSjxrHuSknZ8q87OAKXR0T7qSQWSgEIawJHMEQCIEP0d1O9QWORajUJ6PnhWv/vbuwsZ2Vi4MDvBAXmusyiAiAOXww3U3TONQ93HfVuuB4F+F7h4I0KwQSF34/1/LHEhgEhApicC3bLVjlx/cm+8x7AbDVg8ySdbunl2DxXYlWW4F9vAAAAAA==",
+  "raw": "0200000000010201aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa0000000000feffffff02bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb0300000000fdffffff03c0d40100000000002251209a09f771892f1be2e77ac302ff88d53afdc94e3ad79f66a6065bcf343378a14d00000000000000000d6a0b68656c6c6f20776f726c649834010000000000160014a3c6b1ee4a49d9f2af3b3802974744fba924164a0247304402202347751305364e200b07c3f009c7a73e2fe26ee860edee1e85546aac166001fe022060feefcad933941d4cd1a055c6a328aa6c92c2ede1b8bfabdf281e6accdaa090012102989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6f02473044022043f47753bd4163916a3509e8f9e15affef6eec2c676562e0c0ef0405e6bacca202200e5f0c375374ce350f771df56eb81e05f85ee1e08d0ac10485df8ff5fcb1c486012102989c0b76cb563971fdc9bef31ec06c3560f3249d6ee9e5d83c57625596e05f6ff4010000",
+  "txid": "c3a0f8ca8ca3045e64d51b7cf25ce743ee8af4ecd0a7079c4b33b56e76e8a169",
+  "sigs": [
+    "304402202347751305364e200b07c3f009c7a73e2fe26ee860edee1e85546aac166001fe022060feefcad933941d4cd1a055c6a328aa6c92c2ede1b8bfabdf281e6accdaa09001",
+    "3044022043f47753bd4163916a3509e8f9e15affef6eec2c676562e0c0ef0405e6bacca202200e5f0c375374ce350f771df56eb81e05f85ee1e08d0ac10485df8ff5fcb1c48601"
+  ],
+  "mixed": "cHNidP8BAOUCAAAAAwGqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAAAAAD+////A8zMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMwHAAAAAP////8Cu7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7uwMAAAAA/f///wPA1AEAAAAAACJRIJoJ93GJLxvi53rDAv+I1Tr9yU46159mpgZbzzQzeKFNAAAAAAAAAAANagtoZWxsbyB3b3JsZOAiAgAAAAAAFgAUo8ax7kpJ2fKvOzgCl0dE+6kkFkr0AQAAAAEBH/BJAgAAAAAAFgAUo8ax7kpJ2fKvOzgCl0dE+6kkFkoAAQEfcBEBAAAAAAAWABRnDKp55R147QxYO4n/OdnEm3GZ5wABAR9QwwAAAAAAABYAFKPGse5KSdnyrzs4ApdHRPupJBZKAAAAAA=="
+};
 const BTC_ADDRESS = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
 const bitcoinCoins = [{ txid: "11".repeat(32), vout: 1, value: 80_000, confirmed: true }, { txid: "22".repeat(32), vout: 0, value: 5_000, confirmed: false }];
 
@@ -322,9 +341,13 @@ async function setup() {
       if (method === "get_typed_data_min_prices" && version15Vaults.has(vault)) return [] as T;
       if (method === "get_bitcoin_permissions") return (version18Vaults.has(vault) ? [] : null) as T | null;
       if (!version17Vaults.has(vault)) return null;
-      if (method === "get_bitcoin_address") return BTC_ADDRESS as T;
+      if (method === "get_bitcoin_address") return bitcoinAddress as T;
+      // Version 19: the vault's own reading of a transaction built elsewhere, and what it keeps.
+      if (method === "check_bitcoin_built") return (version19Vaults.has(vault) ? builtRefusal : null) as T | null;
+      if (method === "get_owner_bitcoin_built") return (args?.sequence === 9 ? keptBuilt : null) as T | null;
       // The vault's own reading of an address: its script, or nothing.
       if (method === "bitcoin_script") return (String(args?.address).startsWith("tb1q") ? `0014${"ab".repeat(20)}` : null) as T | null;
+      if (method === "list_owner_bitcoin_transactions" && keptBuilt) return [{ sequence: 9, state: "Signed", inputs: [{}, {}], outputs: [], fee: "0", sighashes: builtSighashes, signatures: builtSignatures, execute_after_ns: "1764586800000000000", expires_at_ns: "1764673200000000000", signed_transaction: null, txid: null }] as T;
       if (method === "list_owner_bitcoin_transactions") return [{ sequence: 3, state: "Signing", inputs: [{}, {}], outputs: [{ address: "tb1qpayee", value: "50000" }], fee: "141", signatures: ["c2ln", null], execute_after_ns: "1764586800000000000", expires_at_ns: "1764673200000000000", signed_transaction: null, txid: "cd".repeat(32) }] as T;
       return null;
     },
@@ -348,6 +371,23 @@ async function setup() {
 }
 
 const ROLE_BODY = JSON.stringify({ evm: [], evm_fees: { gas_limit: "1", max_fee_per_gas: "1", max_priority_fee_per_gas: "1", max_total_fee: "1" } });
+
+/** BIP-143's digest for the first input of PSBT.unsigned (version 2, lock time 500), computed here from its fields. */
+async function firstDigest(): Promise<string> {
+  const { createHash } = await import("node:crypto");
+  const sha256d = (bytes: Buffer) => createHash("sha256").update(createHash("sha256").update(bytes).digest()).digest();
+  const le8 = (value: bigint | number) => { const out = Buffer.alloc(8); out.writeBigUInt64LE(BigInt(value)); return out; };
+  const le4 = (value: number) => { const out = Buffer.alloc(4); out.writeUInt32LE(value); return out; };
+  const point = (txid: string, vout: number) => Buffer.concat([Buffer.from(txid, "hex").reverse(), le4(vout)]);
+  const points = [point(`${"aa".repeat(31)}01`, 0), point(`${"bb".repeat(31)}02`, 3)];
+  const keyHash = Buffer.from("a3c6b1ee4a49d9f2af3b3802974744fba924164a", "hex");
+  const out = (value: number, script: string) => Buffer.concat([le8(value), Buffer.from([script.length / 2]), Buffer.from(script, "hex")]);
+  const outputs = Buffer.concat([out(120_000, "51209a09f771892f1be2e77ac302ff88d53afdc94e3ad79f66a6065bcf343378a14d"), out(0, "6a0b68656c6c6f20776f726c64"), out(79_000, `0014${keyHash.toString("hex")}`)]);
+  return sha256d(Buffer.concat([
+    le4(2), sha256d(Buffer.concat(points)), sha256d(Buffer.concat([le4(0xfffffffe), le4(0xfffffffd)])), points[0]!,
+    Buffer.from("1976a914", "hex"), keyHash, Buffer.from("88ac", "hex"), le8(150_000), le4(0xfffffffe), sha256d(outputs), le4(500), le4(1),
+  ])).toString("hex");
+}
 
 describe("public API v1", () => {
   it("asks the owners to decide a role, once per Idempotency-Key", async () => {
@@ -588,7 +628,7 @@ describe("public API v1", () => {
       expect((await call("/accounts/a1/bitcoin-transactions", { method: "POST", key: reader, body: JSON.stringify({ payments: [{ to: "tb1qpayee0000000", amount_sats: "50000" }] }), headers: { "idempotency-key": "btc-000006" } })).status).toBe(403);
       const list = await call("/accounts/a1/bitcoin-transactions", { key: reader });
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ data: [{ sequence: 3, state: "signing", outputs: [{ address: "tb1qpayee", value: "50000" }], fee_sats: "141", inputs: 2, inputs_signed: 1, txid: "cd".repeat(32), signed_transaction: null, execute_after: "2025-12-01T11:00:00.000Z", expires_at: "2025-12-02T11:00:00.000Z" }], next_cursor: null });
+      expect(await list.json()).toEqual({ data: [{ sequence: 3, state: "signing", built: false, outputs: [{ address: "tb1qpayee", value: "50000" }], fee_sats: "141", inputs: 2, inputs_signed: 1, txid: "cd".repeat(32), signed_transaction: null, execute_after: "2025-12-01T11:00:00.000Z", expires_at: "2025-12-02T11:00:00.000Z" }], next_cursor: null });
     } finally {
       version17Vaults.clear();
     }
@@ -627,6 +667,66 @@ describe("public API v1", () => {
     } finally {
       version17Vaults.clear();
       version18Vaults.clear();
+    }
+  });
+
+  it("has the owners sign a PSBT's transaction, and gives the PSBT back with the account's inputs final", async () => {
+    const { call, admin, reader, actions } = await setup();
+    const post = (idem: string, body: unknown) => call("/accounts/a1/bitcoin-psbts", { method: "POST", key: admin, body: JSON.stringify(body), headers: { "idempotency-key": idem } });
+    version17Vaults.add("a1-vault.testnet");
+    bitcoinAddress = PSBT_ACCOUNT;
+    try {
+      // A vault before version 19 does not know it.
+      const old = await post("psbt-000001", { psbt: PSBT.unsigned });
+      expect(old.status).toBe(409);
+      version19Vaults.add("a1-vault.testnet");
+      const made = await post("psbt-000002", { psbt: PSBT.unsigned, title: "Sale" });
+      expect(made.status).toBe(202);
+      const created = actions.created.at(-1) as unknown as { kind: string; summary: string; calls: Array<{ method: string; transactions: Array<{ account: string; locktime: number; inputs: Array<{ value: string | null }>; outputs: Array<{ address: string | null; script: string | null; value: string }> }> }> };
+      expect(created.kind).toBe("account.bitcoin_psbt");
+      expect(created.summary).toBe("Sale: Sign a Bitcoin transaction built elsewhere (3 outputs; spends 2 coins of the account worth 0.00200000 BTC)");
+      const transaction = created.calls[0]!.transactions[0]!;
+      expect(created.calls[0]!.method).toBe("submit_bitcoin_built_transactions");
+      expect(transaction).toMatchObject({ account: PSBT_ACCOUNT, locktime: 500 });
+      expect(transaction.inputs.map((input) => input.value)).toEqual(["150000", "50000"]);
+      expect(transaction.outputs[1]).toEqual({ address: null, script: "6a0b68656c6c6f20776f726c64", value: "0" });
+      // With another party's input, only the account's two carry an amount.
+      expect((await post("psbt-000003", { psbt: PSBT.mixed })).status).toBe(202);
+      expect((actions.created.at(-1) as unknown as typeof created).calls[0]!.transactions[0]!.inputs.map((input) => input.value)).toEqual(["150000", null, "50000"]);
+      // Not a PSBT; one that spends nothing of this account; one the vault itself refuses.
+      expect((await post("psbt-000004", { psbt: "A".repeat(40) })).status).toBe(400);
+      bitcoinAddress = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+      const foreign = await post("psbt-000005", { psbt: PSBT.unsigned });
+      expect(foreign.status).toBe(400);
+      expect(((await foreign.json()) as { error: { message: string } }).error.message).toContain("none of the account's coins");
+      bitcoinAddress = PSBT_ACCOUNT;
+      builtRefusal = "ERR_BITCOIN_FEE";
+      const refused = await post("psbt-000006", { psbt: PSBT.unsigned });
+      expect(refused.status).toBe(400);
+      expect(((await refused.json()) as { error: { message: string } }).error.message).toContain("ERR_BITCOIN_FEE");
+      builtRefusal = "";
+      expect((await call("/accounts/a1/bitcoin-psbts", { method: "POST", key: reader, body: JSON.stringify({ psbt: PSBT.unsigned }), headers: { "idempotency-key": "psbt-000007" } })).status).toBe(403);
+
+      // Signed: the PSBT comes back with the account's inputs final. Every input is the
+      // account's here, so it is the whole transaction: scure's own final PSBT and bytes.
+      keptBuilt = transaction;
+      builtSignatures = PSBT.sigs.map((signature) => Buffer.from(signature, "hex").toString("base64"));
+      // What the vault had signed for its first input: the digest scure's signature is over.
+      builtSighashes = [Buffer.from(await firstDigest(), "hex").toString("base64"), ""];
+      const list = await call("/accounts/a1/bitcoin-psbts", { key: reader });
+      expect(list.status).toBe(200);
+      const page = (await list.json()) as { data: Array<Record<string, unknown>>; next_cursor: string | null };
+      expect(page.data).toHaveLength(1);
+      expect(page.data[0]).toMatchObject({ sequence: 9, state: "signed", inputs: 2, inputs_signed: 2, psbt: PSBT.final, signed_transaction: PSBT.raw, txid: PSBT.txid });
+      expect(String(page.data[0]!.text)).toContain("Network fee 0.00001000 BTC");
+      // And the transactions list says it is one built elsewhere.
+      const all = (await (await call("/accounts/a1/bitcoin-transactions", { key: reader })).json()) as { data: Array<{ built: boolean; outputs: unknown[] }> };
+      expect(all.data[0]).toMatchObject({ built: true, outputs: [] });
+    } finally {
+      version17Vaults.clear();
+      version19Vaults.clear();
+      bitcoinAddress = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx";
+      keptBuilt = null;
     }
   });
 

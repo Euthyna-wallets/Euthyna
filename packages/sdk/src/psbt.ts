@@ -384,3 +384,63 @@ export function extractTransaction(psbt: Psbt): { raw: string; txid: string } | 
   const txid = txidOf(sha256d(concat([head, counts[0], ...inputs(true), counts[1], ...outputs, tail])));
   return { raw: hex(raw), txid };
 }
+
+/**
+ * A PSBT of a transaction the vault keeps (`get_owner_bitcoin_built`): the transaction, and for
+ * each of the account's inputs the coin it spends. What whoever built the original adds to it
+ * (other parties' data) is merged back with `combinePsbts`.
+ */
+export function psbtOfBuilt(transaction: BitcoinBuiltTransaction): Psbt {
+  const own = scriptOfAddress(transaction.account);
+  if (!own) throw new Error("the account's address is not a Bitcoin address");
+  const inputs = transaction.inputs.map((input) => ({ txid: input.txid, vout: input.vout, sequence: input.sequence }));
+  const outputs = transaction.outputs.map((output) => {
+    const script = output.address !== null ? scriptOfAddress(output.address)?.script : unhex(output.script ?? "");
+    if (!script || script.length === 0) throw new Error("an output is an address or a script");
+    return { value: BigInt(output.value), script };
+  });
+  const unsigned = concat([
+    le(transaction.version, 4),
+    varint(inputs.length),
+    ...inputs.flatMap((input) => [Uint8Array.from(unhex(input.txid)).reverse(), le(input.vout, 4), Uint8Array.of(0), le(input.sequence, 4)]),
+    varint(outputs.length),
+    ...outputs.flatMap((output) => [le(output.value, 8), sized(output.script)]),
+    le(transaction.locktime, 4),
+  ]);
+  return {
+    version: transaction.version,
+    locktime: transaction.locktime,
+    inputs,
+    outputs,
+    global: [{ key: Uint8Array.of(0x00), value: unsigned }],
+    inputMaps: transaction.inputs.map((input) => (input.value === null ? [] : [{ key: Uint8Array.of(0x01), value: concat([le(BigInt(input.value), 8), sized(own.script)]) }])),
+    outputMaps: outputs.map(() => []),
+  };
+}
+
+/**
+ * BIP-174's combiner: PSBTs of the same transaction become one that holds what each holds. An
+ * input one of them finalized stays final. Refuses PSBTs of different transactions.
+ */
+export function combinePsbts(first: Psbt, ...others: Psbt[]): Psbt {
+  const transaction = (psbt: Psbt) => hex(one(psbt.global, 0x00) ?? new Uint8Array());
+  const merge = (into: Entry[], from: Entry[]): Entry[] => [...into, ...from.filter((entry) => !into.some((kept) => same(kept.key, entry.key)))];
+  let out = first;
+  for (const other of others) {
+    if (transaction(other) !== transaction(first)) throw new Error("PSBTs of different transactions");
+    out = {
+      ...out,
+      global: merge(out.global, other.global),
+      inputMaps: out.inputMaps.map((map, index) => {
+        const theirs = other.inputMaps[index]!;
+        // A final input is complete: it does not take back what its finalizer removed.
+        const final = (entries: Entry[]) => entries.some((entry) => entry.key.length === 1 && (entry.key[0] === 0x07 || entry.key[0] === 0x08));
+        if (final(map)) return map;
+        if (final(theirs)) return theirs;
+        return merge(map, theirs);
+      }),
+      outputMaps: out.outputMaps.map((map, index) => merge(map, other.outputMaps[index]!)),
+    };
+  }
+  return out;
+}
