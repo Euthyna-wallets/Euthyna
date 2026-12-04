@@ -435,15 +435,11 @@ impl Vault {
             payload_version: 1,
             expected_payload_hash: hex::encode(expected_payload_hash),
         };
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(NearToken::from_yoctonear(1))
-            .with_static_gas(Gas::from_tgas(15))
-            .verify_foreign_transaction(request)
-            .then(
-                ext_self::ext(env::current_account_id())
-                    .with_static_gas(Gas::from_tgas(25))
-                    .on_settle_verified(op_id, cancellation, tx_hash, expected_payload_hash),
-            )
+        self.mpc_verify(request).then(
+            ext_self::ext(env::current_account_id())
+                .with_static_gas(Gas::from_tgas(25))
+                .on_settle_verified(op_id, cancellation, tx_hash, expected_payload_hash),
+        )
     }
     pub(crate) fn validate_list_name(list: &str) {
         require!(

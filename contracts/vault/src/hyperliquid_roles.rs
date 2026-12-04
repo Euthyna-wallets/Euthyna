@@ -349,42 +349,16 @@ impl Vault {
             .unwrap_or_else(|reason| env::panic_str(&format!("ERR_PERMISSION_DENIED:{reason}")));
         let mut consumptions = Vec::new();
         for (allowance, amount) in charges {
-            let budget = self
-                .allowances
-                .get_mut(&allowance)
-                .expect("ERR_ALLOWANCE_NOT_FOUND");
-            Self::refill_allowance(budget, now);
-            require!(
-                amount <= budget.balance.0.saturating_sub(budget.reserved.0),
-                "ERR_ALLOWANCE_EXCEEDED"
-            );
             // Nothing on NEAR settles a Hyperliquid action: spent once signed.
-            budget.balance = U128(budget.balance.0.saturating_sub(amount));
+            self.spend_budget(&allowance, amount, now);
             consumptions.push(AllowanceConsumption {
                 key: allowance,
                 amount: U128(amount),
                 calls_only: false,
             });
         }
-        let reference_key = ReferenceKey {
-            role: role.clone(),
-            reference: request.reference.clone(),
-        };
-        require!(
-            !self.references.contains_key(&reference_key),
-            "ERR_REFERENCE_ALREADY_USED"
-        );
-        let membership = self
-            .memberships
-            .get_mut(&MembershipKey {
-                role: role.clone(),
-                member: member.clone(),
-            })
-            .expect("ERR_MEMBERSHIP_NOT_FOUND");
-        membership.used_uses = membership.used_uses.saturating_add(1);
         write(KEY_LAST_NONCE, &request.nonce.0);
-        let op_id = self.next_agent_operation_id(&member, 0);
-        self.references.insert(reference_key, op_id);
+        let op_id = self.open_spent_operation(&role, &member, &request.reference);
         let gate = self.gate(
             &role,
             crate::holds::VELOCITY_HYPERLIQUID,
@@ -544,19 +518,16 @@ impl Vault {
         let digest = read::<HyperliquidOperation>(&key(KEY_OPERATION, &op_id))
             .unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))
             .digest;
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path: Self::wallet_path(0),
-                payload_v2: MpcPayload::Ecdsa(hex::encode(digest)),
-                domain_id: MPC_DOMAIN_ID,
-            })
-            .then(
-                ext_hl_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_hyperliquid_signature(op_id),
-            )
+        self.mpc_sign(
+            Self::wallet_path(0),
+            MpcPayload::Ecdsa(hex::encode(digest)),
+            MPC_DOMAIN_ID,
+        )
+        .then(
+            ext_hl_self::ext(env::current_account_id())
+                .with_static_gas(MPC_CALLBACK_GAS)
+                .on_hyperliquid_signature(op_id),
+        )
     }
 }
 

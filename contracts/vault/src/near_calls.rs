@@ -491,38 +491,14 @@ impl Vault {
             .unwrap_or_else(|reason| env::panic_str(&format!("ERR_PERMISSION_DENIED:{reason}")));
 
         let consumption = admitted.charge.map(|(allowance, amount)| {
-            let budget = self
-                .allowances
-                .get_mut(&allowance)
-                .expect("ERR_ALLOWANCE_NOT_FOUND");
-            Self::refill_allowance(budget, now);
-            require!(
-                amount <= budget.balance.0.saturating_sub(budget.reserved.0),
-                "ERR_ALLOWANCE_EXCEEDED"
-            );
-            budget.reserved = U128(budget.reserved.0.saturating_add(amount));
+            self.reserve_budget(&allowance, amount, now);
             AllowanceConsumption {
                 key: allowance,
                 amount: U128(amount),
                 calls_only: false,
             }
         });
-        self.reserve_membership_use(&MembershipKey {
-            role: role.clone(),
-            member: member.clone(),
-        });
-        let reservations = self.role_reservations.entry(role.clone()).or_insert(0);
-        *reservations = reservations.saturating_add(1);
-        let reference_key = ReferenceKey {
-            role: role.clone(),
-            reference: request.reference.clone(),
-        };
-        require!(
-            !self.references.contains_key(&reference_key),
-            "ERR_REFERENCE_ALREADY_USED"
-        );
-        let op_id = self.next_agent_operation_id(&member, 0);
-        self.references.insert(reference_key, op_id);
+        let op_id = self.open_agent_operation(&role, &member, &request.reference);
         let value = consumption.as_ref().map(|consumption| consumption.amount.0);
         let gate = self.gate(&role, crate::holds::VELOCITY_NEAR, value, now);
         store(&NearCallOperation {
@@ -616,76 +592,15 @@ impl Vault {
         Ok(admitted)
     }
 
-    /// The role and membership checks every engine shares.
-    pub(crate) fn member_may_act(
-        &self,
-        role: &str,
-        member: &AccountId,
-        now: u64,
-    ) -> Result<(), &'static str> {
-        if self.paused {
-            return Err("ERR_PAUSED");
-        }
-        let state = self.roles.get(role).ok_or("ERR_ROLE_NOT_FOUND")?;
-        if !state.config.enabled {
-            return Err("ERR_ROLE_DISABLED");
-        }
-        if state.config.guard_required {
-            return Err("ERR_GUARD_RETIRED");
-        }
-        let membership = self
-            .memberships
-            .get(&MembershipKey {
-                role: role.to_owned(),
-                member: member.clone(),
-            })
-            .ok_or("ERR_MEMBERSHIP_NOT_FOUND")?;
-        if !membership.active
-            || now < membership.starts_at_ns.0
-            || membership.ends_at_ns.is_some_and(|end| now > end.0)
-            || membership.max_uses.is_some_and(|max| {
-                membership
-                    .used_uses
-                    .saturating_add(membership.reserved_uses)
-                    >= max
-            })
-        {
-            return Err("ERR_MEMBERSHIP_UNAVAILABLE");
-        }
-        Ok(())
-    }
-
     fn release_near_call(
         &mut self,
         mut op: NearCallOperation,
         terminal: near_tokens::NearOperationState,
     ) {
         let confirmed = terminal != near_tokens::NearOperationState::Failed;
-        let reservations = self
-            .role_reservations
-            .get_mut(&op.role)
-            .expect("ERR_ROLE_RESERVATION_MISSING");
-        *reservations = reservations.saturating_sub(1);
-        let membership = self
-            .memberships
-            .get_mut(&MembershipKey {
-                role: op.role.clone(),
-                member: op.member.clone(),
-            })
-            .expect("ERR_MEMBERSHIP_NOT_FOUND");
-        membership.reserved_uses = membership.reserved_uses.saturating_sub(1);
-        if confirmed {
-            membership.used_uses = membership.used_uses.saturating_add(1);
-        }
+        self.close_agent_operation(&op.role, &op.member, confirmed);
         if let Some(consumption) = &op.consumption {
-            let budget = self
-                .allowances
-                .get_mut(&consumption.key)
-                .expect("ERR_ALLOWANCE_NOT_FOUND");
-            budget.reserved = U128(budget.reserved.0.saturating_sub(consumption.amount.0));
-            if confirmed {
-                budget.balance = U128(budget.balance.0.saturating_sub(consumption.amount.0));
-            }
+            self.settle_budget(consumption, confirmed);
         }
         let label = match terminal {
             near_tokens::NearOperationState::Confirmed => "CONFIRMED",

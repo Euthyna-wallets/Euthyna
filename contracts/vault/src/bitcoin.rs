@@ -703,14 +703,7 @@ impl Vault {
         tx.state = OwnerTxState::Signing;
         let digest = hex::encode(&tx.sighashes[at].0);
         write(&tx_key(sequence), &tx);
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path,
-                payload_v2: MpcPayload::Ecdsa(digest),
-                domain_id: MPC_DOMAIN_ID,
-            })
+        self.mpc_sign(path, MpcPayload::Ecdsa(digest), MPC_DOMAIN_ID)
             .then(
                 ext_bitcoin_self::ext(env::current_account_id())
                     .with_static_gas(MPC_CALLBACK_GAS)

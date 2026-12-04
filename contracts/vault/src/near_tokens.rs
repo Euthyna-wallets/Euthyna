@@ -211,33 +211,8 @@ impl Vault {
 
         // Same accounting as EVM and Solana: budget, membership use, role in use, reference.
         let amount = request.amount.0;
-        let budget = self
-            .allowances
-            .get_mut(&allowance)
-            .expect("ERR_ALLOWANCE_NOT_FOUND");
-        Self::refill_allowance(budget, now);
-        require!(
-            amount <= budget.balance.0.saturating_sub(budget.reserved.0),
-            "ERR_ALLOWANCE_EXCEEDED"
-        );
-        budget.reserved = U128(budget.reserved.0.saturating_add(amount));
-        self.reserve_membership_use(&MembershipKey {
-            role: role.clone(),
-            member: member.clone(),
-        });
-        let reservations = self.role_reservations.entry(role.clone()).or_insert(0);
-        *reservations = reservations.saturating_add(1);
-        let reference_key = ReferenceKey {
-            role: role.clone(),
-            reference: request.reference.clone(),
-        };
-        require!(
-            !self.references.contains_key(&reference_key),
-            "ERR_REFERENCE_ALREADY_USED"
-        );
-
-        let op_id = self.next_agent_operation_id(&member, 0);
-        self.references.insert(reference_key, op_id);
+        self.reserve_budget(&allowance, amount, now);
+        let op_id = self.open_agent_operation(&role, &member, &request.reference);
         let gate = self.gate(&role, crate::holds::VELOCITY_NEAR, Some(amount), now);
         store(&NearOperation {
             op_id,
@@ -322,33 +297,7 @@ impl Vault {
         {
             return Err("ERR_MEMO_TOO_LONG");
         }
-        let state = self.roles.get(role).ok_or("ERR_ROLE_NOT_FOUND")?;
-        if !state.config.enabled {
-            return Err("ERR_ROLE_DISABLED");
-        }
-        // A role voted with a Guard before #241 waits for a vote without it.
-        if state.config.guard_required {
-            return Err("ERR_GUARD_RETIRED");
-        }
-        let membership = self
-            .memberships
-            .get(&MembershipKey {
-                role: role.to_owned(),
-                member: member.clone(),
-            })
-            .ok_or("ERR_MEMBERSHIP_NOT_FOUND")?;
-        if !membership.active
-            || now < membership.starts_at_ns.0
-            || membership.ends_at_ns.is_some_and(|end| now > end.0)
-            || membership.max_uses.is_some_and(|max| {
-                membership
-                    .used_uses
-                    .saturating_add(membership.reserved_uses)
-                    >= max
-            })
-        {
-            return Err("ERR_MEMBERSHIP_UNAVAILABLE");
-        }
+        self.member_may_act(role, member, now)?;
         if request.amount.0 == 0 {
             return Err("ERR_ZERO_AMOUNT");
         }
@@ -386,30 +335,8 @@ impl Vault {
         // Confirmed, or unknown (Unconfirmed): the tokens may have left, so the
         // budget and the membership use stay spent.
         let confirmed = !failed;
-        let reservations = self
-            .role_reservations
-            .get_mut(&op.role)
-            .expect("ERR_ROLE_RESERVATION_MISSING");
-        *reservations = reservations.saturating_sub(1);
-        let membership = self
-            .memberships
-            .get_mut(&MembershipKey {
-                role: op.role.clone(),
-                member: op.member.clone(),
-            })
-            .expect("ERR_MEMBERSHIP_NOT_FOUND");
-        membership.reserved_uses = membership.reserved_uses.saturating_sub(1);
-        if confirmed {
-            membership.used_uses = membership.used_uses.saturating_add(1);
-        }
-        let budget = self
-            .allowances
-            .get_mut(&op.consumption.key)
-            .expect("ERR_ALLOWANCE_NOT_FOUND");
-        budget.reserved = U128(budget.reserved.0.saturating_sub(op.consumption.amount.0));
-        if confirmed {
-            budget.balance = U128(budget.balance.0.saturating_sub(op.consumption.amount.0));
-        }
+        self.close_agent_operation(&op.role, &op.member, confirmed);
+        self.settle_budget(&op.consumption, confirmed);
         let label = match terminal {
             NearOperationState::Confirmed => "CONFIRMED",
             NearOperationState::Unconfirmed => "UNCONFIRMED",

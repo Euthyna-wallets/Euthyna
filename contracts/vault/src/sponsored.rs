@@ -645,19 +645,16 @@ impl Vault {
             }
         };
         let path = wallet.mpc_path.clone();
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path,
-                payload_v2: MpcPayload::Ecdsa(hex::encode(delegation.digest)),
-                domain_id: MPC_DOMAIN_ID,
-            })
-            .then(
-                ext_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_delegation_signature(chain_id, delegation.digest),
-            )
+        self.mpc_sign(
+            path,
+            MpcPayload::Ecdsa(hex::encode(delegation.digest)),
+            MPC_DOMAIN_ID,
+        )
+        .then(
+            ext_self::ext(env::current_account_id())
+                .with_static_gas(MPC_CALLBACK_GAS)
+                .on_delegation_signature(chain_id, delegation.digest),
+        )
     }
 
     #[private]
@@ -734,15 +731,11 @@ impl Vault {
             self.settlement_config.foreign_tx_domain_id,
             hex::encode(expected),
         );
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(NearToken::from_yoctonear(1))
-            .with_static_gas(Gas::from_tgas(15))
-            .verify_foreign_transaction(request)
-            .then(
-                ext_self::ext(env::current_account_id())
-                    .with_static_gas(Gas::from_tgas(25))
-                    .on_settle_sponsored_verified(op_id, expected),
-            )
+        self.mpc_verify(request).then(
+            ext_self::ext(env::current_account_id())
+                .with_static_gas(Gas::from_tgas(25))
+                .on_settle_sponsored_verified(op_id, expected),
+        )
     }
 
     #[private]

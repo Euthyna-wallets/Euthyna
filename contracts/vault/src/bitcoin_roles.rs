@@ -194,34 +194,8 @@ impl Vault {
             .unwrap_or_else(|reason| env::panic_str(&format!("ERR_PERMISSION_DENIED:{reason}")));
 
         // Spent now: no later step gives it back once an input may be signed.
-        let budget = self
-            .allowances
-            .get_mut(&allowance)
-            .expect("ERR_ALLOWANCE_NOT_FOUND");
-        Self::refill_allowance(budget, now);
-        require!(
-            charge <= budget.balance.0.saturating_sub(budget.reserved.0),
-            "ERR_ALLOWANCE_EXCEEDED"
-        );
-        budget.balance = U128(budget.balance.0 - charge);
-        let membership = self
-            .memberships
-            .get_mut(&MembershipKey {
-                role: role.clone(),
-                member: member.clone(),
-            })
-            .expect("ERR_MEMBERSHIP_NOT_FOUND");
-        membership.used_uses = membership.used_uses.saturating_add(1);
-        let reference_key = ReferenceKey {
-            role: role.clone(),
-            reference: request.reference.clone(),
-        };
-        require!(
-            !self.references.contains_key(&reference_key),
-            "ERR_REFERENCE_ALREADY_USED"
-        );
-        let op_id = self.next_agent_operation_id(&member, 0);
-        self.references.insert(reference_key, op_id);
+        self.spend_budget(&allowance, charge, now);
+        let op_id = self.open_spent_operation(&role, &member, &request.reference);
 
         let gate = self.gate(&role, VELOCITY_BITCOIN, Some(charge), now);
         let held = gate.needs_cosign || gate.release_after_ns.is_some();
@@ -278,33 +252,7 @@ impl Vault {
             return Err("ERR_EMPTY_REFERENCE");
         }
         crate::types::request_size_ok(&request.reference, 0)?;
-        let state = self.roles.get(role).ok_or("ERR_ROLE_NOT_FOUND")?;
-        if !state.config.enabled {
-            return Err("ERR_ROLE_DISABLED");
-        }
-        // A role voted with a Guard before #241 waits for a vote without it.
-        if state.config.guard_required {
-            return Err("ERR_GUARD_RETIRED");
-        }
-        let membership = self
-            .memberships
-            .get(&MembershipKey {
-                role: role.to_owned(),
-                member: member.clone(),
-            })
-            .ok_or("ERR_MEMBERSHIP_NOT_FOUND")?;
-        if !membership.active
-            || now < membership.starts_at_ns.0
-            || membership.ends_at_ns.is_some_and(|end| now > end.0)
-            || membership.max_uses.is_some_and(|max| {
-                membership
-                    .used_uses
-                    .saturating_add(membership.reserved_uses)
-                    >= max
-            })
-        {
-            return Err("ERR_MEMBERSHIP_UNAVAILABLE");
-        }
+        self.member_may_act(role, member, now)?;
         let own = self
             .bitcoin_address(request.chain_id)
             .ok_or("ERR_WALLET_NOT_DERIVED")?;

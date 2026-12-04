@@ -456,13 +456,7 @@ impl Vault {
                 public_key: None,
             },
         );
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_static_gas(MPC_DERIVE_GAS)
-            .derived_public_key(
-                NEAR_PATH.to_owned(),
-                Some(env::current_account_id()),
-                Some(solana::SOLANA_DOMAIN_ID),
-            )
+        self.mpc_derive(NEAR_PATH.to_owned(), solana::SOLANA_DOMAIN_ID)
             .then(
                 ext_owner_txs_self::ext(env::current_account_id())
                     .with_static_gas(MPC_DERIVE_CALLBACK_GAS)
@@ -685,14 +679,7 @@ impl Vault {
         let digest = message.digest.0.clone();
         write(&tx_key(KEY_TYPED, sequence), &message);
         env::log_str(&format!("OMNIROLES_OWNER_TYPED_DATA_STARTED:{sequence}"));
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path,
-                payload_v2: MpcPayload::Ecdsa(hex::encode(&digest)),
-                domain_id: MPC_DOMAIN_ID,
-            })
+        self.mpc_sign(path, MpcPayload::Ecdsa(hex::encode(&digest)), MPC_DOMAIN_ID)
             .then(
                 ext_owner_txs_self::ext(env::current_account_id())
                     .with_static_gas(MPC_CALLBACK_GAS)
@@ -807,19 +794,16 @@ impl Vault {
         let message = tx.message.0.clone();
         write(&tx_key(KEY_SOLANA_TX, sequence), &tx);
         env::log_str(&format!("OMNIROLES_OWNER_SOLANA_STARTED:{sequence}"));
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path: wallet.mpc_path,
-                payload_v2: MpcPayload::Eddsa(hex::encode(&message)),
-                domain_id: solana::SOLANA_DOMAIN_ID,
-            })
-            .then(
-                ext_owner_txs_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_owner_solana_signature(sequence),
-            )
+        self.mpc_sign(
+            wallet.mpc_path,
+            MpcPayload::Eddsa(hex::encode(&message)),
+            solana::SOLANA_DOMAIN_ID,
+        )
+        .then(
+            ext_owner_txs_self::ext(env::current_account_id())
+                .with_static_gas(MPC_CALLBACK_GAS)
+                .on_owner_solana_signature(sequence),
+        )
     }
 
     #[private]
@@ -920,19 +904,16 @@ impl Vault {
         tx.signed_at_ns = Some(U64(now));
         write(&tx_key(KEY_NEAR_TX, sequence), &tx);
         env::log_str(&format!("OMNIROLES_OWNER_NEAR_STARTED:{sequence}"));
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path: wallet.mpc_path,
-                payload_v2: MpcPayload::Eddsa(hex::encode(hash)),
-                domain_id: solana::SOLANA_DOMAIN_ID,
-            })
-            .then(
-                ext_owner_txs_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_owner_near_signature(sequence),
-            )
+        self.mpc_sign(
+            wallet.mpc_path,
+            MpcPayload::Eddsa(hex::encode(hash)),
+            solana::SOLANA_DOMAIN_ID,
+        )
+        .then(
+            ext_owner_txs_self::ext(env::current_account_id())
+                .with_static_gas(MPC_CALLBACK_GAS)
+                .on_owner_near_signature(sequence),
+        )
     }
 
     #[private]
