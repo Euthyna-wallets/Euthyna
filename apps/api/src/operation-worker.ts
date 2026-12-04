@@ -85,6 +85,7 @@ export interface AdoptedOperation {
   vaultAccountId: string;
   opId: string;
   reference: string;
+  chainId: number;
   txDigest: string;
   evmNonce: bigint;
   amount: string;
@@ -226,6 +227,7 @@ export class PrismaWorkerStore implements WorkerStore {
           agentId: null,
           vaultAccountId: operation.vaultAccountId,
           reference: operation.reference,
+          chainId: operation.chainId,
           state: "PossiblySigned",
           txDigest: operation.txDigest,
           evmNonce: operation.evmNonce,
@@ -437,6 +439,7 @@ export class OperationWorker {
               vaultAccountId: vault.vaultAccountId,
               opId,
               reference: operation.request.reference,
+              chainId: operation.request.chain_id,
               txDigest: bytesToHex(Uint8Array.from(operation.tx_digest)),
               evmNonce: BigInt(operation.evm_nonce),
               amount: operation.request.allowance_amount,

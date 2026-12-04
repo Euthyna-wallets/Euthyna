@@ -2207,6 +2207,7 @@ export class OmniRolesService {
           agentId: null,
           vaultAccountId: treasury.vaultAccountId,
           reference: item.request.reference,
+          chainId: item.request.chain_id,
           state: item.state,
           txDigest: hexOf(item.tx_digest),
           evmNonce: BigInt(item.evm_nonce),
