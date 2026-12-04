@@ -1,84 +1,41 @@
-import { hexToBytes } from "viem";
-/**
- * OmniRoles treasury for the console: DAO + keyless vault + company wallet,
- * governance read from chain, agent dry runs and activity.
- *
- * Trust model: the server pays and submits the deployment, but every result is
- * re-read on chain (`status().checks`): DAO members and threshold, vault code
- * hash, vault without access keys, owner = DAO. Rule changes only
- * happen through DAO proposals signed by members; the server never holds a key
- * that moves funds.
- */
-import { createHash, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
 
 import type { Prisma, PrismaClient } from "@euthyna/db";
 import {
-  BASE_SEPOLIA,
   budgetsOf,
-  compileRole,
-  decodeVaultCalls,
-  describeCall,
   describeVaultCall,
-  describeDaoTransactions,
   chainName,
-  EUTHYNA_EXECUTOR,
   type DaoTransactionDraft,
   councilPolicy,
   describePolicyChange,
-  describeProceedsProposal,
-  describeRegistryProposal,
-  describeSharesProposal,
   formatNear,
-  omniRecipient,
-  OMNI_NEAR_TESTNET,
-  proceedsToEvmKinds,
-  registryProposalKind,
   hasShareholdersRole,
   membersProposalArgs,
   MAX_BRIDGE_FEE_WEI,
   nearRecipient,
-  parseNear,
-  proposalOf,
   shareRevenueCall,
   stringHash,
-  revenueProposalKind,
-  sharesInitArgs,
-  sharesProposalKinds,
   proposalArgs,
-  PROPOSAL_MARKER,
   hexOf,
   type ChainProfile,
-  type RoleDraft,
   type RuleChange,
   type VaultCall,
-  NEAR_TESTNET_TOKENS,
-  withSealedOrdersMember,
-  euroPayoutBudgetKey,
-  type SealedBeneficiary,
-  type BankConfig,
   type BankPayout,
-  type BankPermission,
   COUNCIL_PERMISSIONS,
   COUNCIL_ROLE,
 } from "@euthyna/sdk/roles";
-import { BASE_SEPOLIA_UNISWAP, describeSealedProposal, SEALED_SELL, sealedCancelKind, sealedOrderKind, type SealedSell } from "@euthyna/sdk";
 import bs58 from "bs58";
-import { base58Encode, cardAccountIdOf, SOLANA_DEVNET, solanaRpc } from "@euthyna/sdk";
+import { cardAccountIdOf, SOLANA_DEVNET, solanaRpc } from "@euthyna/sdk";
 import { OwnerTransactions } from "./owner-transactions.js";
-import { vaultLogs, type VaultLog, type VaultLogStore } from "./chain-activity.js";
-import { usdPrices, usdValue } from "./prices.js";
-import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseUnits, type Hex, type PublicClient } from "viem";
+import { erc20Abi, formatUnits, getAddress, parseAbi, type Hex, type PublicClient } from "viem";
 
 import { chainClient, estimateCalls, GasEstimateError, rpcUrls, type GasCall } from "./evm-gas.js";
 import type { NearClient } from "./near.js";
-import { BASE_CHAIN_ID, BASE_EXECUTOR, BASE_PROFILE, ETHEREUM_CHAIN_ID, evmExplorer, nearExplorer, servedEvmChains, SERVER_NET } from "./evm-chains.js";
+import { BASE_CHAIN_ID, BASE_PROFILE, ETHEREUM_CHAIN_ID, servedEvmChains, SERVER_NET } from "./evm-chains.js";
 import { esploraApi } from "./bitcoin.js";
 import { inBackground } from "./rpc-limiter.js";
 import { withTimeout } from "./rpc-pool.js";
 import type { NoticeReason } from "./vault-notices.js";
-import { NEAR_ACCOUNT_ID, NEAR_PROVIDER_ID, nearUserEmail } from "./near-auth.js";
+import { NEAR_ACCOUNT_ID } from "./near-auth.js";
 import { heldRoles, type VaultView } from "./public-api/roles.js";
 
 export class OmniRolesError extends Error {
@@ -125,8 +82,6 @@ export interface BankSignerDeployment {
   project?: string | undefined;
 }
 
-/** Fees of the EURC transfer on Base Sepolia (caps; the DAO gas policy bounds them). */
-const BANK_TRANSFER_GAS = { gas_limit: "120000", max_fee_per_gas: "500000000", max_priority_fee_per_gas: "10000000" };
 
 export interface OmniRolesConfig {
   nearNetwork: string;
@@ -417,14 +372,6 @@ export type OmniRolesPlan = {
   vaultWasmSha256: string;
 };
 
-type NearOperationView = {
-  op_id: number[];
-  member: string;
-  role: string;
-  state: "Pending" | "Confirmed" | "Failed" | "Unconfirmed";
-  created_at_ns: string;
-  request: { token: string; receiver_id: string; amount: string; memo: string | null; reference: string };
-};
 
 /** "Refilled Larry's card with 5 USDC", or "Sent 5 USDC to bob.testnet". */
 export function nearTransferSummary(request: { amount: string; receiver_id: string }, token: { symbol: string; decimals: number }, receiver: string): string {
@@ -443,15 +390,7 @@ export function cardOwner(accountId: string, agents: Array<{ name: string; nearA
   return accountId;
 }
 
-type SolanaOperationView = {
-  member: string;
-  role: string;
-  state: string;
-  signature: number[] | null;
-  request: { asset: "Sol" | { Spl: { mint: number[] } }; to: number[]; amount: string; reference: string };
-};
 
-const short = (text: string) => `${text.slice(0, 4)}…${text.slice(-4)}`;
 
 type QueuedRule = {
   queue_id: number[];
@@ -476,43 +415,10 @@ type DaoOperation = {
   vetoed_by?: string | null;
 };
 
-type LedgerOperation = DaoOperation & { member: string; role: string; signed_transaction: number[] | null };
 
-/** Most recent operations the activity page looks up on chain. */
-const ACTIVITY_LIMIT = 30;
 
-type EpochView = { near: string; token: string; voted_shares: string };
 
-type SharesInfoView = {
-  epoch_ns: string;
-  current_epoch: number;
-  current_epoch_ends_ns: string;
-  current: EpochView;
-  last: EpochView;
-  dao_id: string;
-  name: string;
-  symbol: string;
-  total_supply: string;
-  unsold: string;
-  price_per_share: string;
-  unlock_period_ns: string;
-  revenue_token: string | null;
-  near_distributed: string;
-  token_distributed: string;
-};
 
-type SharesHolderView = {
-  balance: string;
-  locked: string;
-  cooling: string;
-  cooling_until_ns: string;
-  transferable: string;
-  claimable_near: string;
-  claimable_token: string;
-  steady_now: string;
-  provable_last_epoch: string;
-  proofs: Array<{ epoch: number; shares: string; verified: boolean }>;
-};
 
 export type SharesDraft = {
   name: string;
@@ -522,16 +428,6 @@ export type SharesDraft = {
   allocations: Array<{ accountId: string; shares: number }>;
 };
 
-type DaoProposal = {
-  id: number;
-  proposer: string;
-  description: string;
-  kind: unknown;
-  status: string;
-  vote_counts: Record<string, unknown>;
-  votes: Record<string, string>;
-  submission_time: string;
-};
 
 const PROFILE = BASE_PROFILE;
 /** EVM chains the console offers for DAO transactions. */
@@ -547,21 +443,7 @@ function nowNs(): bigint {
   return BigInt(Date.now()) * NANOS_PER_MS;
 }
 
-/** Reads the Activity page makes at once: the screen's other calls (a sign-in, a vote) wait behind at most these. */
-const ACTIVITY_READS = 2;
 
-/** Runs `work` on each item, at most `size` at a time, keeping the items' order in the result. */
-async function inPool<T, R>(items: readonly T[], size: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(size, items.length) }, async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await work(items[index]!);
-    }
-  }));
-  return results;
-}
 
 export class OmniRolesService {
   private activationRunning = false;
@@ -581,15 +463,12 @@ export class OmniRolesService {
   /** The last pages seen per company (see `pageOpened`). */
   private readonly pagesSeen = new Map<string, string[]>();
   private readonly pageOpenedAt = new Map<string, number>();
-  private readonly solanaAddresses = new Map<string, { address: number[] | null }>();
   private readonly storageCheckedAt = new Map<string, number>();
   /** NEAR sent to each vault for its storage today (STORAGE_TOP_UP_PER_VAULT_PER_DAY_YOCTO). */
   private readonly storageTopUps = new Map<string, { day: string; yocto: bigint }>();
   /** Per vault: what only rules change, read once and kept until the rule list moves (see RULE_FACTS_TTL_MS). */
   private readonly ruleFacts = new Map<string, { fingerprint: string; values: Map<string, { value: unknown; readAt: number }> }>();
   private readonly followCheckedAt = new Map<string, number>();
-  /** Bank payouts whose record no longer changes (refused, or transfer queued). */
-  private readonly settledPayouts = new Map<string, BankPayout>();
   /** Rules the vault refused for now, and when to try each again. */
   private readonly refusedRules = new Map<string, { tries: number; retryAt: number }>();
   private readonly ownerTransactions: OwnerTransactions;
@@ -601,39 +480,6 @@ export class OmniRolesService {
     private readonly chain: OmniRolesChain = new RpcOmniRolesChain(config.baseRpcUrl, config.extraRpcUrls),
   ) {
     this.ownerTransactions = new OwnerTransactions(near, solanaRpc(config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl), undefined, undefined, undefined, config.bitcoinApiUrl ? esploraApi(config.bitcoinApiUrl) : null);
-  }
-
-  // -------------------------------------------------------------------------
-  // Treasury creation
-  // -------------------------------------------------------------------------
-
-  async plan(organizationId: string, daoName: string): Promise<OmniRolesPlan> {
-    const members = await this.prisma.member.findMany({
-      where: { organizationId, nearAccountId: { not: null } },
-      include: { user: true },
-      orderBy: { createdAt: "asc" },
-    });
-    const council = members
-      .filter((member) => member.nearAccountId)
-      .map((member) => ({ memberId: member.id, nearAccountId: member.nearAccountId as string, name: member.user.name }));
-    if (council.length < 3) {
-      throw new OmniRolesError(409, "council_too_small", "at least three members (NEAR accounts) are needed to govern the treasury");
-    }
-    const slug = slugify(daoName);
-    const daoAccountId = `${slug}.${this.config.daoFactoryId}`;
-    const vaultAccountId = `${slug}.${this.config.nomosId}`;
-    for (const accountId of [daoAccountId, vaultAccountId]) {
-      if (accountId.length > 64) throw new OmniRolesError(400, "account_id_too_long", `${accountId} is longer than 64 characters`);
-    }
-    const version = await this.latestVaultVersion();
-    return {
-      daoAccountId,
-      vaultAccountId,
-      council,
-      threshold: Math.ceil((2 * council.length) / 3),
-      ruleDelaySeconds: this.config.ruleDelayNs / 1e9,
-      vaultWasmSha256: version.sha256,
-    };
   }
 
   // -------------------------------------------------------------------------
@@ -652,12 +498,6 @@ export class OmniRolesService {
     const treasury = await this.requireTreasury(organizationId);
     const policy = await this.view<{ roles: Array<{ name: string; kind: unknown }> }>(treasury.daoAccountId, "get_policy", {});
     return policy.roles.filter((role) => role.name === "council").flatMap((role) => ((role.kind as { Group?: string[] })?.Group ?? []));
-  }
-
-  /** The company that owns this DAO, once its treasury is active. */
-  async organizationOfDao(daoAccountId: string): Promise<string | null> {
-    const treasury = await this.prisma.treasury.findFirst({ where: { daoAccountId, status: "active" } });
-    return treasury?.organizationId ?? null;
   }
 
   /** The company treasury, for routes that need the vault (agents). */
@@ -683,42 +523,6 @@ export class OmniRolesService {
         signedIn: member.user.sessions.length > 0,
       })),
     };
-  }
-
-  async addMember(organizationId: string, input: { nearAccountId: string; name?: string | undefined }) {
-    if (await this.treasury(organizationId)) {
-      throw new OmniRolesError(409, "treasury_exists", "members are fixed in the DAO once the treasury exists");
-    }
-    const accountId = input.nearAccountId.trim().toLowerCase();
-    if (!NEAR_ACCOUNT_ID.test(accountId)) throw new OmniRolesError(400, "invalid_account", `${accountId} is not a NEAR account id`);
-    if (!(await this.accountExists(accountId))) {
-      throw new OmniRolesError(422, "account_not_found", `${accountId} does not exist on NEAR ${this.config.nearNetwork}`);
-    }
-    const taken = await this.prisma.member.findFirst({ where: { organizationId, nearAccountId: accountId } });
-    if (taken) throw new OmniRolesError(409, "member_exists", `${accountId} is already a member`);
-    // The user is the NEAR account: signing in with that wallet later lands on this seat.
-    if (!(await this.createSeat(organizationId, accountId, input.name))) {
-      throw new OmniRolesError(409, "member_exists", `${accountId} is already a member`);
-    }
-    return this.members(organizationId);
-  }
-
-  async removeMember(organizationId: string, memberId: string, actorMemberId: string) {
-    if (await this.treasury(organizationId)) {
-      throw new OmniRolesError(409, "treasury_exists", "members are fixed in the DAO once the treasury exists");
-    }
-    if (memberId === actorMemberId) throw new OmniRolesError(400, "cannot_remove_self", "you cannot remove yourself");
-    const member = await this.prisma.member.findFirst({ where: { id: memberId, organizationId } });
-    if (!member) throw new OmniRolesError(404, "member_not_found", "member not found");
-    if (member.role === "owner") throw new OmniRolesError(400, "cannot_remove_owner", "the company owner cannot be removed");
-    await this.prisma.member.delete({ where: { id: memberId } });
-    return this.members(organizationId);
-  }
-
-  async create(organizationId: string, daoName: string): Promise<{ daoTransaction: string; vaultTransaction: string }> {
-    const plan = await this.plan(organizationId, daoName);
-    const council = plan.council.map((member) => member.nearAccountId);
-    return (await this.createTreasury(organizationId, daoName, { ...plan, council, threshold: plan.threshold }));
   }
 
   /** Where an account of this name would live: its owners' multisig and its vault. */
@@ -934,353 +738,6 @@ export class OmniRolesService {
     return `${treasury.daoAccountId.split(".")[0]}-shares.${this.config.accountParent}`;
   }
 
-  async shares(organizationId: string, viewer: string | null) {
-    const treasury = await this.requireTreasury(organizationId);
-    const accountId = this.sharesAccountOf(treasury);
-    if (!(await this.accountExists(accountId))) return { accountId, deployed: false as const };
-    const [info, keys, staking, policy, lockedTotal] = await Promise.all([
-      this.view<SharesInfoView>(accountId, "info"),
-      this.cached("keys", accountId),
-      this.view<string>(treasury.daoAccountId, "get_staking_contract"),
-      this.view<{ roles: Parameters<typeof hasShareholdersRole>[0]["roles"] }>(treasury.daoAccountId, "get_policy"),
-      this.view<string>(treasury.daoAccountId, "delegation_total_supply").catch(() => "0"),
-    ]);
-    if (info.dao_id !== treasury.daoAccountId) {
-      throw new OmniRolesError(409, "shares_foreign", `${accountId} belongs to ${info.dao_id}, not to this company`);
-    }
-    const me = viewer
-      ? {
-        accountId: viewer,
-        holder: await this.view<SharesHolderView | null>(accountId, "holder_of", { account_id: viewer }),
-        votes: await this.view<string>(treasury.daoAccountId, "delegation_balance_of", { account_id: viewer }).catch(() => "0"),
-        lastEpochVote: await this.lastEpochVote(treasury.daoAccountId, viewer, info),
-      }
-      : null;
-    const revenueToken = info.revenue_token
-      ? await this.view<{ symbol: string; decimals: number }>(info.revenue_token, "ft_metadata")
-        .then((metadata) => ({ accountId: info.revenue_token!, symbol: metadata.symbol, decimals: metadata.decimals }))
-        .catch(() => ({ accountId: info.revenue_token!, symbol: info.revenue_token!, decimals: 0 }))
-      : null;
-    return {
-      accountId,
-      deployed: true as const,
-      keyless: keys.keys.length === 0,
-      revenueToken,
-      daoAccountId: treasury.daoAccountId,
-      vaultAccountId: treasury.vaultAccountId,
-      info,
-      votesCounted: staking === accountId,
-      shareholdersVote: hasShareholdersRole(policy),
-      lockedTotal,
-      me,
-    };
-  }
-
-  /**
-   * A proposal submitted during the last epoch that the viewer voted on: what
-   * `prove_vote` needs. Null when there is none.
-   */
-  private async lastEpochVote(daoAccountId: string, viewer: string, info: SharesInfoView): Promise<number | null> {
-    if (info.current_epoch === 0) return null;
-    const end = BigInt(info.current_epoch_ends_ns) - BigInt(info.epoch_ns);
-    const start = end - BigInt(info.epoch_ns);
-    const lastId = await this.view<number>(daoAccountId, "get_last_proposal_id");
-    if (lastId === 0) return null;
-    const proposals = await this.view<DaoProposal[]>(daoAccountId, "get_proposals", { from_index: Math.max(0, lastId - 100), limit: 100 });
-    const voted = proposals.find((proposal) => {
-      const submitted = BigInt(proposal.submission_time);
-      return submitted >= start && submitted < end && viewer in proposal.votes;
-    });
-    return voted?.id ?? null;
-  }
-
-  /**
-   * Deploys the shares contract on an account with no access key, then returns
-   * the two votes that turn it on. Nothing changes for the company until the
-   * members approve them.
-   */
-  async createShares(organizationId: string, input: SharesDraft) {
-    const treasury = await this.requireTreasury(organizationId);
-    const accountId = this.sharesAccountOf(treasury);
-    if (await this.accountExists(accountId)) throw new OmniRolesError(409, "shares_exist", `${accountId} already exists`);
-    let initArgs: ReturnType<typeof sharesInitArgs>;
-    try {
-      initArgs = sharesInitArgs(treasury.daoAccountId, {
-        name: input.name,
-        symbol: input.symbol,
-        totalSupply: input.totalSupply,
-        pricePerShareYocto: parseNear(input.priceNear),
-        // Longer than a proposal: unlocked shares cannot vote twice on one proposal.
-        unlockPeriodNs: (BigInt(this.config.proposalPeriodNs) * 2n).toString(),
-        epochNs: (BigInt(this.config.sharesEpochSeconds ?? 3600) * 1_000_000_000n).toString(),
-        revenueToken: this.config.sharesRevenueToken ?? null,
-        allocations: input.allocations.map((allocation) => [allocation.accountId, allocation.shares]),
-      });
-    } catch (error) {
-      throw new OmniRolesError(400, "invalid_shares", error instanceof Error ? error.message : String(error));
-    }
-    for (const allocation of input.allocations) {
-      if (!(await this.accountExists(allocation.accountId))) {
-        throw new OmniRolesError(422, "account_not_found", `${allocation.accountId} does not exist on NEAR ${this.config.nearNetwork}`);
-      }
-    }
-    const artifact = await this.artifact("shares.wasm");
-    // No AddKey action: nobody can sign for the shares account.
-    const transaction = await this.near.executeActions(accountId, [
-      { type: "CreateAccount" },
-      { type: "Transfer", depositYocto: this.config.sharesDepositYocto ?? "2900000000000000000000000" },
-      { type: "DeployContract", codeBase64: artifact.base64 },
-      { type: "FunctionCall", methodName: "new", args: initArgs, gasTgas: 50 },
-    ]);
-    this.forget(accountId);
-    return { accountId, transaction, wasmSha256: artifact.sha256, ...(await this.sharesProposals(organizationId)) };
-  }
-
-  /** The votes still missing to turn shares on. */
-  async sharesProposals(organizationId: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const accountId = this.sharesAccountOf(treasury);
-    const [staking, policy] = await Promise.all([
-      this.near.viewFunction<string>(treasury.daoAccountId, "get_staking_contract", {}),
-      this.near.viewFunction<{ roles: Parameters<typeof hasShareholdersRole>[0]["roles"] }>(treasury.daoAccountId, "get_policy", {}),
-    ]);
-    const [stakingVote, roleVote] = sharesProposalKinds(accountId);
-    const missing = [
-      ...(staking ? [] : [stakingVote!]),
-      ...(hasShareholdersRole(policy) ? [] : [roleVote!]),
-    ];
-    if (staking && staking !== accountId) {
-      throw new OmniRolesError(409, "staking_taken", `the DAO already counts votes from ${staking}`);
-    }
-    return { proposals: missing.map((vote) => this.daoProposal(treasury, vote.title, vote.kind, accountId)) };
-  }
-
-  /** Share NEAR from the DAO account with every shareholder. */
-  async revenueProposal(organizationId: string, amountNear: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const accountId = this.sharesAccountOf(treasury);
-    let amount: string;
-    try {
-      amount = parseNear(amountNear);
-    } catch (error) {
-      throw new OmniRolesError(400, "invalid_amount", error instanceof Error ? error.message : String(error));
-    }
-    if (BigInt(amount) === 0n) throw new OmniRolesError(400, "invalid_amount", "the amount must be above zero");
-    const info = await this.view<SharesInfoView>(accountId, "info").catch(() => null);
-    if (!info) throw new OmniRolesError(409, "shares_missing", "this company has no shares yet");
-    const kind = revenueProposalKind(accountId, amount);
-    return this.daoProposal(treasury, describeSharesProposal(kind, accountId)!.title, kind, accountId);
-  }
-
-  /**
-   * Move NEAR held by the DAO (for example sale proceeds) to the company wallet
-   * on an EVM chain, as wNEAR through Omni Bridge. Two votes: the bridge
-   * storage, then the transfer.
-   */
-  async proceedsProposals(organizationId: string, input: { chainId: number; amountNear: string }) {
-    const treasury = await this.requireTreasury(organizationId);
-    let amount: bigint;
-    try {
-      amount = BigInt(parseNear(input.amountNear));
-    } catch (error) {
-      throw new OmniRolesError(400, "invalid_amount", error instanceof Error ? error.message : String(error));
-    }
-    if (amount <= 0n) throw new OmniRolesError(400, "invalid_amount", "the amount must be above zero");
-    const wallet = await this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: input.chainId }).catch(() => null);
-    if (!wallet?.address) throw new OmniRolesError(409, "wallet_missing", `the company wallet is not created on ${chainName(input.chainId)} yet`);
-    const address = getAddress(hexOf(wallet.address));
-    let recipient: string;
-    try {
-      recipient = omniRecipient(input.chainId, address);
-    } catch (error) {
-      throw new OmniRolesError(400, "unsupported_chain", error instanceof Error ? error.message : String(error));
-    }
-    const bridge = OMNI_NEAR_TESTNET.bridge;
-    const [policy, perAccount, perTransfer, daoAccount] = await Promise.all([
-      this.near.viewFunction<{ roles: Array<{ kind: unknown }> }>(treasury.daoAccountId, "get_policy", {}),
-      this.near.viewFunction<string>(bridge, "required_balance_for_account", {}),
-      this.near.viewFunction<string>(bridge, "required_balance_for_init_transfer", {}),
-      this.near.getAccount(treasury.daoAccountId) as Promise<{ amount: string }>,
-    ]);
-    const members = policy.roles.flatMap((role) => ((role.kind as { Group?: string[] })?.Group ?? []));
-    const registered = await Promise.all(members.map((member) => this.near.viewFunction<unknown>(bridge, "storage_balance_of", { account_id: member }).catch(() => null)));
-    const membersToRegister = members.filter((_, index) => !registered[index]);
-    const needed = amount + BigInt(perTransfer) + BigInt(perAccount) * BigInt(membersToRegister.length);
-    if (BigInt(daoAccount.amount) < needed + 200_000_000_000_000_000_000_000n) {
-      throw new OmniRolesError(409, "dao_balance_low", `the DAO holds ${formatNear(daoAccount.amount)}; this needs ${formatNear(needed)} plus what the DAO keeps for its storage`);
-    }
-    const feeUrl = new URL("/api/v3/transfer-fee", this.config.omniBridgeApi ?? "https://testnet.api.bridge.nearone.org");
-    feeUrl.search = new URLSearchParams({ sender: `near:${treasury.daoAccountId}`, recipient, token: `near:${OMNI_NEAR_TESTNET.wrappedNear}`, amount: amount.toString() }).toString();
-    let fee: string;
-    try {
-      const response = await fetch(feeUrl, { signal: AbortSignal.timeout(10_000) });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      fee = ((await response.json()) as { transferred_token_fee?: string | null }).transferred_token_fee ?? "0";
-    } catch (error) {
-      throw new OmniRolesError(503, "bridge_fee_unavailable", `the Omni Bridge fee API did not answer: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    let kinds: ReturnType<typeof proceedsToEvmKinds>;
-    try {
-      kinds = proceedsToEvmKinds({ daoAccountId: treasury.daoAccountId, chainId: input.chainId, wallet: address, amountYocto: amount.toString(), feeYocto: fee, membersToRegister, perAccountYocto: perAccount, perTransferYocto: perTransfer });
-    } catch (error) {
-      throw new OmniRolesError(422, "invalid_transfer", error instanceof Error ? error.message : String(error));
-    }
-    const draft = (kind: unknown) => {
-      const summary = describeProceedsProposal(kind, address)!;
-      return { receiverId: treasury.daoAccountId, args: proposalOf(summary.title, kind), deposit: this.config.proposalBondYocto, title: summary.title, summary: [summary] };
-    };
-    return { companyWallet: address, messageAccount: kinds.messageAccount, proposals: [draft(kinds.storage), draft(kinds.transfer)] };
-  }
-
-  /** What the public directory knows about this company, read from chain. */
-  async directory(organizationId: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const registryId = await this.registryFor(treasury.vaultAccountId);
-    const sharesAccountId = this.sharesAccountOf(treasury);
-    const shares = await this.view<{ dao_id: string }>(sharesAccountId, "info").catch(() => null);
-    const listing = registryId
-      ? await this.view<{ name: string; description: string; vault_id: string; shares_id: string | null; registered_at_ns: string } | null>(registryId, "get_company", { dao_id: treasury.daoAccountId }).catch(() => null)
-      : null;
-    return {
-      registryId,
-      daoAccountId: treasury.daoAccountId,
-      vaultAccountId: treasury.vaultAccountId,
-      sharesAccountId: shares?.dao_id === treasury.daoAccountId ? sharesAccountId : null,
-      listing,
-    };
-  }
-
-  /**
-   * The directory that accepts this vault: each one takes only vaults made by
-   * its own Nomos, so a company from an earlier Nomos lists in an earlier one.
-   */
-  private async registryFor(vaultAccountId: string): Promise<string | null> {
-    const candidates = [this.config.registryId, ...(this.config.previousRegistryIds ?? [])].filter((id): id is string => Boolean(id));
-    if (candidates.length <= 1) return candidates[0] ?? null;
-    for (const registryId of candidates) {
-      const factory = await this.memo<string | null>(`vault-factory:${registryId}`, 3_600_000, () =>
-        this.near.viewFunction<string | null>(registryId, "vault_factory_id").catch(() => null));
-      if (factory && vaultAccountId.endsWith(`.${factory}`)) return registryId;
-    }
-    return candidates[0]!;
-  }
-
-  /** A vote that lists the company in the public directory. */
-  async registryProposal(organizationId: string, input: { name: string; description: string }) {
-    const directory = await this.directory(organizationId);
-    if (!directory.registryId) throw new OmniRolesError(409, "registry_disabled", "no public directory is configured");
-    let kind: ReturnType<typeof registryProposalKind>;
-    try {
-      kind = registryProposalKind(directory.registryId, { vaultAccountId: directory.vaultAccountId, sharesAccountId: directory.sharesAccountId, name: input.name, description: input.description });
-    } catch (error) {
-      throw new OmniRolesError(400, "invalid_listing", error instanceof Error ? error.message : String(error));
-    }
-    const summary = describeRegistryProposal(kind, directory.registryId)!;
-    return { receiverId: directory.daoAccountId, args: proposalOf(summary.title, kind), deposit: this.config.proposalBondYocto, title: summary.title, summary: [summary] };
-  }
-
-  // -------------------------------------------------------------------------
-  // Sealed orders (contracts/sealed-orders)
-  // -------------------------------------------------------------------------
-
-  private requireSealed(): string {
-    if (!this.config.sealedOrdersId) throw new OmniRolesError(409, "sealed_disabled", "sealed orders are not configured on this server");
-    return this.config.sealedOrdersId;
-  }
-
-  /**
-   * The company's sealed orders as the chain shows them (a hash each, what was filled, the
-   * ciphertext of the terms), the roles they can fill through (those the contract is a member of),
-   * the members' reading keys and the router allowance of the wallet.
-   */
-  async sealedOrders(organizationId: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const sealedId = this.config.sealedOrdersId ?? null;
-    const base = { vaultAccountId: treasury.vaultAccountId, daoAccountId: treasury.daoAccountId, router: BASE_SEPOLIA_UNISWAP.router, tokenIn: BASE_SEPOLIA_UNISWAP.usdc, tokenOut: BASE_SEPOLIA_UNISWAP.weth, chainId: BASE_SEPOLIA_UNISWAP.chainId };
-    if (!sealedId) return { ...base, enabled: false as const, sealedAccountId: null, roles: [], orders: [], readers: [], allowance: null, allowances: {} };
-    const [{ roles }, orders, readers, wallet] = await Promise.all([
-      this.roles(organizationId),
-      this.view<unknown[]>(sealedId, "orders", { vault: treasury.vaultAccountId, limit: 50 }).catch(() => []),
-      this.view<Array<{ account: string; public_key: string }>>(sealedId, "readers", { vault: treasury.vaultAccountId }).catch(() => []),
-      this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: BASE_SEPOLIA_UNISWAP.chainId }).catch(() => null),
-    ]);
-    // What the router may take from the wallet now, for each token a sealed order may sell.
-    const allowances: Partial<Record<SealedSell, string | null>> = {};
-    for (const symbol of Object.keys(SEALED_SELL) as SealedSell[]) {
-      allowances[symbol] = null;
-      if (!wallet?.address) continue;
-      try {
-        const client = chainClient(rpcUrls(BASE_SEPOLIA_UNISWAP.chainId));
-        allowances[symbol] = (await client.readContract({ address: SEALED_SELL[symbol], abi: erc20Abi, functionName: "allowance", args: [getAddress(hexOf(wallet.address)), BASE_SEPOLIA_UNISWAP.router] })).toString();
-      } catch {
-        allowances[symbol] = null;
-      }
-    }
-    const allowance = allowances.USDC ?? null;
-    const sealedRoles = await Promise.all(roles
-      .filter((role) => role.enabled && role.members.some((member) => member.member === sealedId))
-      .map(async (role) => ({
-        name: role.name, budgets: role.budgets, agents: role.members.filter((member) => member.member !== sealedId).map((member) => member.member),
-        sells: await this.sealedSells(treasury.vaultAccountId, role.name),
-      })));
-    return { ...base, enabled: true as const, sealedAccountId: sealedId, roles: sealedRoles, orders, readers, allowance, allowances };
-  }
-
-  /** The tokens a role's swap rules let it sell on the Uniswap router (USDC, EURC): what its sealed orders may sell. */
-  private async sealedSells(vaultAccountId: string, role: string): Promise<SealedSell[]> {
-    const view = await this.view<{ config: { permissions: Array<{ target: number[]; conditions: Array<{ compValue: string }> }> } } | null>(vaultAccountId, "get_role", { role }).catch(() => null);
-    const router = BASE_SEPOLIA_UNISWAP.router.toLowerCase();
-    const values = (view?.config.permissions ?? [])
-      .filter((permission) => hexOf(permission.target).toLowerCase() === router)
-      .flatMap((permission) => permission.conditions.map((condition) => String(condition.compValue).toLowerCase()));
-    return (Object.keys(SEALED_SELL) as SealedSell[]).filter((symbol) => values.some((value) => value.endsWith(SEALED_SELL[symbol].slice(2).toLowerCase())));
-  }
-
-  /**
-   * The DAO's order: one proposal to the sealed-orders contract, the router approval first when the
-   * wallet's allowance is below `approveUsdc`, then the seal (a hash, and the terms encrypted for the
-   * members' keys).
-   */
-  async sealedOrderProposal(organizationId: string, input: { role: string; commitment: string; slippageBps: number; terms: string | null; approveUsdc: string | null; sell?: SealedSell | undefined }) {
-    const sealedId = this.requireSealed();
-    const treasury = await this.requireTreasury(organizationId);
-    let kind: ReturnType<typeof sealedOrderKind>;
-    try {
-      const fees = input.approveUsdc ? await chainClient(rpcUrls(BASE_SEPOLIA_UNISWAP.chainId)).estimateFeesPerGas() : null;
-      kind = sealedOrderKind(
-        sealedId,
-        { vault: treasury.vaultAccountId, role: input.role, chainId: BASE_SEPOLIA_UNISWAP.chainId, commitment: input.commitment as Hex, slippageBps: input.slippageBps, terms: input.terms },
-        input.approveUsdc && fees
-          ? { vault: treasury.vaultAccountId, role: input.role, chainId: BASE_SEPOLIA_UNISWAP.chainId, token: SEALED_SELL[input.sell ?? "USDC"], router: BASE_SEPOLIA_UNISWAP.router, amount: parseUnits(input.approveUsdc, 6), maxFeePerGas: (fees.maxFeePerGas ?? 1_000_000_000n) * 3n }
-          : undefined,
-      );
-    } catch (error) {
-      throw new OmniRolesError(400, "invalid_sealed", error instanceof Error ? error.message : String(error));
-    }
-    return this.sealedProposal(treasury, kind, sealedId);
-  }
-
-  async sealedCancelProposal(organizationId: string, id: number) {
-    const sealedId = this.requireSealed();
-    const treasury = await this.requireTreasury(organizationId);
-    return this.sealedProposal(treasury, sealedCancelKind(sealedId, treasury.vaultAccountId, id), sealedId);
-  }
-
-  private sealedProposal(treasury: { daoAccountId: string }, kind: unknown, sealedId: string) {
-    const summary = describeSealedProposal(kind, sealedId)!;
-    return { receiverId: treasury.daoAccountId, args: proposalOf(summary.title, kind), deposit: this.config.proposalBondYocto, title: summary.title, summary: [summary] };
-  }
-
-  private daoProposal(treasury: { daoAccountId: string }, title: string, kind: unknown, sharesAccountId: string) {
-    return {
-      receiverId: treasury.daoAccountId,
-      args: proposalOf(title, kind),
-      deposit: this.config.proposalBondYocto,
-      title,
-      summary: [describeSharesProposal(kind, sharesAccountId) ?? { title, details: [] }],
-    };
-  }
-
   // -------------------------------------------------------------------------
   // Status
   // -------------------------------------------------------------------------
@@ -1294,163 +751,6 @@ export class OmniRolesService {
     if (source !== this.config.nomosId) return false;
     const published = (await this.vaultVersions(source)).map((version) => version.codeHash);
     return published.includes(account.global_contract_hash ?? account.code_hash);
-  }
-
-  async status(organizationId: string) {
-    const treasury = await this.treasury(organizationId);
-    if (!treasury) return { treasury: null, checks: [], wallet: null, dao: null, paused: false };
-    // One wave: every read below is independent (the version list only needs code_source).
-    const versions = this.view<string>(treasury.vaultAccountId, "code_source").catch(() => this.config.nomosId)
-      .then(async (source) => ({ source, published: (await this.vaultVersions(source).catch(() => [])).map((version) => version.codeHash) }));
-    const planned = this.plan(organizationId, treasury.daoAccountId.split(".")[0] ?? "company").catch(() => null);
-    const [daoPolicy, daoKeys, vaultAccount, vaultKeys, owner, council, wallet, paused] = await Promise.all([
-      this.view<{ roles: Array<{ name: string; kind: unknown }>; default_vote_policy: { threshold: unknown } }>(treasury.daoAccountId, "get_policy").catch(() => null),
-      this.cached("keys", treasury.daoAccountId).catch(() => null),
-      this.cached("account", treasury.vaultAccountId).catch(() => null),
-      this.cached("keys", treasury.vaultAccountId).catch(() => null),
-      this.view<string>(treasury.vaultAccountId, "owner_id").catch(() => null),
-      this.view<string[]>(treasury.vaultAccountId, "council").catch(() => null),
-      this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: treasury.baseChainId }).catch(() => null),
-      this.view<boolean>(treasury.vaultAccountId, "is_paused").catch(() => false),
-    ]);
-    const daoMembers = (daoPolicy?.roles ?? [])
-      .flatMap((role) => ((role.kind as { Group?: string[] })?.Group ?? []))
-      .sort();
-    if (daoMembers.length) await this.syncSeats(organizationId, daoMembers).catch(() => undefined);
-    const plan = await planned;
-    const expectedMembers = (plan?.council.map((member) => member.nearAccountId) ?? []).sort();
-    const { source: codeSource, published } = await versions;
-    const vaultCode = vaultAccount?.code_hash ?? "missing";
-    const check = (label: string, expected: unknown, actual: unknown): Check => ({
-      label,
-      expected: String(expected),
-      actual: String(actual),
-      ok: String(expected) === String(actual),
-    });
-    const checks: Check[] = [
-      check("DAO members are the company members", expectedMembers.join(", "), daoMembers.join(", ")),
-      check("DAO has no access key (only votes change it)", 0, daoKeys?.keys.length ?? "unreadable"),
-      {
-        label: `Vault code is a version published on ${codeSource}`,
-        expected: published.length ? published.join(" or ") : "a published version",
-        actual: vaultCode,
-        ok: published.includes(vaultCode),
-      },
-      check("Vault has no access key (no one can replace its code)", 0, vaultKeys?.keys.length ?? "unreadable"),
-      check("Vault is owned by the DAO", treasury.daoAccountId, owner ?? "unreadable"),
-      check("Security council is the DAO members", expectedMembers.join(", "), [...(council ?? [])].sort().join(", ")),
-    ];
-    const walletAddress = wallet?.address ? getAddress(hexOf(wallet.address)) : null;
-    if (walletAddress && treasury.status === "wallet_pending" && checks.every((item) => item.ok)) {
-      await this.prisma.treasury.update({ where: { id: treasury.id }, data: { status: "active" } });
-      treasury.status = "active";
-    }
-    return {
-      treasury: {
-        daoAccountId: treasury.daoAccountId,
-        vaultAccountId: treasury.vaultAccountId,
-        chainId: treasury.baseChainId,
-        chainName: PROFILE.name,
-        status: treasury.status,
-      },
-      checks,
-      dao: { members: daoMembers, threshold: daoPolicy?.default_vote_policy.threshold ?? null },
-      // The same address on every EVM chain; a chain is usable once its wallet is requested.
-      chains: await Promise.all(SUPPORTED_CHAINS.map(async (chainId) => {
-        const chainWallet = chainId === treasury.baseChainId
-          ? wallet
-          : await this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: chainId }).catch(() => null);
-        return { chainId, name: chainName(chainId), enabled: Boolean(chainWallet?.address) };
-      })),
-      wallet: walletAddress
-        ? { address: walletAddress, ...(await this.chain.balances(walletAddress, PROFILE).catch(() => ({ eth: "?", tokens: [] }))) }
-        : null,
-      solana: await this.solanaWallet(treasury.vaultAccountId),
-      paused: Boolean(paused),
-    };
-  }
-
-  // -------------------------------------------------------------------------
-  // Proposals (signed by members in their wallet)
-  // -------------------------------------------------------------------------
-
-  // -------------------------------------------------------------------------
-  // Holdings: what the company owns, per chain
-  // -------------------------------------------------------------------------
-
-  async holdings(organizationId: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    return this.memo(`holdings:${treasury.vaultAccountId}`, 20_000, async () => {
-      const chains: Array<{ chain: string; address: string; explorer: string; assets: Array<{ symbol: string; amount: string; where: string }> }> = [];
-      const wallet = await this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: treasury.baseChainId }).catch(() => null);
-      if (wallet?.address) {
-        const address = getAddress(hexOf(wallet.address));
-        const [balances, positions] = await Promise.all([
-          this.chain.balances(address, PROFILE).catch(() => ({ eth: "0", tokens: [] as Array<{ symbol: string; amount: string }> })),
-          this.chain.lendingPositions?.(address, PROFILE).catch(() => []) ?? Promise.resolve([]),
-        ]);
-        chains.push({
-          chain: PROFILE.name,
-          address,
-          explorer: `${evmExplorer(PROFILE.chainId)}/address/${address}`,
-          assets: [
-            ...(Number(balances.eth) > 0 ? [{ symbol: "ETH", amount: balances.eth, where: "wallet" }] : []),
-            ...balances.tokens.filter((token) => Number(token.amount) > 0).map((token) => ({ symbol: token.symbol, amount: token.amount, where: "wallet" })),
-            ...positions.map((position) => ({ symbol: position.symbol, amount: position.amount, where: `deposited on ${position.protocol}` })),
-          ],
-        });
-      }
-      const solana = await this.solanaWallet(treasury.vaultAccountId).catch(() => null);
-      if (solana?.address) {
-        const rpc = solanaRpc(this.config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl);
-        const assets: Array<{ symbol: string; amount: string; where: string }> = [];
-        if (solana.sol && Number(solana.sol) > 0) assets.push({ symbol: "SOL", amount: solana.sol, where: "wallet" });
-        for (const token of SOLANA_DEVNET.tokens.filter((item) => item.mint)) {
-          const accounts = await rpc<{ value: Array<{ account: { data: { parsed: { info: { tokenAmount: { uiAmountString: string } } } } } }> }>(
-            "getTokenAccountsByOwner", [solana.address, { mint: token.mint }, { encoding: "jsonParsed", commitment: "confirmed" }],
-          ).catch(() => ({ value: [] }));
-          const amount = accounts.value.reduce((sum, item) => sum + Number(item.account.data.parsed.info.tokenAmount.uiAmountString), 0);
-          if (amount > 0) assets.push({ symbol: token.symbol, amount: String(amount), where: "wallet" });
-        }
-        chains.push({ chain: solana.network, address: solana.address, explorer: `https://explorer.solana.com/address/${solana.address}?cluster=devnet`, assets });
-      }
-      // NEP-141 tokens held by the vault account itself, and by the agents' spending cards.
-      const nearAssets = await this.nearTokenHoldings(organizationId, treasury.vaultAccountId).catch(() => []);
-      if (nearAssets.length) {
-        chains.push({ chain: SERVER_NET === "mainnet" ? "NEAR" : "NEAR testnet", address: treasury.vaultAccountId, explorer: `${nearExplorer()}/address/${treasury.vaultAccountId}`, assets: nearAssets });
-      }
-      // Indicative dollar values: testnet assets priced as their mainnet counterparts.
-      const prices = await usdPrices().catch(() => ({} as Record<string, number>));
-      const valued = chains.map((chain) => {
-        const assets = chain.assets.map((asset) => ({ ...asset, usd: usdValue(asset.symbol, asset.amount, prices) }));
-        return { ...chain, assets, usd: assets.reduce((sum, asset) => sum + (asset.usd ?? 0), 0) };
-      });
-      return { chains: valued, totalUsd: valued.reduce((sum, chain) => sum + chain.usd, 0), pricedAt: new Date().toISOString(), indicative: true };
-    });
-  }
-
-  /** Known NEP-141 balances of the vault account and of each agent's card (non-zero only). */
-  private async nearTokenHoldings(organizationId: string, vaultAccountId: string) {
-    const agents = await this.prisma.agent.findMany({ where: { organizationId, active: true } });
-    const holders: Array<{ accountId: string; where: string }> = [{ accountId: vaultAccountId, where: "vault" }];
-    for (const agent of agents) {
-      if (!agent.nearAccountId) continue;
-      try {
-        holders.push({ accountId: cardAccountIdOf(agent.nearAccountId), where: `${agent.name}'s card` });
-      } catch { /* agent account not made by Euthyna: no card */ }
-    }
-    const assets: Array<{ symbol: string; amount: string; where: string }> = [];
-    // Dropped by a notice on the company; tokens sent to it from outside show up to 5 minutes late.
-    const balanceTtl = holders[0] && this.followed(holders[0].accountId) ? MAX_VIEW_AGE_MS : 30_000;
-    for (const holder of holders) {
-      for (const token of NEAR_TESTNET_TOKENS) {
-        // A missing card account or an unregistered holder reads as zero.
-        // Kept 30 s (a notice on the company drops the vault's and the DAO's): this list is asked by every poll of the page.
-        const raw = await this.memo(`view:${token.accountId}:ft_balance_of:${holder.accountId}`, balanceTtl, () => this.near.viewFunction<string>(token.accountId, "ft_balance_of", { account_id: holder.accountId })).catch(() => "0");
-        if (BigInt(raw || "0") > 0n) assets.push({ symbol: token.symbol, amount: formatUnits(BigInt(raw), token.decimals), where: holder.where });
-      }
-    }
-    return assets;
   }
 
   // -------------------------------------------------------------------------
@@ -1488,66 +788,11 @@ export class OmniRolesService {
     };
   }
 
-  /**
-   * A vote to move the vault to a published version. The relayer first tops the
-   * vault up when the new code needs more storage than it holds.
-   */
-  async upgradeProposal(organizationId: string, codeHash: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const info = await this.versions(organizationId);
-    if (!info.upgradable) throw new OmniRolesError(409, "not_upgradable", "this vault was created before Nomos and cannot be upgraded");
-    const target = info.versions.find((version) => version.codeHash === codeHash);
-    if (!target) throw new OmniRolesError(404, "unknown_version", `${codeHash} is not published on ${info.nomosId}`);
-    if (target.current) throw new OmniRolesError(409, "already_current", "the vault already runs this version");
-    const account = await this.near.getAccount(treasury.vaultAccountId);
-    const currentSize = info.versions.find((version) => version.current)?.size ?? 0;
-    const grow = BigInt(Math.max(0, target.size - currentSize)) * STORAGE_PRICE_PER_BYTE;
-    const free = BigInt(account.amount) - BigInt(account.storage_usage ?? 0) * STORAGE_PRICE_PER_BYTE;
-    const needed = grow + STORAGE_LOW_YOCTO;
-    if (free < needed) {
-      await this.near.executeActions(treasury.vaultAccountId, [{ type: "Transfer", depositYocto: (needed - free + STORAGE_TOP_UP_YOCTO).toString() }]);
-    }
-    const label = `version ${target.index}${target.notes ? ` (${target.notes})` : ""}`;
-    return this.proposal(treasury, `Upgrade the vault to ${label}`, [{ method: "queue_rule_change", change: { Upgrade: { code_hash: codeHash } } }]);
-  }
-
-  async walletProposal(organizationId: string, chainId?: number, solana = false) {
-    const treasury = await this.requireTreasury(organizationId);
-    if (solana) return this.proposal(treasury, "Create the company wallet on Solana", [{ method: "request_solana_wallet" }]);
-    const target = chainId ?? treasury.baseChainId;
-    const calls: VaultCall[] = [{ method: "request_wallet", chainId: target }];
-    return this.proposal(treasury, `Create the company wallet on ${chainName(target)}`, calls);
-  }
-
   /** Fees for transactions the vault writes itself (a hard revocation, version 14): no call to estimate. */
   async evmFees(chainId: number): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }> {
     const zero = "0x0000000000000000000000000000000000000000" as Hex;
     const fees = await this.chain.fees({ chainId, from: zero, calls: [{ to: zero, value: 0n, data: "0x" as Hex, index: 0 } as never] });
     return { maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas };
-  }
-
-  /** Sponsored gas (EIP-7702): one vote lets the wallet delegate to EuthynaExecutor, or stops it. */
-  async sponsorProposal(organizationId: string, enable: boolean) {
-    const treasury = await this.requireTreasury(organizationId);
-    const chainId = treasury.baseChainId;
-    if (enable && !BASE_EXECUTOR) throw new OmniRolesError(409, "unavailable", "Delegated mode is not open on this network yet");
-    const executor = enable ? Array.from(hexToBytes(BASE_EXECUTOR as Hex)) : null;
-    const title = enable ? `Sponsor network fees on ${chainName(chainId)}` : `Stop sponsoring network fees on ${chainName(chainId)}`;
-    return this.proposal(treasury, title, [{ method: "queue_rule_change", change: { SetEvmExecutor: { chain_id: chainId, executor } } }]);
-  }
-
-  /**
-   * A transaction outside any role (typed
-   * by a member): the DAO votes on the exact calls, which run after the veto window.
-   */
-  async transactionProposal(
-    organizationId: string,
-    input: { title?: string | undefined; transactions: Array<{ chainId: number; to: string; value?: string | undefined; data?: string | undefined; gas?: string | undefined }> },
-  ) {
-    const treasury = await this.requireTreasury(organizationId);
-    const drafts = await this.draftTransactions(treasury.vaultAccountId, input.transactions);
-    const title = input.title?.trim() || describeDaoTransactions(drafts, { profile: PROFILE }).title;
-    return this.proposal(treasury, title, [{ method: "submit_transactions", transactions: drafts }], await this.labels(organizationId));
   }
 
   /**
@@ -1611,121 +856,6 @@ export class OmniRolesService {
     return { entries: await this.near.viewFunction<Array<{ address: number[]; label: string }>>(treasury.vaultAccountId, "get_address_list", { list: "suppliers" }) };
   }
 
-  async suppliersProposal(organizationId: string, input: { entries: Array<{ address: string; label: string }>; migrate?: boolean | undefined }) {
-    const treasury = await this.requireTreasury(organizationId);
-    let entries = input.entries;
-    if (input.migrate) {
-      const current = await this.suppliers(organizationId);
-      if (current.entries.length) throw new OmniRolesError(409, "already_migrated", "The on-chain suppliers list is already populated");
-      const wallets = await this.prisma.supplierWallet.findMany({ where: { organizationId, chainId: PROFILE.chainId, active: true, supplier: { active: true } }, include: { supplier: true } });
-      entries = wallets.map((w) => ({ address: w.address, label: w.supplier.name }));
-    }
-    const unique = [...new Map(entries.map((e) => [e.address.toLowerCase(), e])).values()];
-    if (!unique.length || unique.length > 256) throw new OmniRolesError(400, "invalid_list", "Choose 1 to 256 suppliers");
-    const calls = unique.map((e) => {
-      if ([...e.label].length > 64) throw new OmniRolesError(400, "invalid_label", "Supplier labels must contain at most 64 characters");
-      return { method: "queue_rule_change" as const, change: { AddListAddress: { list: "suppliers", address: Array.from(hexToBytes(e.address as Hex)), label: e.label } } };
-    });
-    if (input.migrate) {
-      return this.proposal(treasury, "Move existing suppliers on chain", [{ method: "queue_rule_change", change: { AddListAddresses: { list: "suppliers", entries: calls.map((c) => ({address:c.change.AddListAddress.address,label:c.change.AddListAddress.label})) } } }]);
-    }
-    return this.proposal(treasury, "Add supplier", calls);
-  }
-
-  async roleProposal(organizationId: string, draft: RoleDraft) {
-    const treasury = await this.requireTreasury(organizationId);
-    // A swap block that allows sealed orders makes contracts/sealed-orders a member of the role:
-    // fills then go through the same router, pair, recipient and budget as the agents' swaps.
-    // An edited role that already has it keeps its membership as it is.
-    if (draft.blocks.some((block) => block.kind === "swap" && block.sealedOrders)) {
-      const sealedId = this.requireSealed();
-      const membership = await this.view<{ active?: boolean } | null>(treasury.vaultAccountId, "get_membership", { role: draft.name, member: sealedId }).catch(() => null);
-      draft = withSealedOrdersMember(draft, sealedId, Boolean(membership?.active));
-    }
-    for (const block of draft.blocks) {
-      if (block.kind === "share-revenue" && block.sharesAccountId !== this.sharesAccountOf(treasury)) {
-        throw new OmniRolesError(400, "invalid_role", `revenue can only go to this company's shares contract, ${this.sharesAccountOf(treasury)}`);
-      }
-    }
-    // NEAR permissions: only vaults on the NEAR-transfer version know them.
-    // Only "method not found" means an older vault; any other error stops here.
-    const nearSupported = await this.view<unknown[]>(treasury.vaultAccountId, "get_near_permissions", { role: draft.name }).then(() => true, (error: unknown) => {
-      if (/MethodNotFound|MethodResolveError/.test(String(error))) return false;
-      throw error;
-    });
-    if (draft.blocks.some((block) => block.kind === "near-transfer") && !nearSupported) {
-      throw new OmniRolesError(400, "invalid_role", "this vault cannot send NEAR tokens yet: vote the vault upgrade first");
-    }
-    // A role saved without a NEAR block always clears NEAR rights on vaults that have them:
-    // an earlier vote still in the veto queue may add some after this one is drafted.
-    draft = { ...draft, clearNearPermissions: nearSupported };
-    let changes: RuleChange[];
-    try {
-      changes = compileRole(draft, PROFILE);
-    } catch (error) {
-      throw new OmniRolesError(400, "invalid_role", error instanceof Error ? error.message : String(error));
-    }
-    const calls = changes.map((change) => ({ method: "queue_rule_change" as const, change }));
-    return this.proposal(treasury, `Set role ${draft.name}`, calls, await this.labels(organizationId));
-  }
-
-  async membershipProposal(
-    organizationId: string,
-    input: { role: string; member: string; kind: "Agent" | "Human"; action: "grant" | "revoke"; maxUses?: number | null },
-  ) {
-    const treasury = await this.requireTreasury(organizationId);
-    const change: RuleChange = input.action === "grant"
-      ? { GrantMembership: { role: input.role, member: input.member, kind: input.kind, starts_at_ns: "0", ends_at_ns: null, max_uses: input.maxUses ?? null } }
-      : { RevokeMembership: { role: input.role, member: input.member } };
-    const title = input.action === "grant" ? `Add ${input.member} to role ${input.role}` : `Remove ${input.member} from role ${input.role}`;
-    return this.proposal(treasury, title, [{ method: "queue_rule_change", change }]);
-  }
-
-  /** Fire an agent: one vote removes it from every job it holds. */
-  async fireProposal(organizationId: string, member: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const { roles } = await this.roles(organizationId);
-    const held = roles.filter((role) => role.members.some((item) => item.member === member));
-    if (held.length === 0) throw new OmniRolesError(409, "not_hired", `${member} holds no job`);
-    const calls = held.map((role) => ({ method: "queue_rule_change" as const, change: { RevokeMembership: { role: role.name, member } } as RuleChange }));
-    return this.proposal(treasury, `Fire ${member} (${held.map((role) => role.name).join(", ")})`, calls, await this.labels(organizationId));
-  }
-
-  /** Change a job's budget: same period, new amount, what is left resets to it. */
-  async budgetProposal(organizationId: string, input: { key: string; amount: string }) {
-    const treasury = await this.requireTreasury(organizationId);
-    const rules = await this.view<QueuedRule[]>(treasury.vaultAccountId, "list_rule_changes", { before: null, limit: 50 });
-    const budgets = budgetsOf(rules.filter((rule) => rule.state === "Executed").reverse().map((rule) => rule.change), PROFILE);
-    const key = input.key.toLowerCase();
-    const info = budgets[key];
-    const allowance = await this.view<{ period_ns: number } | null>(treasury.vaultAccountId, "get_allowance", { key: Array.from(Buffer.from(key.slice(2), "hex")) });
-    if (!info || !allowance) throw new OmniRolesError(404, "budget_not_found", "no active budget with this key");
-    let amount: bigint;
-    try {
-      amount = parseUnits(input.amount, info.token?.decimals ?? 0);
-    } catch {
-      throw new OmniRolesError(400, "invalid_amount", `${input.amount} is not an amount`);
-    }
-    if (amount <= 0n) throw new OmniRolesError(400, "invalid_amount", "to stop a job, fire the agent or pause the company instead");
-    const change: RuleChange = {
-      SetAllowance: {
-        key: Array.from(Buffer.from(key.slice(2), "hex")),
-        balance: amount.toString(),
-        refill: amount.toString(),
-        max_refill: amount.toString(),
-        period_ns: allowance.period_ns,
-      },
-    };
-    const days = allowance.period_ns / 86_400_000_000_000;
-    const title = `Set the ${info.label} budget to ${input.amount} ${info.token?.symbol ?? ""} every ${days} day${days === 1 ? "" : "s"}`.replace(/\s+/g, " ");
-    return this.proposal(treasury, title, [{ method: "queue_rule_change", change }], await this.labels(organizationId));
-  }
-
-  async pauseProposal(organizationId: string, pause: boolean) {
-    const treasury = await this.requireTreasury(organizationId);
-    return this.proposal(treasury, pause ? "Pause all operations" : "Resume operations", [{ method: pause ? "pause" : "unpause" }]);
-  }
-
   /**
    * Change who votes. Two proposals, voted together: the DAO policy (members
    * and the two-thirds threshold, applies on approval) and the vault's security
@@ -1759,58 +889,6 @@ export class OmniRolesService {
     return { proposals: [policyDraft, councilDraft] };
   }
 
-  /**
-   * Console seats follow the DAO: every DAO member has one, removed members lose theirs, the owner
-   * too. A seat recovered by email replaces the lost account in the DAO; that account may be in
-   * someone else's hands, so it must not keep the owner's rights in the console. The owner role
-   * passes to the account that joined the DAO in its place, or else to the longest-standing
-   * founder left, so the company always has one.
-   */
-  private async syncSeats(organizationId: string, daoMembers: string[]) {
-    const seats = await this.prisma.member.findMany({ where: { organizationId }, orderBy: { createdAt: "asc" } });
-    const joined: string[] = [];
-    for (const accountId of daoMembers) {
-      if (!seats.some((seat) => seat.nearAccountId === accountId) && await this.createSeat(organizationId, accountId)) joined.push(accountId);
-    }
-    const stale = seats.filter((seat) => seat.nearAccountId && !daoMembers.includes(seat.nearAccountId));
-    if (!stale.length) return;
-    // Only when the DAO has members to hand the company to: never leave it without a seat.
-    if (!daoMembers.length) return;
-    await this.prisma.member.deleteMany({ where: { id: { in: stale.map((seat) => seat.id) } } });
-    if (!stale.some((seat) => seat.role === "owner")) return;
-    const remaining = await this.prisma.member.findMany({ where: { organizationId, nearAccountId: { in: daoMembers } }, orderBy: { createdAt: "asc" } });
-    if (remaining.some((seat) => seat.role === "owner")) return;
-    const successor = remaining.find((seat) => joined.includes(seat.nearAccountId ?? "")) ?? remaining[0];
-    if (successor) {
-      await this.prisma.member.update({ where: { id: successor.id }, data: { role: "owner" } });
-      console.log(JSON.stringify({ event: "omniroles.owner_moved", organizationId, from: stale.find((seat) => seat.role === "owner")?.nearAccountId, to: successor.nearAccountId }));
-    }
-  }
-
-  private async createSeat(organizationId: string, accountId: string, name?: string) {
-    const email = nearUserEmail(accountId);
-    const linked = await this.prisma.account.findFirst({ where: { providerId: NEAR_PROVIDER_ID, accountId } });
-    const user = linked
-      ? await this.prisma.user.findUniqueOrThrow({ where: { id: linked.userId } })
-      : (await this.prisma.user.findUnique({ where: { email } })) ?? await this.prisma.user.create({
-        data: { id: randomUUID(), name: name?.trim() || accountId, email, emailVerified: true },
-      });
-    if (!linked) {
-      await this.prisma.account.create({
-        data: { id: randomUUID(), userId: user.id, providerId: NEAR_PROVIDER_ID, accountId, createdAt: new Date(), updatedAt: new Date() },
-      });
-    }
-    const existingSeat = await this.prisma.member.findFirst({ where: { organizationId, userId: user.id } });
-    if (existingSeat) {
-      if (!existingSeat.nearAccountId) await this.prisma.member.update({ where: { id: existingSeat.id }, data: { nearAccountId: accountId } });
-      return false;
-    }
-    await this.prisma.member.create({
-      data: { id: randomUUID(), organizationId, userId: user.id, role: "member", nearAccountId: accountId, createdAt: new Date() },
-    });
-    return true;
-  }
-
   private async proposal(
     treasury: { daoAccountId: string; vaultAccountId: string },
     title: string,
@@ -1827,115 +905,6 @@ export class OmniRolesService {
       title,
       summary: calls.map((call) => describeVaultCall(call, context)),
     };
-  }
-
-  // -------------------------------------------------------------------------
-  // Governance view
-  // -------------------------------------------------------------------------
-
-  async governance(organizationId: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const labels = await this.labels(organizationId);
-    const [lastId, policy, rules, paused, daoTransactions, lockedShares, baseWallet] = await Promise.all([
-      this.view<number>(treasury.daoAccountId, "get_last_proposal_id"),
-      this.view<{ default_vote_policy: { threshold: unknown }; roles: Array<{ kind: unknown }>; proposal_period: string }>(treasury.daoAccountId, "get_policy"),
-      this.view<QueuedRule[]>(treasury.vaultAccountId, "list_rule_changes", { before: null, limit: 50 }),
-      this.view<boolean>(treasury.vaultAccountId, "is_paused"),
-      this.view<DaoOperation[]>(treasury.vaultAccountId, "list_dao_transactions", { limit: 50 }).catch(() => [] as DaoOperation[]),
-      this.view<string>(treasury.daoAccountId, "delegation_total_supply").catch(() => "0"),
-      this.view<{ address: number[] | null } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: treasury.baseChainId }).catch(() => null),
-    ]);
-    const companyWallet = baseWallet?.address ? getAddress(hexOf(baseWallet.address)) : null;
-    const proposals = lastId === 0
-      ? []
-      : await this.view<DaoProposal[]>(treasury.daoAccountId, "get_proposals", { from_index: Math.max(0, lastId - 50), limit: 50 });
-    const members = policy.roles.flatMap((role) => ((role.kind as { Group?: string[] })?.Group ?? []));
-    await this.syncSeats(organizationId, members);
-    // Budgets are named from every role ever proposed, so older budgets keep their names.
-    const allChanges = [
-      ...rules.map((rule) => rule.change),
-      ...proposals.flatMap((proposal) => (decodeVaultCalls(proposal.kind, treasury.vaultAccountId) ?? [])
-        .flatMap((call) => (call.method === "queue_rule_change" ? [call.change] : []))),
-    ];
-    const context = { profile: PROFILE, labels, budgets: budgetsOf(allChanges, PROFILE) };
-    const now = nowNs();
-    return {
-      dao: {
-        accountId: treasury.daoAccountId,
-        members,
-        threshold: policy.default_vote_policy.threshold,
-        proposalPeriodNs: policy.proposal_period,
-        shareholders: hasShareholdersRole(policy as unknown as Parameters<typeof hasShareholdersRole>[0]) ? { lockedShares } : null,
-      },
-      vaultAccountId: treasury.vaultAccountId,
-      paused,
-      proposals: proposals
-        .slice()
-        .reverse()
-        .map((proposal) => {
-          const calls = (() => {
-            try {
-              return decodeVaultCalls(proposal.kind, treasury.vaultAccountId);
-            } catch {
-              return null;
-            }
-          })();
-          return {
-            id: proposal.id,
-            title: proposal.description.replace(PROPOSAL_MARKER, "").trim(),
-            fromConsole: proposal.description.startsWith(PROPOSAL_MARKER),
-            proposer: proposal.proposer,
-            status: proposal.status,
-            votes: proposal.votes,
-            voteCounts: proposal.vote_counts,
-            kind: proposal.kind,
-            submittedAt: new Date(Number(BigInt(proposal.submission_time) / NANOS_PER_MS)).toISOString(),
-            expiresAt: new Date(Number((BigInt(proposal.submission_time) + BigInt(policy.proposal_period)) / NANOS_PER_MS)).toISOString(),
-            changes: calls
-              ? calls.map((call) => describeVaultCall(call, context))
-              : (() => {
-                const policyChange = describePolicyChange(proposal.kind);
-                const sharesChange = describeSharesProposal(proposal.kind, this.sharesAccountOf(treasury)) ?? describeProceedsProposal(proposal.kind, companyWallet) ?? (describeRegistryProposal(proposal.kind, this.config.registryId ?? null) ?? (this.config.previousRegistryIds ?? []).map((id) => describeRegistryProposal(proposal.kind, id)).find(Boolean) ?? null) ?? describeSealedProposal(proposal.kind, this.config.sealedOrdersId ?? null);
-                return policyChange
-                  ? [{ title: policyChange.title, details: policyChange.details }]
-                  : sharesChange
-                    ? [sharesChange]
-                    : [{ title: "Not a vault change", details: [JSON.stringify(proposal.kind).slice(0, 300)] }];
-              })(),
-          };
-        }),
-      rules: rules.map((rule) => ({
-        queueId: hexOf(rule.queue_id),
-        state: rule.state,
-        readyToActivate: rule.state === "Queued" && BigInt(rule.execute_after_ns) <= now && now <= BigInt(rule.expires_at_ns),
-        queuedAt: new Date(Number(BigInt(rule.queued_at_ns) / NANOS_PER_MS)).toISOString(),
-        activatesAt: new Date(Number(BigInt(rule.execute_after_ns) / NANOS_PER_MS)).toISOString(),
-        expiresAt: new Date(Number(BigInt(rule.expires_at_ns) / NANOS_PER_MS)).toISOString(),
-        vetoedBy: rule.vetoed_by,
-        ...describeVaultCall({ method: "queue_rule_change", change: rule.change }, context),
-      })),
-      // Transactions voted outside any role: veto window, then signed in order.
-      transactions: daoTransactions.map((item) => ({
-        opId: hexOf(item.op_id),
-        state: item.state,
-        createdAt: new Date(Number(BigInt(item.created_at_ns) / NANOS_PER_MS)).toISOString(),
-        executesAt: item.execute_after_ns ? new Date(Number(BigInt(item.execute_after_ns) / NANOS_PER_MS)).toISOString() : null,
-        ...describeDaoTransactions([{
-          chainId: item.request.chain_id,
-          to: getAddress(hexOf(item.request.target)),
-          value: item.request.value,
-          data: hexOf(item.request.calldata),
-          gasLimit: item.request.gas_limit,
-          maxFeePerGas: item.request.max_fee_per_gas,
-          maxPriorityFeePerGas: item.request.max_priority_fee_per_gas,
-        }], { ...context, fullAddresses: true }),
-      })),
-    };
-  }
-
-  /** Activate rule changes whose delay has passed (permissionless on chain; Euthyna pays the gas). */
-  async activateReadyRules(organizationId: string): Promise<string[]> {
-    return (await this.activateDue(organizationId)).hashes;
   }
 
   /**
@@ -2504,249 +1473,6 @@ export class OmniRolesService {
     };
   }
 
-  /**
-   * What happened, as the chains record it. Operations come from the vault on
-   * NEAR (who, which role, what, its state) and are confirmed on the EVM chain
-   * (mined, success or reverted). The database only says which operations to
-   * look up and gives names. Refusals and dry runs never reach a chain: they are
-   * listed apart, as Euthyna's own record.
-   */
-  async activity(organizationId: string) {
-    const treasury = await this.requireTreasury(organizationId);
-    const [rows, records, agents, labels] = await Promise.all([
-      this.prisma.operation.findMany({ where: { organizationId }, include: { agent: true }, orderBy: { createdAt: "desc" }, take: ACTIVITY_LIMIT }),
-      this.prisma.auditLog.findMany({ where: { organizationId, action: { in: ["operation.refused", "operation.allowed"] } }, orderBy: { createdAt: "desc" }, take: 50 }),
-      this.prisma.agent.findMany({ where: { organizationId } }),
-      this.labels(organizationId),
-    ]);
-    const describeRequest = (target: Hex, calldata: Hex, value: bigint): string | null => {
-      try {
-        return describeCall(target, calldata, value, { profile: PROFILE, labels });
-      } catch {
-        return null;
-      }
-    };
-    const agentByAccount = new Map(agents.map((agent) => [agent.nearAccountId, agent.name]));
-
-    const operations = [];
-    const rowEntries = await inPool(rows, ACTIVITY_READS, (row) => this.ledgerEntry(row.vaultAccountId ?? treasury.vaultAccountId, row.opId).catch(() => null));
-    for (const [index, row] of rows.entries()) {
-      const vaultAccountId = row.vaultAccountId ?? treasury.vaultAccountId;
-      const recorded = rowEntries[index];
-      if (!recorded) continue; // unknown to the vault: never shown as if it were on chain
-      const { operation, evmHash, receipt } = recorded;
-      operations.push({
-        opId: row.opId,
-        at: new Date(Number(BigInt(operation.created_at_ns) / NANOS_PER_MS)).toISOString(),
-        actor: operation.role === "__dao__" ? "Members (DAO vote)" : agentByAccount.get(operation.member) ?? operation.member,
-        role: operation.role === "__dao__" ? null : operation.role,
-        reference: operation.request.reference,
-        chainId: operation.request.chain_id,
-        chain: chainName(operation.request.chain_id),
-        summary: describeRequest(getAddress(hexOf(operation.request.target)), hexOf(operation.request.calldata), BigInt(operation.request.value)),
-        vaultState: operation.state,
-        nonce: operation.evm_nonce,
-        evm: evmHash ? { hash: evmHash, status: receipt?.status ?? "not mined", blockNumber: receipt?.blockNumber ?? null } : null,
-        nearAuthorizationTxHash: row.nearAuthorizationTxHash,
-        vaultAccountId,
-      });
-    }
-
-    // Agents acting directly on the vault (MCP + signer) never reach our database:
-    // the vault's own logs, read from the chain, are the record.
-    const seen = new Set(operations.map((item) => item.opId.toLowerCase()));
-    // If the index does not answer, say so: an empty list would read as "the agents did nothing".
-    // What was found before is in the database: an index that does not answer only delays the newest.
-    let chainIndex: "complete" | "unavailable" | "off" = this.config.txIndexerUrl ? "complete" : "off";
-    const store = this.vaultLogStore();
-    const logs = this.config.txIndexerUrl
-      ? await this.memo(`vault-logs:${treasury.vaultAccountId}`, 20_000, () => vaultLogs(this.config.txIndexerUrl!, treasury.vaultAccountId, store)).catch(async (error: unknown) => {
-        chainIndex = "unavailable";
-        console.warn(JSON.stringify({ event: "omniroles.activity_index_unavailable", vaultAccountId: treasury.vaultAccountId, error: String(error).slice(0, 200) }));
-        return store.list(treasury.vaultAccountId).catch(() => [] as VaultLog[]);
-      })
-      : [];
-    // A euro payout is one row: its EURC transfer to the partner is part of it, not a second line.
-    // A payout's record stops changing once refused, or once its transfer is queued: kept, so the
-    // page (refreshed every few seconds) reads only the payouts still waiting for the enclave.
-    const payouts = new Map<string, BankPayout>();
-    await inPool(logs.filter((log) => log.kind === "bank"), ACTIVITY_READS, async (log) => {
-      const key = `${treasury.vaultAccountId}:${log.opId}`;
-      const kept = this.settledPayouts.get(key);
-      if (kept) return void payouts.set(log.opId, kept);
-      const payout = await this.near.viewFunction<BankPayout | null>(treasury.vaultAccountId, "get_bank_payout", { op_id: Array.from(Buffer.from(log.opId.slice(2), "hex")) }).catch(() => null);
-      if (!payout) return;
-      payouts.set(log.opId, payout);
-      if (payout.state === "Failed" || (payout.state === "Transferring" && payout.transfer_op_id)) this.settledPayouts.set(key, payout);
-    });
-    const transferOf = new Map([...payouts.values()].filter((payout) => payout.transfer_op_id).map((payout) => [hexOf(payout.transfer_op_id!).toLowerCase(), payout]));
-    // Every operation's ledger entry, read together (the finished ones come from memory).
-    const entries = new Map<string, Awaited<ReturnType<OmniRolesService["ledgerEntry"]>>>();
-    const wanted = new Set<string>([
-      ...logs.filter((log) => log.kind === "evm" || log.kind === "dao").map((log) => log.opId),
-      ...[...payouts.values()].filter((payout) => payout.transfer_op_id).map((payout) => hexOf(payout.transfer_op_id!)),
-    ]);
-    await inPool([...wanted], ACTIVITY_READS, async (opId) => entries.set(opId.toLowerCase(), await this.ledgerEntry(treasury.vaultAccountId, opId).catch(() => null)));
-    const entryOf = (opId: string) => (entries.has(opId.toLowerCase()) ? Promise.resolve(entries.get(opId.toLowerCase()) ?? null) : this.ledgerEntry(treasury.vaultAccountId, opId).catch(() => null));
-    // Solana and NEAR operations, read together rather than one after another.
-    const opArg = (opId: string) => ({ op_id: Array.from(Buffer.from(opId.slice(2), "hex")) });
-    const opViews = new Map<string, unknown>();
-    await inPool(logs.filter((log) => log.kind === "solana" || log.kind === "near"), ACTIVITY_READS, async (log) => {
-      const method = log.kind === "solana" ? "get_solana_operation" : "get_near_operation";
-      opViews.set(log.opId, await this.near.viewFunction<unknown>(treasury.vaultAccountId, method, opArg(log.opId)).catch(() => null));
-    });
-    for (const log of logs) {
-      if (seen.has(log.opId) || transferOf.has(log.opId)) continue;
-      if (log.kind === "bank") {
-        const payout = payouts.get(log.opId);
-        if (!payout) continue;
-        const transfer = payout.transfer_op_id ? await entryOf(hexOf(payout.transfer_op_id)) : null;
-        const euros = formatUnits(BigInt(payout.amount), 6);
-        operations.push({
-          opId: log.opId,
-          at: log.at,
-          actor: agentByAccount.get(payout.member) ?? payout.member,
-          role: payout.role,
-          reference: payout.reference,
-          chainId: treasury.baseChainId,
-          chain: "Bank (SEPA)",
-          summary: `Pay ${euros} EUR to bank beneficiary #${payout.beneficiary_id}${payout.beneficiary_label ? ` (${payout.beneficiary_label})` : ""} through the bank partner`,
-          vaultState: payout.state === "Transferring" ? transfer?.operation.state ?? "Scheduled" : payout.state,
-          nonce: transfer?.operation.evm_nonce ?? null,
-          evm: transfer?.evmHash ? { hash: transfer.evmHash, status: transfer.receipt?.status ?? "not mined", blockNumber: transfer.receipt?.blockNumber ?? null } : null,
-          bank: { state: payout.state, ruleId: payout.rule_id, fiatAmount: payout.fiat_amount, error: payout.error, transferOpId: payout.transfer_op_id ? hexOf(payout.transfer_op_id) : null },
-          nearAuthorizationTxHash: log.txHash,
-          vaultAccountId: treasury.vaultAccountId,
-        });
-        continue;
-      }
-      if (log.kind === "solana") {
-        const op = opViews.get(log.opId) as SolanaOperationView | null;
-        if (!op) continue;
-        const mint = op.request.asset === "Sol" ? null : base58Encode(op.request.asset.Spl.mint);
-        const token = SOLANA_DEVNET.tokens.find((item) => item.mint === mint) ?? { symbol: mint ? short(mint) : "SOL", decimals: mint ? 0 : 9 };
-        const signature = op.signature ? base58Encode(op.signature) : null;
-        operations.push({
-          opId: log.opId,
-          at: log.at,
-          actor: agentByAccount.get(op.member) ?? op.member,
-          role: op.role,
-          reference: op.request.reference,
-          chainId: 0,
-          chain: SOLANA_DEVNET.name,
-          summary: `Send ${formatUnits(BigInt(op.request.amount), token.decimals)} ${token.symbol} to ${labels[base58Encode(op.request.to)] ?? base58Encode(op.request.to)}`,
-          vaultState: op.state,
-          nonce: null,
-          evm: null,
-          solana: signature ? { signature, explorer: SOLANA_DEVNET.explorer.replace("{tx}", signature) } : null,
-          nearAuthorizationTxHash: log.txHash,
-          vaultAccountId: treasury.vaultAccountId,
-        });
-        continue;
-      }
-      if (log.kind === "near") {
-        const op = opViews.get(log.opId) as NearOperationView | null;
-        if (!op) continue;
-        const token = NEAR_TESTNET_TOKENS.find((item) => item.accountId === op.request.token) ?? { symbol: short(op.request.token), decimals: 0 };
-        operations.push({
-          opId: log.opId,
-          at: log.at,
-          actor: agentByAccount.get(op.member) ?? op.member,
-          role: op.role,
-          reference: op.request.reference,
-          chainId: 0,
-          chain: "NEAR",
-          summary: nearTransferSummary(op.request, token, labels[op.request.receiver_id] ?? cardOwner(op.request.receiver_id, agents)),
-          vaultState: op.state,
-          nonce: null,
-          evm: null,
-          near: { txHash: log.txHash, explorer: `${nearExplorer()}/txns/${log.txHash}` },
-          nearAuthorizationTxHash: log.txHash,
-          vaultAccountId: treasury.vaultAccountId,
-        });
-        continue;
-      }
-      const recorded = await entryOf(log.opId);
-      if (!recorded) continue;
-      const { operation, evmHash, receipt } = recorded;
-      operations.push({
-        opId: log.opId,
-        at: log.at,
-        actor: operation.role === "__dao__" ? "Members (DAO vote)" : agentByAccount.get(operation.member) ?? operation.member,
-        role: operation.role === "__dao__" ? null : operation.role,
-        reference: operation.request.reference,
-        chainId: operation.request.chain_id,
-        chain: chainName(operation.request.chain_id),
-        summary: describeRequest(getAddress(hexOf(operation.request.target)), hexOf(operation.request.calldata), BigInt(operation.request.value)),
-        vaultState: operation.state,
-        nonce: operation.evm_nonce,
-        evm: evmHash ? { hash: evmHash, status: receipt?.status ?? "not mined", blockNumber: receipt?.blockNumber ?? null } : null,
-        nearAuthorizationTxHash: log.txHash,
-        vaultAccountId: treasury.vaultAccountId,
-      });
-    }
-    operations.sort((a, b) => b.at.localeCompare(a.at));
-
-    // Every transaction the wallet sends takes the next nonce, and only the vault
-    // hands nonces out: the chain's count must equal the vault's.
-    const integrity = [];
-    for (const chainId of [PROFILE.chainId, ...Object.keys(this.config.extraRpcUrls ?? {}).map(Number)]) {
-      const wallet = await this.near.viewFunction<{ address: number[] | null; next_nonce: number } | null>(treasury.vaultAccountId, "get_wallet", { chain_id: chainId }).catch(() => null);
-      if (!wallet?.address) continue;
-      const address = getAddress(hexOf(wallet.address));
-      const onChain = await this.chain.nonce(chainId, address).catch(() => null);
-      const vault = Number(wallet.next_nonce);
-      integrity.push({
-        chainId,
-        chain: chainName(chainId),
-        address,
-        walletNonce: onChain,
-        vaultNonce: vault,
-        status: onChain === null ? "unknown" : onChain === vault ? "ok" : onChain < vault ? "pending" : "alert",
-      });
-    }
-
-    const requests = records.map((record) => {
-      const metadata = (record.metadata ?? {}) as Record<string, unknown>;
-      const allowed = record.action === "operation.allowed";
-      const target = typeof metadata.target === "string" ? metadata.target as Hex : null;
-      const calldata = typeof metadata.calldata === "string" ? metadata.calldata as Hex : null;
-      return {
-        kind: allowed ? ("allowed" as const) : ("refusal" as const),
-        at: record.createdAt.toISOString(),
-        agent: agents.find((agent) => agent.id === record.actorId)?.name ?? record.actorId,
-        reference: record.targetId ?? "",
-        reason: allowed ? null : explainRefusal(String(metadata.reason ?? "")),
-        summary: target && calldata ? describeRequest(target, calldata, BigInt(String(metadata.value ?? "0"))) : null,
-        // What the agent asked for: a member can turn a refusal into a vote.
-        request: target && calldata
-          ? { chainId: typeof metadata.chainId === "number" ? metadata.chainId : PROFILE.chainId, to: target, data: calldata, value: String(metadata.value ?? "0") }
-          : null,
-      };
-    });
-    return { operations, integrity, requests, chainIndex };
-  }
-
-  /**
-   * One operation as recorded by the vault and, once signed, by the EVM chain.
-   * Settled entries never change again and are kept in memory.
-   */
-  private async ledgerEntry(vaultAccountId: string, opIdHex: string) {
-    const key = `${vaultAccountId}:${opIdHex}`;
-    const settled = this.ledger.get(key);
-    if (settled) return settled;
-    const operation = await this.near.viewFunction<LedgerOperation | null>(vaultAccountId, "get_operation", { op_id: Array.from(Buffer.from(opIdHex.slice(2), "hex")) });
-    if (!operation) return null;
-    const evmHash = operation.signed_transaction ? keccak256(bytesToHex(Uint8Array.from(operation.signed_transaction))) : null;
-    const receipt = evmHash ? await this.chain.receipt(operation.request.chain_id, evmHash).catch(() => null) : null;
-    const entry = { operation, evmHash, receipt };
-    const final = ["Confirmed", "Failed", "Cancelled", "Vetoed", "Expired"].includes(operation.state) && (!evmHash || receipt);
-    if (final) this.ledger.set(key, entry);
-    return entry;
-  }
-
-  private readonly ledger = new Map<string, { operation: LedgerOperation; evmHash: Hex | null; receipt: { status: "success" | "reverted"; blockNumber: string } | null }>();
-
 
   // -------------------------------------------------------------------------
 
@@ -2837,12 +1563,6 @@ export class OmniRolesService {
     }
   }
 
-  private cached(kind: "keys", accountId: string): Promise<{ keys: unknown[] }>;
-  private cached(kind: "account", accountId: string): Promise<{ code_hash: string }>;
-  private cached(kind: "keys" | "account", accountId: string): Promise<unknown> {
-    return this.memo<unknown>(`${kind}:${accountId}`, this.followed(accountId) ? STATIC_VIEW_AGE_MS : 30_000, () => (kind === "keys" ? this.near.getAccessKeys(accountId) : this.near.getAccount(accountId)));
-  }
-
   /**
    * Drop cached reads of this organization's DAO and vault (after a member's transaction). Reads
    * use "final" blocks, a few seconds behind the transaction: forget again once they caught up, or
@@ -2878,11 +1598,6 @@ export class OmniRolesService {
     if (!treasury) return false;
     this.publishNotice(treasury.vaultAccountId, "recovery");
     return true;
-  }
-
-  /** The company's vault (the console's sealed orders announce their Base operations on it). */
-  async vaultAccountIdOf(organizationId: string): Promise<string> {
-    return (await this.requireTreasury(organizationId)).vaultAccountId;
   }
 
   /** An agent acted on its vault (a payment, a call, a payout): the jobs of both processes read it now. */
@@ -2952,26 +1667,6 @@ export class OmniRolesService {
     return this.prisma.treasury.findUnique({ where: { organizationId_environment: { organizationId, environment: "uat" } } });
   }
 
-  /** The vault operations found in the chain's logs, kept in the database (see VaultOperationLog). */
-  private vaultLogStore(): VaultLogStore {
-    const prisma = this.prisma;
-    return {
-      readTxs: async (vaultAccountId) => new Set((await prisma.vaultTxRead.findMany({ where: { vaultAccountId }, select: { txHash: true } })).map((row) => row.txHash)),
-      save: async (vaultAccountId, txHashes, logs) => {
-        if (logs.length) {
-          await prisma.vaultOperationLog.createMany({
-            data: logs.map((log) => ({ vaultAccountId, opId: log.opId, kind: log.kind, txHash: log.txHash, at: new Date(log.at) })),
-            skipDuplicates: true,
-          });
-        }
-        // After the operations: a transaction marked read always has its operations kept.
-        if (txHashes.length) await prisma.vaultTxRead.createMany({ data: txHashes.map((txHash) => ({ vaultAccountId, txHash })), skipDuplicates: true });
-      },
-      list: async (vaultAccountId) => (await prisma.vaultOperationLog.findMany({ where: { vaultAccountId }, orderBy: { at: "desc" } }))
-        .map((row) => ({ kind: row.kind as VaultLog["kind"], opId: row.opId as `0x${string}`, txHash: row.txHash, at: row.at.toISOString() })),
-    };
-  }
-
   private async requireTreasury(organizationId: string) {
     const treasury = await this.treasury(organizationId);
     if (!treasury) throw new OmniRolesError(404, "treasury_missing", "create the treasury first");
@@ -2987,30 +1682,6 @@ export class OmniRolesService {
     }
   }
 
-  /**
-   * The company's Solana wallet: null on vaults older than the Solana version,
-   * { address: null } until the members vote it.
-   */
-  private async solanaWallet(vaultAccountId: string): Promise<{ supported: boolean; address: string | null; sol: string | null; network: string } | null> {
-    // Asked by every page's poll. Once voted, the address never changes: kept for an hour.
-    const known = this.solanaAddresses.get(vaultAccountId);
-    const wallet = await (known ? Promise.resolve(known) : this.view<{ address: number[] | null } | null>(vaultAccountId, "get_solana_wallet").then((value) => {
-      if (value?.address) this.solanaAddresses.set(vaultAccountId, value);
-      return value;
-    })).then(
-      (value) => ({ value }),
-      () => null,
-    );
-    if (!wallet) return { supported: false, address: null, sol: null, network: SOLANA_DEVNET.name };
-    const address = wallet.value?.address ? base58Encode(wallet.value.address) : null;
-    let sol: string | null = null;
-    if (address) {
-      const lamports = await solanaRpc(this.config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl)<{ value: number }>("getBalance", [address, { commitment: "confirmed" }]).catch(() => null);
-      sol = lamports ? (lamports.value / 1e9).toString() : lamports === null ? null : "0";
-    }
-    return { supported: true, address, sol, network: SOLANA_DEVNET.name };
-  }
-
   /** Versions published on Nomos, oldest first; code hashes are base58 sha256. */
   private async vaultVersions(nomosId = this.config.nomosId): Promise<Array<{ codeHash: string; sha256: string }>> {
     const versions = await this.memo<Array<{ code_hash: string }>>(`nomos-versions:${nomosId}`, 60_000, () =>
@@ -3022,29 +1693,6 @@ export class OmniRolesService {
     const latest = (await this.vaultVersions()).at(-1);
     if (!latest) throw new OmniRolesError(503, "no_vault_version", `no vault version is published on ${this.config.nomosId}`);
     return latest;
-  }
-
-  private artifactCache = new Map<string, { base64: string; sha256: string }>();
-
-  private async artifact(name = "vault.wasm"): Promise<{ base64: string; sha256: string }> {
-    const cached = this.artifactCache.get(name);
-    if (cached) return cached;
-    const candidates = [
-      resolve(this.config.artifactsDir, name),
-      resolve(process.cwd(), "contracts/res", name),
-      resolve(process.cwd(), "../../contracts/res", name),
-    ];
-    for (const candidate of candidates) {
-      try {
-        const wasm = await readFile(candidate);
-        const artifact = { base64: wasm.toString("base64"), sha256: createHash("sha256").update(wasm).digest("hex") };
-        this.artifactCache.set(name, artifact);
-        return artifact;
-      } catch {
-        // next candidate
-      }
-    }
-    throw new OmniRolesError(500, "artifact_missing", `${name} not found`);
   }
 }
 
