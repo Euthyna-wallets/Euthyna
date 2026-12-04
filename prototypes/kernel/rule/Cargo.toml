@@ -1,0 +1,10 @@
+[package]
+name = "rule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+near-sdk.workspace = true
+omni-transaction.workspace = true
