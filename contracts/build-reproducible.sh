@@ -18,8 +18,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 
 CONTRACTS=(vault nomos dao-factory mock-mpc test-ft leash shares registry email-recovery sealed-orders owner)
 # Everything under contracts/ a wasm is built from: all but the built files, the
-# sandbox tests, docs and these scripts.
-SOURCES=(. ':(exclude)res' ':(exclude)tests' ':(exclude)**/*.md' ':(exclude)build.sh' ':(exclude)build-reproducible.sh' ':(exclude)hyperliquid/vectors')
+# sandbox tests, docs, these scripts and scripts/.
+SOURCES=(. ':(exclude)res' ':(exclude)tests' ':(exclude)**/*.md' ':(exclude)build.sh' ':(exclude)build-reproducible.sh' ':(exclude)scripts' ':(exclude)hyperliquid/vectors')
 
 wasm_name() { echo "${1//-/_}"; }
 

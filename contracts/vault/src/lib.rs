@@ -2489,6 +2489,8 @@ fn signature_matches(
 #[cfg(test)]
 mod bank_tests;
 #[cfg(test)]
+mod json_differential;
+#[cfg(test)]
 mod onchain_tests;
 #[cfg(test)]
 mod signer_tests;

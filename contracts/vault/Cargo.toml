@@ -17,6 +17,7 @@ container_build_command = ["cargo", "near", "build", "non-reproducible-wasm", "-
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+lean-json = { path = "../lean-json" }
 borsh.workspace = true
 bs58.workspace = true
 curve25519-dalek = { version = "5.1.0", default-features = false }
