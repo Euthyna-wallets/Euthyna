@@ -10,6 +10,7 @@
  * Browser-safe: depends on viem only.
  */
 import { returnsToAccount } from "./protocols.js";
+import { builtTransactionText, type BitcoinBuiltTransaction } from "./psbt.js";
 import { bitcoinTransactionText, knownTypedDataText, personalMessage, personalMessageText, type BitcoinTransactionRequest, type KnownTypedData, type PersonalMessage } from "./owner-actions.js";
 export { bitcoinTransactionText, knownTypedDataText, personalMessage, personalMessageText, type BitcoinTransactionRequest, type KnownTypedData, type PersonalMessage };
 import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "./solana.js";
@@ -1423,6 +1424,8 @@ export type VaultCall =
   | { method: "submit_personal_messages"; messages: PersonalMessage[] }
   /** Messages the account's Bitcoin address signs (BIP-322), read as text by the owners (version 18). */
   | { method: "submit_bitcoin_messages"; messages: PersonalMessage[] }
+  /** Bitcoin transactions built elsewhere (a PSBT), signed with the account's coins (version 19). */
+  | { method: "submit_bitcoin_built_transactions"; transactions: BitcoinBuiltTransaction[] }
   /** Bitcoin the owners send from the account's native SegWit address (version 17). */
   | { method: "submit_bitcoin_transactions"; transactions: BitcoinTransactionRequest[] }
   /** EIP-712 messages signed by the account's EVM key after the rule delay (hashes in base64). */
@@ -1483,7 +1486,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
             ? { op_id: call.opId }
             : call.method === "veto_rule_change"
             ? { queue_id: call.queueId }
-            : call.method === "submit_bitcoin_transactions"
+            : call.method === "submit_bitcoin_transactions" || call.method === "submit_bitcoin_built_transactions"
             ? { transactions: call.transactions }
             : call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" || call.method === "submit_bitcoin_messages"
             ? { messages: call.messages }
@@ -1500,7 +1503,7 @@ export function proposalArgs(vaultAccountId: string, title: string, calls: Vault
       deposit: "0",
       gas: call.method === "request_wallet" || call.method === "request_solana_wallet" || call.method === "request_near_wallet"
         ? WALLET_GAS
-        : call.method === "submit_bitcoin_transactions" || call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" || call.method === "submit_bitcoin_messages" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
+        : call.method === "submit_bitcoin_transactions" || call.method === "submit_bitcoin_built_transactions" || call.method === "submit_transactions" || call.method === "submit_solana_transactions" || call.method === "submit_near_transactions" || call.method === "submit_typed_data" || call.method === "submit_known_typed_data" || call.method === "submit_personal_messages" || call.method === "submit_bitcoin_messages" ? DAO_TRANSACTIONS_GAS : call.method === "revoke_typed_data" ? (call.fees?.length ? REVOKE_HARD_GAS : REVOKE_GAS) : RULE_GAS,
     };
   });
   return {
@@ -1932,6 +1935,7 @@ export function decodeVaultCalls(kind: unknown, vaultAccountId: string): VaultCa
     if (action.method_name === "co_sign_held" || action.method_name === "co_sign") return { method: action.method_name, opId: args.op_id as number[] };
     if (action.method_name === "veto_rule_change") return { method: "veto_rule_change", queueId: args.queue_id as number[] };
     if (action.method_name === "submit_known_typed_data") return { method: "submit_known_typed_data", messages: args.messages as KnownTypedData[] };
+    if (action.method_name === "submit_bitcoin_built_transactions") return { method: "submit_bitcoin_built_transactions", transactions: args.transactions as BitcoinBuiltTransaction[] };
     if (action.method_name === "submit_bitcoin_transactions") return { method: "submit_bitcoin_transactions", transactions: args.transactions as BitcoinTransactionRequest[] };
     if (action.method_name === "submit_personal_messages" || action.method_name === "submit_bitcoin_messages") return { method: action.method_name, messages: args.messages as PersonalMessage[] };
     if (action.method_name === "submit_typed_data") {
@@ -2444,6 +2448,7 @@ export function describeVaultCall(call: VaultCall, context: DescribeContext): { 
   if (call.method === "co_sign_held") return { title: `Co-sign the held operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough: it then starts once its role's delay has passed."] };
   if (call.method === "co_sign") return { title: `Co-sign the operation ${hexOf(call.opId)}`, details: ["One owner who is a person is enough."] };
   if (call.method === "veto_rule_change") return { title: `Veto the rule change ${hexOf(call.queueId)}`, details: ["It will not apply."] };
+  if (call.method === "submit_bitcoin_built_transactions") return { title: `Sign ${call.transactions.length === 1 ? "a Bitcoin transaction" : `${call.transactions.length} Bitcoin transactions`} built elsewhere`, details: call.transactions.map(builtTransactionText) };
   if (call.method === "submit_bitcoin_transactions") return { title: `Send ${call.transactions.length === 1 ? "a Bitcoin transaction" : `${call.transactions.length} Bitcoin transactions`} from the account`, details: call.transactions.map(bitcoinTransactionText) };
   if (call.method === "submit_personal_messages") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} (personal_sign) with the account's EVM address`, details: call.messages.map((message) => personalMessageText(message)) };
   if (call.method === "submit_bitcoin_messages") return { title: `Sign ${call.messages.length === 1 ? "a message" : `${call.messages.length} messages`} with the account's Bitcoin address`, details: call.messages.map((message) => personalMessageText(message, true)) };

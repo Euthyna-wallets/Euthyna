@@ -3,7 +3,7 @@ import { canonicalSigner } from "@euthyna/sdk/owner-actions";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 
-import { BitcoinFundsError, layOut, type BitcoinApi } from "../bitcoin.js";
+import { bitcoinKeyOf, BitcoinFundsError, layOut, type BitcoinApi } from "../bitcoin.js";
 import { BASE_CHAIN_ID, BASE_EXECUTOR } from "../evm-chains.js";
 
 import type { RateLimiter } from "../rate-limit.js";
@@ -15,6 +15,7 @@ import { createAccountSchema, creationRequestSchema, NEAR_APPS_LABEL, walletCall
 import { resolveNetwork, type ServerNetwork } from "./networks.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";
 import { registryView } from "@euthyna/sdk/protocols";
+import { builtTransactionOf, builtTransactionText, extractTransaction, parsePsbt, psbtOfBuilt, serializePsbt, signPsbt, type BitcoinBuiltTransaction } from "@euthyna/sdk/psbt";
 import { describeNearTransactions, describeSolanaTransactions, type BitcoinTransactionRequest, personalMessage, personalMessageText, type DaoTransactionDraft } from "@euthyna/sdk/roles";
 import { base58Encode } from "@euthyna/sdk/solana";
 import { knownTypedData, readTypedData, TypedDataRefused } from "@euthyna/sdk/typed-data";
@@ -750,6 +751,8 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     const data = list.map((tx) => ({
       sequence: tx.sequence,
       state: tx.state === "Signed" ? "signed" : tx.state === "Signing" ? "signing" : "scheduled",
+      // One built elsewhere (a PSBT) keeps no outputs here: read it from `bitcoin-psbts`.
+      built: tx.outputs.length === 0,
       outputs: tx.outputs,
       fee_sats: tx.fee,
       inputs: tx.inputs.length,
@@ -801,6 +804,67 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       const summary = `${body.title ? `${body.title}: ` : ""}Send ${(total / 1e8).toFixed(8)} BTC to ${payments.length === 1 ? payments[0]!.address : `${payments.length} addresses`} (fee ${(laid.fee / 1e8).toFixed(8)} BTC)`;
       return { kind: "account.bitcoin_transaction", summary: summary.slice(0, 200), calls: [{ method: "submit_bitcoin_transactions", transactions: [transaction] }] };
     }));
+
+  // A Bitcoin transaction built elsewhere, given as a PSBT (vault version 19): the owners read its
+  // outputs and what it spends of the account, the vault signs the account's inputs, and the PSBT
+  // comes back with them. Nothing is broadcast here: whoever built it may still have to sign.
+  type KeptBitcoin = { sequence: number; state: string; outputs: unknown[]; sighashes: string[]; signatures: Array<string | null>; execute_after_ns: string; expires_at_ns: string };
+  app.post("/accounts/:account_id/bitcoin-psbts", right("admin"), (context) =>
+    propose(context, async (raw) => {
+      const body = parse(raw, z.strictObject({ psbt: z.string().min(20).max(60_000), title: z.string().trim().min(1).max(120).optional() }));
+      const { account, chainId, address } = await bitcoinOf(context);
+      let transaction: BitcoinBuiltTransaction;
+      let text: string;
+      try {
+        transaction = builtTransactionOf(parsePsbt(body.psbt), { chainId, address });
+        text = builtTransactionText(transaction);
+      } catch (error) {
+        throw new ApiError(400, "invalid_request", `psbt: ${error instanceof Error ? error.message : "not read"}`);
+      }
+      // The vault's own reading, before the owners are asked: what it would refuse is refused now.
+      const refusal = await vaultView()<string | null>(account.vault, "check_bitcoin_built", { transaction });
+      if (refusal === null) throw new ApiError(409, "vault_outdated", "This needs vault version 19: move the account to the latest version first");
+      if (refusal !== "") throw new ApiError(400, "invalid_request", `psbt: the account does not sign this transaction (${refusal})`);
+      const spent = text.split("\n").find((line) => line.startsWith("Spends ")) ?? "";
+      const summary = `${body.title ? `${body.title}: ` : ""}Sign a Bitcoin transaction built elsewhere (${transaction.outputs.length} output${transaction.outputs.length === 1 ? "" : "s"}; ${spent.replace(/^Spends/, "spends")})`;
+      return { kind: "account.bitcoin_psbt", summary: summary.slice(0, 200), calls: [{ method: "submit_bitcoin_built_transactions", transactions: [transaction] }] };
+    }));
+  app.get("/accounts/:account_id/bitcoin-psbts", right("read"), async (context) => {
+    const { account } = await bitcoinOf(context);
+    const cursor = context.req.query("cursor");
+    if (cursor !== undefined && !/^[1-9][0-9]{0,15}$/.test(cursor)) throw new ApiError(400, "invalid_request", "cursor: a sequence number");
+    const size = limit(context.req.query("limit"));
+    const list = (await vaultView()<KeptBitcoin[]>(account.vault, "list_owner_bitcoin_transactions", { before: cursor ? Number(cursor) : null, limit: size })) ?? [];
+    // The account's own sends keep their outputs; one built elsewhere keeps none there.
+    const data = (await Promise.all(list.filter((tx) => tx.outputs.length === 0).map(async (tx) => {
+      const transaction = await vaultView()<BitcoinBuiltTransaction | null>(account.vault, "get_owner_bitcoin_built", { sequence: tx.sequence });
+      if (!transaction) return null;
+      const signed = tx.signatures.every(Boolean) ? await signedPsbt(transaction, tx) : null;
+      return {
+        sequence: tx.sequence,
+        state: tx.state === "Signed" ? "signed" : tx.state === "Signing" ? "signing" : "scheduled",
+        transaction,
+        text: builtTransactionText(transaction),
+        inputs: tx.signatures.length,
+        inputs_signed: tx.signatures.filter(Boolean).length,
+        psbt: signed?.psbt ?? null,
+        signed_transaction: signed?.raw ?? null,
+        txid: signed?.txid ?? null,
+        execute_after: new Date(Number(BigInt(tx.execute_after_ns) / 1_000_000n)).toISOString(),
+        expires_at: new Date(Number(BigInt(tx.expires_at_ns) / 1_000_000n)).toISOString(),
+      };
+    }))).filter((item) => item !== null);
+    const last = list.at(-1);
+    return context.json({ data, next_cursor: list.length === size && last && last.sequence > 1 ? String(last.sequence) : null });
+  });
+  /** The PSBT with the account's inputs final, and the transaction itself when no input is another party's. */
+  const signedPsbt = async (transaction: BitcoinBuiltTransaction, tx: KeptBitcoin) => {
+    const der = tx.signatures.map((signature) => Uint8Array.from(Buffer.from(signature!, "base64")));
+    const publicKey = await bitcoinKeyOf(`0x${Buffer.from(tx.sighashes[0]!, "base64").toString("hex")}`, der[0]!, transaction.account);
+    if (!publicKey) return null;
+    const psbt = signPsbt(psbtOfBuilt(transaction), transaction, der, publicKey);
+    return { psbt: serializePsbt(psbt), ...(extractTransaction(psbt) ?? { raw: null, txid: null }) };
+  };
 
   // A message signed by the account's Bitcoin address (BIP-322 "simple", vault version 18): a proof
   // of address. The owners read the message itself; its signature is read from

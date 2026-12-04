@@ -101,6 +101,24 @@ describe("BitcoinCard", () => {
     await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toEqual({ message: "Proof of address for Acme" }));
   });
 
+  it("proposes a PSBT, and shows what it does and the signed PSBT", async () => {
+    const calls = stubFetch({
+      [`GET ${BASE}/bitcoin`]: { body: { network: "bitcoin-testnet4", address: ADDRESS, balance_sats: "0", unconfirmed_sats: "0", coins: 0 } },
+      [`GET ${BASE}/bitcoin-transactions`]: { body: { data: [{ sequence: 9, state: "signed", built: true, outputs: [], fee_sats: "0", inputs: 1, inputs_signed: 1, txid: null, signed_transaction: null, execute_after: "2026-12-04T00:00:00Z", expires_at: "2026-12-05T00:00:00Z" }], next_cursor: null } },
+      [`GET ${BASE}/bitcoin-psbts`]: { body: { data: [{ sequence: 9, state: "signed", text: "Sign a Bitcoin transaction built elsewhere, with the account's coins:\n- 0.00120000 BTC to tb1p…", inputs: 1, inputs_signed: 1, psbt: "cHNidP8BSIGNED", signed_transaction: null, txid: null }], next_cursor: null } },
+      [`POST ${BASE}/bitcoin-psbts`]: { status: 202, body: { id: "act3", status: "awaiting_signatures", summary: "Sign", threshold: 1 } },
+    });
+    wrap(<BitcoinCard account={account} canSend />);
+    await screen.findByText("cHNidP8BSIGNED");
+    expect(screen.getByText(/0\.00120000 BTC to tb1p/)).toBeTruthy();
+    expect(screen.getByText("Signed PSBT (the account's inputs)")).toBeTruthy();
+    // One built elsewhere is not listed among the account's own sends.
+    expect(screen.queryByText("Transaction 9")).toBeNull();
+    fireEvent.change(screen.getByLabelText("PSBT"), { target: { value: " cHNidP8BAAAA \n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read and propose" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toEqual({ psbt: "cHNidP8BAAAA" }));
+  });
+
   it("says what is missing on an older vault, and shows no form to who cannot propose", async () => {
     stubFetch({ [`GET ${BASE}/bitcoin`]: { status: 409, body: { error: { code: "vault_outdated", message: "Bitcoin needs vault version 17: move the account to the latest version first" } } } });
     wrap(<BitcoinCard account={account} canSend />);

@@ -1102,6 +1102,9 @@ paths:
                         state:
                           type: string
                           enum: [scheduled, signing, signed]
+                        built:
+                          type: boolean
+                          description: Built elsewhere and given as a PSBT (no outputs or fee here; read it from `bitcoin-psbts`).
                         outputs:
                           type: array
                           items:
@@ -1286,6 +1289,88 @@ paths:
                 chain_id:
                   type: integer
                   description: The chain the dApp is on; the account's first EVM chain when absent.
+      responses:
+        '202':
+          $ref: '#/components/responses/ActionCreated'
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+  /v1/accounts/{account_id}/bitcoin-psbts:
+    parameters:
+      - $ref: '#/components/parameters/AccountId'
+    get:
+      tags: [Owners]
+      operationId: listBitcoinPsbts
+      summary: List Bitcoin transactions built elsewhere (PSBT)
+      description: |
+        The transactions the owners signed from a PSBT, newest first. Once the
+        account's inputs are signed, `psbt` is a PSBT of the transaction with
+        those inputs final (BIP-174): combine it with yours if other parties'
+        inputs carry data of their own. `signed_transaction` and `txid` are set
+        when every input is the account's: the transaction is complete, broadcast
+        it yourself.
+      x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: A page of transactions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, next_cursor]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/BitcoinPsbt'
+                  next_cursor:
+                    type: [string, 'null']
+        4XX:
+          $ref: '#/components/responses/Error'
+        5XX:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Owners]
+      operationId: proposeBitcoinPsbt
+      summary: Sign a Bitcoin transaction built elsewhere (PSBT)
+      description: |
+        For a transaction an application built: a sale, a swap, one that carries
+        data, or one that other parties fund too. Give the PSBT (BIP-174, version
+        0, base64) with, for each input, the coin it spends (`witness_utxo` or
+        `non_witness_utxo`). The inputs that spend the account's native SegWit
+        coins are signed (`SIGHASH_ALL`), the others are left to their owners.
+
+        The owners' wallets show every output, what the transaction spends of the
+        account, and how many inputs are someone else's. When all inputs are the
+        account's the fee is shown and bounded (0.01 BTC); otherwise it cannot be
+        known, and the most the account can pay is shown instead.
+
+        Nothing is broadcast: read the result from `GET .../bitcoin-psbts`. Needs
+        vault version 19 (`vault_outdated`). At most 16 inputs (8 of the
+        account's) and 16 outputs; scripts without an address up to 83 bytes.
+      x-rights: [admin]
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [psbt]
+              properties:
+                title:
+                  type: string
+                  maxLength: 120
+                  description: Shown before the action's summary.
+                psbt:
+                  type: string
+                  description: The PSBT, in base64.
       responses:
         '202':
           $ref: '#/components/responses/ActionCreated'
@@ -3174,6 +3259,41 @@ components:
         bip322_witness:
           type: [string, 'null']
           description: The same without the `smp` prefix, as verifiers written before the prefix read it.
+    BitcoinPsbt:
+      type: object
+      required: [sequence, state, transaction, text, inputs, inputs_signed, psbt, signed_transaction, txid, execute_after, expires_at]
+      properties:
+        sequence:
+          type: integer
+        state:
+          type: string
+          enum: [scheduled, signing, signed]
+        transaction:
+          type: object
+          description: The transaction as the vault keeps it. An input's `value` is set for the account's own coins and null for another party's; an output has an `address` or a `script`.
+          additionalProperties: true
+        text:
+          type: string
+          description: What the owners read before approving it.
+        inputs:
+          type: integer
+          description: How many inputs are the account's.
+        inputs_signed:
+          type: integer
+        psbt:
+          type: [string, 'null']
+          description: Once signed, a PSBT (base64) of the transaction with the account's inputs final.
+        signed_transaction:
+          type: [string, 'null']
+          description: The transaction (hex), when every input is the account's.
+        txid:
+          type: [string, 'null']
+        execute_after:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
     OwnerSolanaTransaction:
       type: object
       properties:

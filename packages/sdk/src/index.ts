@@ -830,5 +830,6 @@ export { OnchainAgentClient, publicRpc, heldStatus, type HeldStatus } from "./on
 export { relayedCall, callOutcome, type DelegateRelay, type RelayOutcome } from "./meta-tx.js";
 export * from "./solana.js";
 export * from "./bitcoin.js";
+export * from "./psbt.js";
 export * from "./market.js";
 export * from "./sealed-orders.js";

@@ -2,6 +2,7 @@
 pub mod agent_quota;
 pub mod bank;
 pub mod bitcoin;
+pub mod bitcoin_built;
 pub mod bitcoin_roles;
 mod conditions;
 mod evm;

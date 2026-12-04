@@ -1,4 +1,6 @@
 import { sha256 } from "viem";
+
+import { builtTransactionText, type BitcoinBuiltTransaction } from "./psbt.js";
 import { canonicalSigner, eip712Approval, signerBorsh, solanaApprovalMessage, toBase64, toBase64Url, toHex, parseSigner, type SignRequest } from "./signers.js";
 
 /** An EIP-712 message of a known type, as the vault takes it (version 14, typed_roles.rs). */
@@ -263,6 +265,11 @@ export function ownerActionText(input: OwnerActionInClear): string {
         continue;
       }
       // A personal message reads as its text (version 15).
+      if (call.method === "submit_bitcoin_built_transactions") {
+        const built = JSON.parse(args) as { transactions: BitcoinBuiltTransaction[] };
+        for (const transaction of built.transactions) lines.push(builtTransactionText(transaction));
+        continue;
+      }
       if (call.method === "submit_bitcoin_transactions") {
         const bitcoin = JSON.parse(args) as { transactions: BitcoinTransactionRequest[] };
         for (const transaction of bitcoin.transactions) lines.push(bitcoinTransactionText(transaction));

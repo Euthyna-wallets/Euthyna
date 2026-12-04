@@ -50,6 +50,15 @@ export function BitcoinCard({ account, canSend }: { account: Account; canSend: b
       void queryClient.invalidateQueries({ queryKey: ["c-actions", account.id] });
     },
   });
+  const [psbt, setPsbt] = useState("");
+  const built = useQuery({ queryKey: ["c-bitcoin-psbts", account.id], queryFn: () => consoleApi.bitcoinPsbts(account.id), enabled: Boolean(bitcoin.data), retry: false, refetchInterval: 30_000 });
+  const signPsbt = useMutation({
+    mutationFn: () => consoleApi.proposeBitcoinPsbt(account.id, { psbt: psbt.trim() }),
+    onSuccess: () => {
+      setPsbt("");
+      void queryClient.invalidateQueries({ queryKey: ["c-actions", account.id] });
+    },
+  });
   if (!hasEvm) return null;
   const outdated = bitcoin.error instanceof Error && bitcoin.error.message.includes("vault version 17");
   const data = bitcoin.data;
@@ -109,6 +118,38 @@ export function BitcoinCard({ account, canSend }: { account: Account; canSend: b
               </b>
             </form>
           ) : null}
+          {canSend ? (
+            <form className="kl-kv" onSubmit={(event) => { event.preventDefault(); if (psbt.trim()) signPsbt.mutate(); }}>
+              <span className="kl-stack" style={{ gap: 4 }}>
+                <span>Sign a PSBT</span>
+                <span className="kl-small kl-muted">A transaction an application built: the owners read its outputs, the account signs its own coins</span>
+              </span>
+              <b className="kl-stack" style={{ gap: 6 }}>
+                <textarea aria-label="PSBT" placeholder="cHNidP8B…" rows={2} value={psbt} onChange={(event) => setPsbt(event.target.value)} spellCheck={false} />
+                <span className="kl-row"><Button size="small" type="submit" disabled={signPsbt.isPending || !psbt.trim()}>Read and propose</Button></span>
+                {signPsbt.data ? <span className="kl-small">{"Proposed: the owners sign it in Requests. "}<Link to="/requests">Open Requests</Link></span> : null}
+                <ErrorLine error={signPsbt.error} />
+              </b>
+            </form>
+          ) : null}
+          {(built.data?.data ?? []).map((item) => (
+            <div key={`p${item.sequence}`} className="kl-kv">
+              <span>{`PSBT ${item.sequence}`}</span>
+              <b className="kl-stack" style={{ gap: 4 }}>
+                <Verdict kind={item.psbt ? "pass" : "outline"}>{item.psbt ? "Signed" : `Waiting · ${item.inputs_signed}/${item.inputs}`}</Verdict>
+                <details className="kl-details">
+                  <summary>What it does</summary>
+                  <span className="kl-small" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.text}</span>
+                </details>
+                {item.psbt ? (
+                  <details className="kl-details">
+                    <summary>{item.signed_transaction ? "Signed PSBT (complete: broadcast it)" : "Signed PSBT (the account's inputs)"}</summary>
+                    <span className="kl-code" style={{ overflowWrap: "anywhere" }}>{item.psbt}</span>
+                  </details>
+                ) : null}
+              </b>
+            </div>
+          ))}
           {(messages.data?.data ?? []).filter((item) => item.kind === "bitcoin_message").map((item) => (
             <div key={`m${item.sequence}`} className="kl-kv">
               <span>{`Message ${item.sequence}`}</span>
@@ -125,7 +166,7 @@ export function BitcoinCard({ account, canSend }: { account: Account; canSend: b
               </b>
             </div>
           ))}
-          {sent.data?.data.map((tx) => (
+          {sent.data?.data.filter((tx) => !tx.built).map((tx) => (
             <div key={tx.sequence} className="kl-kv">
               <span className="kl-stack" style={{ gap: 4 }}>
                 <span>{tx.outputs.length ? `${btc(tx.outputs[0]!.value)} BTC to ${tx.outputs[0]!.address.slice(0, 10)}…` : `Transaction ${tx.sequence}`}</span>
