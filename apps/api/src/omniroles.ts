@@ -5,23 +5,15 @@ import {
   describeVaultCall,
   chainName,
   type DaoTransactionDraft,
-  councilPolicy,
-  describePolicyChange,
   formatNear,
-  hasShareholdersRole,
-  membersProposalArgs,
   MAX_BRIDGE_FEE_WEI,
   nearRecipient,
   shareRevenueCall,
   stringHash,
-  proposalArgs,
   hexOf,
   type ChainProfile,
   type RuleChange,
-  type VaultCall,
   type BankPayout,
-  COUNCIL_PERMISSIONS,
-  COUNCIL_ROLE,
 } from "@euthyna/sdk/roles";
 import bs58 from "bs58";
 import { cardAccountIdOf, SOLANA_DEVNET, solanaRpc } from "@euthyna/sdk";
@@ -85,43 +77,24 @@ export interface BankSignerDeployment {
 
 export interface OmniRolesConfig {
   nearNetwork: string;
-  daoFactoryId: string;
   /** Nomos factory: creates the vault as <slug>.<nomosId> from a published version. */
   nomosId: string;
   /** Solana RPC for the company's Solana wallet balance (devnet by default). */
   solanaRpcUrl?: string;
   /** An Esplora API for Bitcoin (the owners' sends). Absent: signed transactions are not broadcast. */
   bitcoinApiUrl?: string;
-  /** Public NEAR transaction index (FastNEAR tx API): activity read from the vault's logs. */
-  txIndexerUrl?: string;
   mpcContractId: string;
-  artifactsDir: string;
   accountParent: string;
-  daoCreateDepositYocto: string;
-  /** Funds the shares account: contract storage (~2.2 NEAR) and holder registrations. */
-  sharesDepositYocto?: string;
-  /** Revenue epoch of new shares contracts, in seconds. */
-  sharesEpochSeconds?: number;
   /** Omni Bridge API (transfer fees). Default: the testnet one. */
   omniBridgeApi?: string;
-  /** Public directory of AI companies; unset disables listing. */
-  registryId?: string | undefined;
-  /** Earlier directories, for companies whose vault comes from an earlier Nomos. */
-  previousRegistryIds?: string[] | undefined;
   /** contracts/sealed-orders; unset turns sealed orders off. */
   sealedOrdersId?: string | undefined;
-  /** The bank signer (bank-signer/) deployed on OutLayer; unset turns euro payouts off. */
-  bankSigner?: BankSignerDeployment | undefined;
-  /** NEP-141 token shared as revenue next to NEAR (for example bridged Base ETH). */
-  sharesRevenueToken?: string | null;
   baseRpcUrl: string;
   /** RPC per extra EVM chain the company wallet can act on (same address everywhere). */
   extraRpcUrls?: Record<number, string>;
   ruleDelayNs: number;
   ruleExpirationNs: number;
   operationTtlNs: number;
-  proposalPeriodNs: string;
-  proposalBondYocto: string;
 }
 
 export interface OmniRolesChain {
@@ -486,20 +459,6 @@ export class OmniRolesService {
   // Members: NEAR accounts entered by an admin before the DAO exists
   // -------------------------------------------------------------------------
 
-  /** The DAO's council members as on chain (seat recovery). */
-  async councilOf(organizationId: string): Promise<string[]> {
-    const treasury = await this.requireTreasury(organizationId);
-    const policy = await this.near.viewFunction<{ roles: Array<{ name: string; kind: unknown }> }>(treasury.daoAccountId, "get_policy", {});
-    return policy.roles.filter((role) => role.name === "council").flatMap((role) => ((role.kind as { Group?: string[] })?.Group ?? []));
-  }
-
-  /** The same for a screen: kept like the other reads of the DAO's policy, dropped by a notice. */
-  async councilShown(organizationId: string): Promise<string[]> {
-    const treasury = await this.requireTreasury(organizationId);
-    const policy = await this.view<{ roles: Array<{ name: string; kind: unknown }> }>(treasury.daoAccountId, "get_policy", {});
-    return policy.roles.filter((role) => role.name === "council").flatMap((role) => ((role.kind as { Group?: string[] })?.Group ?? []));
-  }
-
   /** The company treasury, for routes that need the vault (agents). */
   async activeTreasury(organizationId: string) {
     const treasury = await this.treasury(organizationId);
@@ -528,7 +487,9 @@ export class OmniRolesService {
   /** Where an account of this name would live: its owners' multisig and its vault. */
   accountIdsFor(name: string): { daoAccountId: string; vaultAccountId: string } {
     const slug = slugify(name);
-    const ids = { daoAccountId: `${slug}.${this.config.daoFactoryId}`, vaultAccountId: `${slug}.${this.config.nomosId}` };
+    // The vault is its own multisig: the same account under both names.
+    const vaultAccountId = `${slug}.${this.config.nomosId}`;
+    const ids = { daoAccountId: vaultAccountId, vaultAccountId };
     for (const accountId of Object.values(ids)) {
       if (accountId.length > 64) throw new OmniRolesError(400, "account_id_too_long", `${accountId} is longer than 64 characters`);
     }
@@ -575,81 +536,55 @@ export class OmniRolesService {
     // The vault's council is NEAR accounts: its owners that are, else the vault itself, whose owners act for it.
     const nearOwners = owners.filter((owner) => NEAR_ACCOUNT_ID.test(owner));
     const council = nearOwners.length ? nearOwners : [vaultAccountId];
-    const done = this.createTreasury(organizationId, name, { ...ids, council, threshold, ownerKeys: ownerWallets.map((owner) => owner.publicKey) }, row.id).catch(async (error: unknown) => {
+    const done = this.createTreasury({ vaultAccountId, council, threshold, ownerKeys: ownerWallets.map((owner) => owner.publicKey) }, row.id).catch(async (error: unknown) => {
       await this.prisma.treasury.update({ where: { id: row.id }, data: { status: "failed" } });
       throw error;
     });
     return { treasuryId: row.id, done };
   }
 
+  /**
+   * The vault, its own multisig: owned by itself, its owners these keys. Resumable: a vault left by
+   * an earlier attempt for the same name is reused; one that belongs to someone else means the name
+   * is taken.
+   */
   private async createTreasury(
-    organizationId: string,
-    daoName: string,
-    /** With `ownerKeys`, the vault is its own multisig (owners: these keys) and there is no DAO. */
-    plan: { daoAccountId: string; vaultAccountId: string; council: string[]; threshold: number; ownerKeys?: string[] },
-    /** The row an API creation already holds for this account. */
-    rowId: string | null = null,
-  ): Promise<{ daoTransaction: string; vaultTransaction: string }> {
-    const existing = await this.prisma.treasury.findUnique({
-      where: { organizationId_environment: { organizationId, environment: "uat" } },
-    });
-    if (!rowId && existing) throw new OmniRolesError(409, "treasury_exists", "this company already has a treasury");
-    const council = plan.council;
+    plan: { vaultAccountId: string; council: string[]; threshold: number; ownerKeys: string[] },
+    /** The row the API's creation holds for this account. */
+    rowId: string,
+  ): Promise<{ vaultTransaction: string }> {
     const version = await this.latestVaultVersion();
     const deposit = await this.near.viewFunction<string>(this.config.nomosId, "vault_deposit", { code_hash: version.codeHash });
+    const vaultReady = await this.ownVault(plan.vaultAccountId);
 
-    // Resumable: a DAO or vault left by an earlier attempt for the same council
-    // is reused; one that belongs to someone else means the name is taken.
-    const multisig = plan.ownerKeys !== undefined;
-    const daoReady = multisig || (await this.ownDao(plan.daoAccountId, council));
-    const vaultReady = await this.ownVault(plan.vaultAccountId, plan.daoAccountId);
-
-    // Check the relayer can pay for what is left, so a half-made company is rare.
-    const needed = (daoReady ? 0n : BigInt(this.config.daoCreateDepositYocto)) + (vaultReady ? 0n : BigInt(deposit)) + ONE_NEAR;
+    // Check the relayer can pay for what is left, so a half-made account is rare.
+    const needed = (vaultReady ? 0n : BigInt(deposit)) + ONE_NEAR;
     const relayer = this.near.relayerAccountId();
     const balance = BigInt((await this.near.getAccount(relayer).catch(() => ({ amount: "0" }))).amount);
     if (balance < needed) {
-      throw new OmniRolesError(503, "relayer_low_funds", `${relayer} needs ${formatNear(needed)} NEAR to create this company and holds ${formatNear(balance)}`);
-    }
-
-    let daoTransaction = "existing";
-    if (!daoReady) {
-      const daoArgs = {
-        config: { name: `${daoName} treasury DAO`, purpose: "Set the rules AI agents follow with company funds", metadata: "" },
-        policy: this.ownersPolicy(council, plan.threshold),
-      };
-      daoTransaction = await this.near.callFunction(
-        this.config.daoFactoryId,
-        "create",
-        { name: plan.daoAccountId.split(".")[0], args: Buffer.from(JSON.stringify(daoArgs)).toString("base64") },
-        "150000000000000",
-        this.config.daoCreateDepositYocto,
-      ).catch((error: unknown) => landedAnyway(error, () => this.ownDao(plan.daoAccountId, council)));
-      if (!(await untilFinal(() => this.ownDao(plan.daoAccountId, council)))) {
-        throw new OmniRolesError(500, "dao_not_created", `${this.config.daoFactoryId} did not create ${plan.daoAccountId} (transaction ${daoTransaction})`);
-      }
+      throw new OmniRolesError(503, "relayer_low_funds", `${relayer} needs ${formatNear(needed)} NEAR to create this account and holds ${formatNear(balance)}`);
     }
 
     let vaultTransaction = "existing";
     if (!vaultReady) {
       const initArgs = {
-        client_id: plan.daoAccountId.split(".")[0],
-        owner_id: plan.daoAccountId,
+        client_id: plan.vaultAccountId.split(".")[0],
+        owner_id: plan.vaultAccountId,
         mpc_contract_id: this.config.mpcContractId,
         policy_version: 1,
         registry_version: 1,
         operation_ttl_ns: this.config.operationTtlNs,
         rule_delay_ns: this.config.ruleDelayNs,
         rule_expiration_ns: this.config.ruleExpirationNs,
-        council,
+        council: plan.council,
         // The vault maps chains and finality by network: on mainnet it must be told so (its default is testnet).
         settlement_config: SERVER_NET === "mainnet"
           ? { cancel_after_ns: "3600000000000", unconfirmed_after_ns: "21600000000000", foreign_tx_domain_id: 3, mainnet: true }
           : null,
-        ...(multisig ? { owners: { owners: plan.ownerKeys, threshold: plan.threshold } } : {}),
+        owners: { owners: plan.ownerKeys, threshold: plan.threshold },
       };
-      // Nomos creates the vault with no access key, owned by the DAO, from the
-      // version pinned here; only the DAO can later move it to another version.
+      // Nomos creates the vault with no access key, owned by itself, from the version pinned here;
+      // only its owners can later move it to another version.
       vaultTransaction = await this.near.callFunction(
         this.config.nomosId,
         "create_vault",
@@ -660,71 +595,26 @@ export class OmniRolesService {
         },
         "300000000000000",
         deposit,
-      ).catch((error: unknown) => landedAnyway(error, () => this.ownVault(plan.vaultAccountId, plan.daoAccountId)));
-      if (!(await untilFinal(() => this.ownVault(plan.vaultAccountId, plan.daoAccountId)))) {
-        throw new OmniRolesError(500, "vault_not_created", `${this.config.nomosId} did not create ${plan.vaultAccountId} (transaction ${vaultTransaction}); the DAO is kept, try again`);
+      ).catch((error: unknown) => landedAnyway(error, () => this.ownVault(plan.vaultAccountId)));
+      if (!(await untilFinal(() => this.ownVault(plan.vaultAccountId)))) {
+        throw new OmniRolesError(500, "vault_not_created", `${this.config.nomosId} did not create ${plan.vaultAccountId} (transaction ${vaultTransaction}); try again`);
       }
     }
-    if (rowId) {
-      await this.prisma.treasury.update({ where: { id: rowId }, data: { vaultWasmSha256: version.sha256, status: "wallet_pending" } });
-    } else {
-      await this.prisma.treasury.create({
-        data: {
-          organizationId,
-          environment: "uat",
-          nearNetwork: this.config.nearNetwork,
-          baseChainId: PROFILE.chainId,
-          daoAccountId: plan.daoAccountId,
-          vaultAccountId: plan.vaultAccountId,
-          vaultWasmSha256: version.sha256,
-          status: "wallet_pending",
-        },
-      });
-    }
-    return { daoTransaction, vaultTransaction };
+    await this.prisma.treasury.update({ where: { id: rowId }, data: { vaultWasmSha256: version.sha256, status: "wallet_pending" } });
+    return { vaultTransaction };
   }
 
-  /** True when `daoAccountId` exists and is governed by exactly this council; throws if it is someone else's. */
-  private async ownDao(daoAccountId: string, council: string[]): Promise<boolean> {
-    if (!(await this.accountExists(daoAccountId))) return false;
-    const policy = await this.near.viewFunction<{ roles: Array<{ kind: unknown }> }>(daoAccountId, "get_policy").catch(() => null);
-    const members = (policy?.roles ?? []).flatMap((role) => ((role.kind as { Group?: string[] })?.Group ?? [])).sort();
-    if (members.join(",") !== [...council].sort().join(",")) {
-      throw new OmniRolesError(409, "account_taken", `${daoAccountId} already exists with other members; choose another company name`);
-    }
-    return true;
-  }
-
-  /** True when the vault exists, is owned by this DAO and was made by Nomos; throws if it is someone else's. */
-  private async ownVault(vaultAccountId: string, daoAccountId: string): Promise<boolean> {
+  /** True when the vault exists, is owned by itself and was made by Nomos; throws if it is someone else's. */
+  private async ownVault(vaultAccountId: string): Promise<boolean> {
     if (!(await this.accountExists(vaultAccountId))) return false;
     const [owner, source] = await Promise.all([
       this.near.viewFunction<string>(vaultAccountId, "owner_id").catch(() => null),
       this.near.viewFunction<string>(vaultAccountId, "code_source").catch(() => null),
     ]);
-    if (owner !== daoAccountId || source !== this.config.nomosId) {
+    if (owner !== vaultAccountId || source !== this.config.nomosId) {
       throw new OmniRolesError(409, "account_taken", `${vaultAccountId} already exists and is not this company's vault; choose another company name`);
     }
     return true;
-  }
-
-  /** The owners' multisig: one group, every owner may propose and approve, `threshold` of them decide. */
-  private ownersPolicy(owners: string[], threshold: number) {
-    return {
-      roles: [{ name: COUNCIL_ROLE, kind: { Group: owners }, permissions: [...COUNCIL_PERMISSIONS], vote_policy: {} }],
-      default_vote_policy: { weight_kind: "RoleWeight", quorum: "0", threshold: String(threshold) },
-      proposal_bond: this.config.proposalBondYocto,
-      proposal_period: this.config.proposalPeriodNs,
-      bounty_bond: this.config.proposalBondYocto,
-      bounty_forgiveness_period: this.config.proposalPeriodNs,
-    };
-  }
-
-  private daoPolicy(plan: { council: Array<{ nearAccountId: string }> }, options: { shareholders?: boolean } = {}) {
-    return councilPolicy(plan.council.map((member) => member.nearAccountId), {
-      proposalBond: this.config.proposalBondYocto,
-      proposalPeriodNs: this.config.proposalPeriodNs,
-    }, options);
   }
 
   // -------------------------------------------------------------------------
@@ -854,57 +744,6 @@ export class OmniRolesService {
   async suppliers(organizationId: string) {
     const treasury = await this.requireTreasury(organizationId);
     return { entries: await this.near.viewFunction<Array<{ address: number[]; label: string }>>(treasury.vaultAccountId, "get_address_list", { list: "suppliers" }) };
-  }
-
-  /**
-   * Change who votes. Two proposals, voted together: the DAO policy (members
-   * and the two-thirds threshold, applies on approval) and the vault's security
-   * council (who can veto and pause, applies after the veto window).
-   */
-  async membersProposals(organizationId: string, nextMembers: string[]) {
-    const treasury = await this.requireTreasury(organizationId);
-    const members = nextMembers.map((member) => member.trim().toLowerCase());
-    for (const accountId of members) {
-      if (!NEAR_ACCOUNT_ID.test(accountId)) throw new OmniRolesError(400, "invalid_account", `${accountId} is not a NEAR account id`);
-      if (!(await this.accountExists(accountId))) throw new OmniRolesError(422, "account_not_found", `${accountId} does not exist on NEAR ${this.config.nearNetwork}`);
-    }
-    let policy: ReturnType<typeof councilPolicy>;
-    const current = await this.near.viewFunction<{ roles: Parameters<typeof hasShareholdersRole>[0]["roles"] }>(treasury.daoAccountId, "get_policy", {});
-    try {
-      policy = this.daoPolicy({ council: members.map((nearAccountId) => ({ nearAccountId })) }, { shareholders: hasShareholdersRole(current) });
-    } catch (error) {
-      throw new OmniRolesError(400, "invalid_members", error instanceof Error ? error.message : String(error));
-    }
-    const title = `Change members: ${members.join(", ")}`;
-    const policyDraft = {
-      receiverId: treasury.daoAccountId,
-      args: membersProposalArgs(policy, title),
-      deposit: this.config.proposalBondYocto,
-      title,
-      summary: [describePolicyChange({ ChangePolicy: { policy } })!].map(({ title: heading, details }) => ({ title: heading, details })),
-    };
-    const councilDraft = await this.proposal(treasury, "Update the security council", [
-      { method: "queue_rule_change", change: { SetCouncil: { members } } },
-    ]);
-    return { proposals: [policyDraft, councilDraft] };
-  }
-
-  private async proposal(
-    treasury: { daoAccountId: string; vaultAccountId: string },
-    title: string,
-    calls: VaultCall[],
-    labels: Record<string, string> = {},
-  ) {
-    const args = proposalArgs(treasury.vaultAccountId, title, calls);
-    const changes = calls.flatMap((call) => (call.method === "queue_rule_change" ? [call.change] : []));
-    const context = { profile: PROFILE, labels, budgets: budgetsOf(changes, PROFILE) };
-    return {
-      receiverId: treasury.daoAccountId,
-      args,
-      deposit: this.config.proposalBondYocto,
-      title,
-      summary: calls.map((call) => describeVaultCall(call, context)),
-    };
   }
 
   /**
@@ -1587,17 +1426,6 @@ export class OmniRolesService {
     this.noticedAt.set(treasury.vaultAccountId, Date.now());
     this.ruleFacts.delete(treasury.vaultAccountId);
     this.publishNotice(treasury.vaultAccountId, "vote");
-  }
-
-  /**
-   * Someone who is not a member of the company asked for one of its seats (the recovery page):
-   * its founders' screens read again. False when no company has this DAO.
-   */
-  async recoveryRequested(daoAccountId: string): Promise<boolean> {
-    const treasury = await this.prisma.treasury.findFirst({ where: { daoAccountId, status: "active" }, select: { vaultAccountId: true } });
-    if (!treasury) return false;
-    this.publishNotice(treasury.vaultAccountId, "recovery");
-    return true;
   }
 
   /** An agent acted on its vault (a payment, a call, a payout): the jobs of both processes read it now. */

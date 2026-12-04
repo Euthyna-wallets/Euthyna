@@ -152,19 +152,9 @@ describe("an account becomes active", () => {
   };
   const wallet = [{ network: "eip155:84532", chain_id: 84532, address: "0x0000000000000000000000000000000000000001" }];
 
-  it("once a wallet is derived and the vault is as it must be", async () => {
+  it("never for an account whose owners are a DAO", async () => {
     const { db: store, updates } = db();
-    expect(await apiAccountPromoter(store, sound)(row, wallet)).toBe("active");
-    expect(updates).toHaveLength(1);
-  });
-
-  it("not before, nor with a key left, another owner, another council or code not published", async () => {
-    const { db: store, updates } = db();
-    expect(await apiAccountPromoter(store, sound)(row, [{ ...wallet[0]!, address: null }])).toBe("wallet_pending");
-    expect(await apiAccountPromoter(store, { ...sound, accessKeys: async () => [{}] })(row, wallet)).toBe("wallet_pending");
-    expect(await apiAccountPromoter(store, { ...sound, publishedVault: async () => false })(row, wallet)).toBe("wallet_pending");
-    expect(await apiAccountPromoter(store, { ...sound, view: async <T,>(a: string, m: string) => (m === "council" ? ["x.testnet"] : await sound.view<T>(a, m)) as T })(row, wallet)).toBe("wallet_pending");
-    expect(await apiAccountPromoter(store, { ...sound, view: async <T,>(a: string, m: string) => (m === "owner_id" ? "else.testnet" : await sound.view<T>(a, m)) as T })(row, wallet)).toBe("wallet_pending");
+    expect(await apiAccountPromoter(store, sound)(row, wallet)).toBe("wallet_pending");
     expect(updates).toHaveLength(0);
   });
 

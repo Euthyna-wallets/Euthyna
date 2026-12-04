@@ -29,7 +29,7 @@ function service(options: { legacy?: boolean; existing?: unknown[]; balances?: R
       throw new Error(`unexpected view ${method}`);
     }),
   } as unknown as NearClient;
-  const config = { proposalBondYocto: "1", proposalPeriodNs: "1" } as OmniRolesConfig;
+  const config = {} as OmniRolesConfig;
   return new OmniRolesService(prisma, near, config);
 }
 

@@ -34,7 +34,7 @@ describe("vault upgrades", () => {
         return "tx";
       }),
     } as unknown as NearClient;
-    const config = { nomosId: NOMOS, proposalBondYocto: "100000000000000000000000", proposalPeriodNs: "604800000000000" } as OmniRolesConfig;
+    const config = { nomosId: NOMOS } as OmniRolesConfig;
     return { service: new OmniRolesService(prisma, near, config), transfers };
   }
 

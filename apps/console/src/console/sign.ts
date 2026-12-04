@@ -61,7 +61,7 @@ export async function signOwnerAction(action: Action, sign = signNearMessage, re
   if (kind !== "near") {
     const owner = await currentSigner(kind);
     const found = action.payloads.find((item) => item.owner_id === owner);
-    if (!found || found.kind === "delegate") throw new Error(`${owner} is not an owner of this account, or it has signed already.`);
+    if (!found) throw new Error(`${owner} is not an owner of this account, or it has signed already.`);
     const { owner_id: _owner, ...request } = found;
     checkRequest(action, owner, request as SignRequest);
     const asked = request as SignRequest;

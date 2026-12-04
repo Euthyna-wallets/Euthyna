@@ -406,30 +406,16 @@ export function apiAccountPromoter(
   return async (row: { id: string; status: string; daoAccountId: string; vaultAccountId: string }, wallets: VaultWallet[] | null): Promise<string> => {
     if (!wallets?.some((wallet) => wallet.address)) return row.status;
     try {
-      if (row.daoAccountId === row.vaultAccountId) {
-        // The vault is its own multisig: owned by itself, holding its owners, with no key.
-        const [owner, vaultKeys, owners, published] = await Promise.all([
-          reads.view<string>(row.vaultAccountId, "owner_id", {}),
-          reads.accessKeys(row.vaultAccountId),
-          reads.view<{ owners: string[]; threshold: number } | null>(row.vaultAccountId, "get_owners", {}),
-          reads.publishedVault(row.vaultAccountId),
-        ]);
-        if (!(owner === row.vaultAccountId && vaultKeys.length === 0 && owners && owners.owners.length > 0 && published)) return row.status;
-      } else {
-        const [owner, vaultKeys, daoKeys, council, policy, published] = await Promise.all([
-          reads.view<string>(row.vaultAccountId, "owner_id", {}),
-          reads.accessKeys(row.vaultAccountId),
-          reads.accessKeys(row.daoAccountId),
-          reads.view<string[]>(row.vaultAccountId, "council", {}),
-          reads.view<{ roles: { kind: unknown }[] }>(row.daoAccountId, "get_policy", {}),
-          reads.publishedVault(row.vaultAccountId),
-        ]);
-        const owners = policy.roles.flatMap((role) => (role.kind as { Group?: string[] } | null)?.Group ?? []).sort();
-        // As the console checks a new company: its vault, its owners, no key anywhere.
-        const sound = owner === row.daoAccountId && vaultKeys.length === 0 && daoKeys.length === 0 && published &&
-          [...council].sort().join(",") === owners.join(",");
-        if (!sound) return row.status;
-      }
+      // Only an account whose vault is its own multisig becomes active: owned by itself, holding
+      // its owners, with no key. One owned by a DAO stays as it is.
+      if (row.daoAccountId !== row.vaultAccountId) return row.status;
+      const [owner, vaultKeys, owners, published] = await Promise.all([
+        reads.view<string>(row.vaultAccountId, "owner_id", {}),
+        reads.accessKeys(row.vaultAccountId),
+        reads.view<{ owners: string[]; threshold: number } | null>(row.vaultAccountId, "get_owners", {}),
+        reads.publishedVault(row.vaultAccountId),
+      ]);
+      if (!(owner === row.vaultAccountId && vaultKeys.length === 0 && owners && owners.owners.length > 0 && published)) return row.status;
     } catch {
       return row.status;
     }

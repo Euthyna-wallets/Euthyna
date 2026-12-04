@@ -53,7 +53,6 @@ export type Action = {
   multisig: string;
   proposal_id: number | null;
   payloads: Array<
-    | { owner_id: string; kind: "delegate"; receiver_id: string; actions: Array<{ method_name: string; args: unknown; gas: string; deposit: string }> }
     | { owner_id: string; kind: "message"; message: string; recipient: string; nonce: string }
     | ({ owner_id: string } & Exclude<SignRequest, { kind: "message" }>)
   >;

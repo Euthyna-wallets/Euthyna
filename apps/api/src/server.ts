@@ -8,7 +8,6 @@ import { CHAINS } from "./public-api/networks.js";
 import { OwnerActions } from "./public-api/owner-actions.js";
 import { PublicAgents } from "./public-api/agents.js";
 import { AccountCreation, apiAccountPromoter, vaultWalletReader } from "./public-api/account-creation.js";
-import { relayAction } from "./market/cheque.js";
 import { PrismaOperations } from "./public-api/operations.js";
 import { WebhookKeys, WebhookService } from "./public-api/webhooks.js";
 import { PrismaIdempotency } from "./public-api/idempotency.js";
@@ -41,7 +40,6 @@ import { describeDaoTransactions } from "@euthyna/sdk/roles";
 import { esploraApi } from "./bitcoin.js";
 import { BASE_PROFILE, ETHEREUM_CHAIN_ID } from "./evm-chains.js";
 import { vaultNotices } from "./vault-notices.js";
-import { TtlCache } from "./ttl-cache.js";
 import { chequeChain, finalTransaction, NearChequeRelayer, storageRegistered } from "./market/near-market.js";
 import { MarketService } from "./market/service.js";
 import { NearRpc } from "./rob/near-tx.js";
@@ -51,7 +49,6 @@ import { dkimKeys } from "./recovery/email.js";
 import { InboundRecovery } from "./recovery/inbound.js";
 import { DkimKeepers } from "./recovery/keepers.js";
 import { proveEmail } from "./recovery/prover.js";
-import { RecoveryService } from "./recovery/service.js";
 import { NoahClient } from "./bank/noah.js";
 import { AgentGasKeeper } from "./agent-gas.js";
 
@@ -103,22 +100,12 @@ const bankSigner = env.BANK_SIGNER_URL && env.BANK_SIGNER_HASH && env.BANK_SIGNE
   : undefined;
 const omniroles = new OmniRolesService(prisma, near, {
   nearNetwork: env.NEAR_NETWORK_ID,
-  daoFactoryId: env.DAO_FACTORY_ID,
   nomosId: env.NOMOS_ID,
   solanaRpcUrl: solanaEndpoints(env).join(","),
   bitcoinApiUrl: env.BITCOIN_API_URL,
-  txIndexerUrl: env.NEAR_TX_INDEXER_URL ?? (env.NEAR_NETWORK_ID === "mainnet" ? "https://tx.main.fastnear.com" : "https://tx.test.fastnear.com"),
   mpcContractId: env.MPC_CONTRACT_ID,
-  artifactsDir: env.CONTRACT_ARTIFACTS_DIR,
   accountParent: env.NEAR_ACCOUNT_PARENT,
-  daoCreateDepositYocto: env.DAO_CREATE_DEPOSIT_YOCTO,
-  sharesDepositYocto: env.OMNIROLES_SHARES_DEPOSIT_YOCTO,
-  sharesEpochSeconds: env.OMNIROLES_SHARES_EPOCH_SECONDS ?? (env.NEAR_NETWORK_ID === "testnet" ? 3600 : 7 * 24 * 3600),
-  sharesRevenueToken: env.OMNIROLES_SHARES_REVENUE_TOKEN || null,
   omniBridgeApi: env.OMNI_BRIDGE_API_URL,
-  registryId: env.OMNIROLES_REGISTRY_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "euthyna-directory.testnet" : undefined),
-  bankSigner,
-  previousRegistryIds: (env.OMNIROLES_PREVIOUS_REGISTRY_IDS ?? (env.NEAR_NETWORK_ID === "testnet" ? "atlantis-registry.testnet" : "")).split(",").map((id) => id.trim()).filter(Boolean),
   sealedOrdersId: env.SEALED_ORDERS_ACCOUNT_ID,
   baseRpcUrl: env.BASE_SEPOLIA_RPC_URL,
   extraRpcUrls: {
@@ -132,8 +119,6 @@ const omniroles = new OmniRolesService(prisma, near, {
   ruleDelayNs: env.OMNIROLES_RULE_DELAY_SECONDS * 1_000_000_000,
   ruleExpirationNs: (env.OMNIROLES_RULE_DELAY_SECONDS + 7 * 86_400) * 1_000_000_000,
   operationTtlNs: 600_000_000_000,
-  proposalPeriodNs: "604800000000000",
-  proposalBondYocto: env.OMNIROLES_PROPOSAL_BOND_YOCTO,
 });
 // Rule changes activate by themselves once their veto window has passed.
 // The job reads each vault only when it is due (see activateAllReadyRules); a pass never overlaps the last one.
@@ -141,14 +126,8 @@ setInterval(() => void omniroles.activateAllReadyRules().catch((error: unknown) 
 // Vault notices: a vote, an agent's call, a rule run here or a payment the worker settled wakes the
 // vault concerned at once, in this process and in the worker; the timed read of every vault is an
 // hourly net (vault-notices.ts).
-const recoveryReads = new TtlCache();
 const notices = vaultNotices(env, prisma);
 if (notices) {
-  // Now, and again once the transaction behind the notice is final.
-  notices.subscribe(() => {
-    recoveryReads.clear("list:");
-    for (const delay of [3_000, 7_000, 15_000]) setTimeout(() => recoveryReads.clear("list:"), delay).unref();
-  });
   notices.subscribe((vault, reason) => omniroles.notice(vault, reason));
   omniroles.withNotices(() => true, (vault, reason) => notices.publish(vault, reason));
 }
@@ -214,25 +193,8 @@ if (rob) {
   scheduleRugOClock(attachRugOClock(rob, { store: prisma, llm: rugOClockLlm(env) }));
 }
 
-// Founder seat recovery: ZK Email proofs, verified by the recovery contract on NEAR; the
-// members' vote changes the seat. Here only the reads, the DKIM records and the vote drafts.
 const testDkimKeys = env.NEAR_NETWORK_ID === "testnet" && env.RECOVERY_TEST_DKIM_KEYS
   ? JSON.parse(env.RECOVERY_TEST_DKIM_KEYS) as Record<string, string>
-  : undefined;
-const recoveryContractId = env.RECOVERY_CONTRACT_ID ?? (env.NEAR_NETWORK_ID === "testnet" ? "euthyna-recovery-v6.testnet" : undefined);
-const recovery = recoveryContractId
-  ? new RecoveryService({
-    contractId: recoveryContractId,
-    // The recovery card is on pages that poll every 20 s. The contract's delay is a constant; the
-    // lists are kept a minute and dropped when something happens on a company: a member's transaction,
-    // or a seat asked for from the recovery page, which says so (POST /v1/recovery/requested).
-    view: (method, args) => recoveryReads.get(`${method === "delay_seconds" ? "constant" : "list"}:${method}:${JSON.stringify(args)}`, method === "delay_seconds" ? 3_600_000 : 60_000, () => near.viewFunction(recoveryContractId, method, args)),
-    daoOf: async (organizationId) => (await omniroles.activeTreasury(organizationId))?.daoAccountId ?? null,
-    councilOf: (organizationId) => omniroles.councilOf(organizationId),
-    councilShown: (organizationId) => omniroles.councilShown(organizationId),
-    forgetLists: () => recoveryReads.clear("list:"),
-    membersProposals: (organizationId, members) => omniroles.membersProposals(organizationId, members),
-  }, dkimKeys({ testKeys: testDkimKeys }))
   : undefined;
 
 // The company's euro account (Noah): deposits on its IBAN settle into the company wallet only.
@@ -260,9 +222,6 @@ const ownerActions = new OwnerActions(prisma, {
   },
   accessKey: (account, publicKey) => ownerReads.accessKey(account, publicKey),
   blockHeight: () => ownerReads.blockHeight(),
-  async relay(senderId, signedDelegate) {
-    return relayOutcome(await near.relayDelegate(senderId, relayAction(signedDelegate)));
-  },
   async act(vault, args) {
     return relayOutcome(await near.relayCall(vault, "owner_act", args, 300_000_000_000_000n));
   },
@@ -406,7 +365,6 @@ const app = createApp({
   rob,
   publicBaseUrl: env.PUBLIC_API_URL ?? env.BETTER_AUTH_URL,
   marketTrustProxy: env.MARKET_TRUST_PROXY,
-  recovery,
   mailboxRecovery,
   agentGasKeeper: BigInt(env.NEAR_AGENT_TOPUP_BELOW_YOCTO) > 0n
     ? new AgentGasKeeper(near, {
