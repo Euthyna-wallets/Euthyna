@@ -842,7 +842,7 @@ paths:
                     properties:
                       network:
                         type: string
-                        description: CAIP-2, `eip155:<chain id>`.
+                        description: CAIP-2 (`eip155:<chain id>`) or the chain's name (`base`, `arbitrum`).
                         example: eip155:84532
                       to:
                         type: string
@@ -1680,6 +1680,8 @@ paths:
       operationId: getAction
       summary: An action, its payloads to sign and its signatures so far
       x-rights: [read]
+      parameters:
+        - $ref: '#/components/parameters/Wait'
       responses:
         '200':
           description: The action
@@ -2548,6 +2550,8 @@ paths:
       security:
         - agentKey: []
         - integratorKey: []
+      parameters:
+        - $ref: '#/components/parameters/Wait'
       responses:
         '200':
           description: The operation
@@ -3083,6 +3087,18 @@ components:
       description: An agent's key, as Euthyna gives it when the agent is paired. It reaches only the operations that name it.
 
   parameters:
+    Wait:
+      name: wait
+      in: query
+      required: false
+      description: |
+        Seconds to wait (1 to 25) for the resource to reach a final status
+        before answering. The answer is the resource as it is then, final or
+        not: ask again while it is not. Without it, the answer is immediate.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 25
     AccountId:
       name: account_id
       in: path

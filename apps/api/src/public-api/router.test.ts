@@ -464,6 +464,10 @@ describe("public API v1", () => {
     expect(drafted.at(-1)).toMatchObject({ transactions: [{ chainId: 84532, to: transaction.to, value: "16", data: "0xa9059cbb" }] });
     expect(actions.created.at(-1)).toMatchObject({ kind: "account.transactions", summary: "Uniswap: Call 0x1111…1111 on Base Sepolia", calls: [{ method: "submit_transactions", transactions: [{ chainId: 84532, value: "16" }] }] });
     expect((await call("/accounts/zz/transactions", { method: "POST", key: admin, body: JSON.stringify({ transactions: [transaction] }), headers: { "idempotency-key": "tx-000005" } })).status).toBe(404);
+    // The chain by its name, as everywhere else in the API; a chain that is not an EVM one is refused.
+    expect((await send(admin, "tx-000006", { transactions: [{ ...transaction, network: "base" }] })).status).toBe(202);
+    expect(drafted.at(-1)).toMatchObject({ transactions: [{ chainId: 84532 }] });
+    expect((await send(admin, "tx-000007", { transactions: [{ ...transaction, network: "solana" }] })).status).toBe(400);
   });
 
   it("proposes a dApp's Solana transaction, paid and signed by the account's Solana address alone", async () => {
@@ -1039,6 +1043,12 @@ describe("operations", () => {
     expect(list.data[1]!.refusal).toBe("nonce too low");
     expect((await call(`/operations/${"aa".repeat(32)}`, { key: reader })).status).toBe(200);
     expect((await call(`/operations/${"cc".repeat(32)}`, { key: reader })).status).toBe(404);
+    // `wait` answers at once for an operation that is over, and is bounded.
+    const started = Date.now();
+    expect((await call(`/operations/${"aa".repeat(32)}?wait=25`, { key: reader })).status).toBe(200);
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect((await call(`/operations/${"aa".repeat(32)}?wait=26`, { key: reader })).status).toBe(400);
+    expect((await call(`/operations/${"aa".repeat(32)}?wait=soon`, { key: reader })).status).toBe(400);
   });
 
   it("never shows a state it does not know as a success", () => {
