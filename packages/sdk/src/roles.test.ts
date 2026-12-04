@@ -514,3 +514,12 @@ describe("EVM signatures block", () => {
     expect(compileRole({ name: "pay", members: [], blocks: [{ kind: "wrap", amount: "1", budget: { amount: "1", periodDays: 1 } } as never] }, BASE_SEPOLIA).some((change) => "SetTypedDataPermission" in change)).toBe(false);
   });
 });
+
+describe("a chain's settlement, set by the owners", () => {
+  it("is described to the owners with MPC's name for the chain and the finality", () => {
+    const set = describeChange({ SetEvmSettlement: { chain_id: 42161, settlement: { name: "Arbitrum", tag: 7, finality: "Finalized" } } }, {} as never);
+    expect(set.title).toBe("Settle transactions on Arbitrum One on NEAR MPC's proof");
+    expect(set.details).toEqual(['NEAR MPC reads Arbitrum One as its chain "Arbitrum" (number 7), at finalized blocks']);
+    expect(describeChange({ SetEvmSettlement: { chain_id: 42161, settlement: null } }, {} as never).title).toBe("Settle on Arbitrum One as every vault does");
+  });
+});

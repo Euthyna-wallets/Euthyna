@@ -148,7 +148,7 @@ fn proof_args(v: &Vault, id: OperationId, cancel: bool) -> ([u8; 32], [u8; 32]) 
     let tx_hash = env::keccak256_array(raw);
     (
         tx_hash,
-        foreign::payload_hash(6, tx_hash, [9; 32], foreign::evm_finality(false).1),
+        foreign::payload_hash(6, tx_hash, [9; 32], foreign::Finality::Safe.byte()),
     )
 }
 fn verify(v: &mut Vault, id: OperationId, cancel: bool, valid: bool) {

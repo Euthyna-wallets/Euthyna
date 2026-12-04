@@ -533,6 +533,13 @@ pub enum RuleChange {
         role: String,
         permissions: Vec<crate::bitcoin_roles::BitcoinPermission>,
     },
+    /// How the vault settles on an EVM chain (the chain as NEAR MPC attests it), so that a chain
+    /// MPC comes to attest needs no new version of the vault. None: back to what every vault
+    /// knows of that chain.
+    SetEvmSettlement {
+        chain_id: u64,
+        settlement: Option<crate::foreign::EvmSettlement>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

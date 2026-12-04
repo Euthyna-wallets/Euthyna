@@ -50,31 +50,116 @@ pub struct VerifyResponse {
     pub payload_hash: String,
     pub signature: MpcSignatureResponse,
 }
-pub(crate) fn chain(chain_id: u64, mainnet: bool) -> (&'static str, u8) {
-    match (mainnet, chain_id) {
-        (false, 84532) | (true, 8453) => ("Base", 6),
-        (false, 421614) | (true, 42161) => ("Arbitrum", 7),
-        (false, 97) | (true, 56) => ("Bnb", 5),
-        (false, 80002) | (true, 137) => ("Polygon", 8),
-        (false, 43113) | (true, 43114) => ("Avalanche", 13),
-        _ => env::panic_str("ERR_FOREIGN_CHAIN_UNAVAILABLE"),
+/// How final a block must be before NEAR MPC attests it, as MPC names it and writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub enum Finality {
+    Latest,
+    Safe,
+    Finalized,
+}
+impl Finality {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Finality::Latest => "Latest",
+            Finality::Safe => "Safe",
+            Finality::Finalized => "Finalized",
+        }
+    }
+    pub(crate) fn byte(self) -> u8 {
+        match self {
+            Finality::Latest => 0,
+            Finality::Safe => 1,
+            Finality::Finalized => 2,
+        }
     }
 }
-/// An EVM chain NEAR MPC attests transactions of (testnet or mainnet id).
-pub(crate) fn attestable(chain_id: u64) -> bool {
-    matches!(
-        chain_id,
-        84532 | 8453 | 421614 | 42161 | 97 | 56 | 80002 | 137 | 43113 | 43114
-    )
+
+/// How the vault settles on an EVM chain: the chain as NEAR MPC knows it (`ForeignChainRpcRequest`
+/// in near/mpc: its name in a request, its number in the signed payload) and the finality asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[near(serializers = [borsh, json])]
+pub struct EvmSettlement {
+    pub name: String,
+    pub tag: u8,
+    pub finality: Finality,
 }
-/// How final a foreign block must be before NEAR MPC attests it: `Finalized` on mainnet (the L1
-/// block is final); `Safe` on testnet (the L2 block is posted on L1: minutes instead of the hour
-/// or more Base Sepolia's finalized head can trail). Name for the request, byte for the payload.
-pub(crate) fn evm_finality(mainnet: bool) -> (&'static str, u8) {
-    if mainnet {
-        ("Finalized", 2)
+
+const KEY_SETTLEMENT: &[u8] = b"evm:s:";
+fn settlement_key(chain_id: u64) -> Vec<u8> {
+    [KEY_SETTLEMENT, &chain_id.to_le_bytes()].concat()
+}
+
+/// The chains every vault knows without being told: those NEAR MPC attests on both of its
+/// contracts (`get_available_foreign_chains`, read on 4 December 2026), each attestation checked
+/// with this encoding on its test network. `Finalized` on mainnet. On testnet `Safe` (minutes
+/// instead of the hour or more a finalized head can trail), but for Polygon, whose test network
+/// has no safe block.
+fn built_in(chain_id: u64, mainnet: bool) -> Option<EvmSettlement> {
+    let (name, tag) = match (mainnet, chain_id) {
+        (false, 11124) | (true, 2741) => ("Abstract", 0),
+        (false, 97) | (true, 56) => ("Bnb", 5),
+        (false, 84532) | (true, 8453) => ("Base", 6),
+        (false, 421614) | (true, 42161) => ("Arbitrum", 7),
+        (false, 80002) | (true, 137) => ("Polygon", 8),
+        (false, 998) | (true, 999) => ("HyperEvm", 9),
+        (false, 43113) | (true, 43114) => ("Avalanche", 13),
+        _ => return None,
+    };
+    let finality = if mainnet || chain_id == 80002 {
+        Finality::Finalized
     } else {
-        ("Safe", 1)
+        Finality::Safe
+    };
+    Some(EvmSettlement {
+        name: name.to_owned(),
+        tag,
+        finality,
+    })
+}
+
+/// How this vault settles on `chain_id`: what its owners set for it, else what every vault knows.
+/// Nothing: NEAR MPC does not attest the chain for this vault (it settles on the attester's word).
+pub(crate) fn settlement(chain_id: u64, mainnet: bool) -> Option<EvmSettlement> {
+    env::storage_read(&settlement_key(chain_id))
+        .map(|bytes| {
+            borsh::from_slice(&bytes).unwrap_or_else(|_| env::panic_str("ERR_SETTLEMENT_STATE"))
+        })
+        .or_else(|| built_in(chain_id, mainnet))
+}
+
+/// Whether NEAR MPC attests `chain_id` for this vault, on either network.
+pub(crate) fn attestable(chain_id: u64) -> bool {
+    settlement(chain_id, true).is_some() || built_in(chain_id, false).is_some()
+}
+
+/// The owners' rule for a chain (`SetEvmSettlement`); none takes it back to what every vault knows.
+pub(crate) fn store_settlement(chain_id: u64, settlement: Option<&EvmSettlement>) {
+    match settlement {
+        Some(settlement) => {
+            env::storage_write(
+                &settlement_key(chain_id),
+                &borsh::to_vec(settlement).unwrap(),
+            );
+        }
+        None => {
+            env::storage_remove(&settlement_key(chain_id));
+        }
+    }
+}
+
+pub(crate) fn validate_settlement(chain_id: u64, settlement: Option<&EvmSettlement>) {
+    require!(chain_id > 0, "ERR_CHAIN_ID");
+    if let Some(settlement) = settlement {
+        require!(
+            !settlement.name.is_empty()
+                && settlement.name.len() <= 32
+                && settlement
+                    .name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric()),
+            "ERR_SETTLEMENT_NAME"
+        );
     }
 }
 pub(crate) fn payload_hash(tag: u8, tx: [u8; 32], block: [u8; 32], finality: u8) -> [u8; 32] {
@@ -96,6 +181,10 @@ impl Vault {
     }
     pub fn get_settlement_config(&self) -> SettlementConfig {
         self.settlement_config.clone()
+    }
+    /// How this vault settles on an EVM chain; nothing when NEAR MPC does not attest it here.
+    pub fn get_evm_settlement(&self, chain_id: u64) -> Option<EvmSettlement> {
+        settlement(chain_id, self.settlement_config.mainnet)
     }
     /// Block hash is an untrusted hint bound into the request verified by MPC.
     pub fn settle(&mut self, op_id: OperationId, block_hash: [u8; 32]) -> Promise {
@@ -126,7 +215,10 @@ impl Vault {
             "ERR_NOT_POSSIBLY_SIGNED"
         );
         // Where MPC can attest, its proof is the only way.
-        require!(!attestable(op.request.chain_id), "ERR_USE_SETTLE");
+        require!(
+            settlement(op.request.chain_id, self.settlement_config.mainnet).is_none(),
+            "ERR_USE_SETTLE"
+        );
         require!(!sponsored::is_sponsored(&op_id), "ERR_USE_SETTLE_SPONSORED");
         require!(signature.0.len() == 64, "ERR_ATTESTATION");
         let raw = if cancellation {
@@ -333,9 +425,10 @@ impl Vault {
         }
         .expect("ERR_SIGNED_TRANSACTION_REQUIRED");
         let tx_hash = env::keccak256_array(raw);
-        let (name, tag) = chain(op.request.chain_id, self.settlement_config.mainnet);
-        let (finality, finality_byte) = evm_finality(self.settlement_config.mainnet);
-        let expected_payload_hash = payload_hash(tag, tx_hash, block, finality_byte);
+        let chain = settlement(op.request.chain_id, self.settlement_config.mainnet)
+            .unwrap_or_else(|| env::panic_str("ERR_FOREIGN_CHAIN_UNAVAILABLE"));
+        let (name, finality) = (chain.name.as_str(), chain.finality.name());
+        let expected_payload_hash = payload_hash(chain.tag, tx_hash, block, chain.finality.byte());
         let request = VerifyArgs {
             request: near_sdk::serde_json::json!({name: {"tx_id": hex::encode(tx_hash), "extractors": ["BlockHash"], "finality": finality}}),
             domain_id: self.settlement_config.foreign_tx_domain_id,
@@ -369,5 +462,109 @@ impl Vault {
             c.unconfirmed_after_ns.0 >= c.cancel_after_ns.0.saturating_add(3_600_000_000_000),
             "ERR_UNCONFIRMED_TIMEOUT"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use near_sdk::test_utils::VMContextBuilder;
+    use near_sdk::testing_env;
+
+    #[test]
+    fn every_vault_knows_the_chains_mpc_attests_with_their_wire_numbers() {
+        testing_env!(VMContextBuilder::new().build());
+        // `ForeignChainRpcRequest` in near/mpc (154e90f): Abstract 0, Bnb 5, Base 6, Arbitrum 7,
+        // Polygon 8, HyperEvm 9, Avalanche 13.
+        let known = |chain_id, mainnet| {
+            settlement(chain_id, mainnet).map(|chain| (chain.name, chain.tag, chain.finality))
+        };
+        assert_eq!(
+            known(84532, false),
+            Some(("Base".into(), 6, Finality::Safe))
+        );
+        assert_eq!(
+            known(8453, true),
+            Some(("Base".into(), 6, Finality::Finalized))
+        );
+        assert_eq!(
+            known(421614, false),
+            Some(("Arbitrum".into(), 7, Finality::Safe))
+        );
+        assert_eq!(known(97, false), Some(("Bnb".into(), 5, Finality::Safe)));
+        assert_eq!(
+            known(43113, false),
+            Some(("Avalanche".into(), 13, Finality::Safe))
+        );
+        assert_eq!(
+            known(998, false),
+            Some(("HyperEvm".into(), 9, Finality::Safe))
+        );
+        assert_eq!(
+            known(11124, false),
+            Some(("Abstract".into(), 0, Finality::Safe))
+        );
+        // Polygon's test network has no safe block.
+        assert_eq!(
+            known(80002, false),
+            Some(("Polygon".into(), 8, Finality::Finalized))
+        );
+        // A test network's id on mainnet, Ethereum, an unknown chain: not attested.
+        assert_eq!(known(84532, true), None);
+        assert_eq!(known(11155111, false), None);
+        assert_eq!(known(1, true), None);
+        assert!(attestable(8453) && attestable(84532) && !attestable(1) && !attestable(12345));
+    }
+
+    #[test]
+    fn the_owners_rule_for_a_chain_comes_first_and_can_be_taken_back() {
+        testing_env!(VMContextBuilder::new().build());
+        let adi = EvmSettlement {
+            name: "Adi".into(),
+            tag: 14,
+            finality: Finality::Finalized,
+        };
+        assert_eq!(settlement(36900, true), None);
+        store_settlement(36900, Some(&adi));
+        assert_eq!(settlement(36900, true), Some(adi.clone()));
+        assert!(attestable(36900));
+        // Over a chain every vault knows: the owners' rule is the one read.
+        store_settlement(
+            84532,
+            Some(&EvmSettlement {
+                name: "Base".into(),
+                tag: 6,
+                finality: Finality::Finalized,
+            }),
+        );
+        assert_eq!(
+            settlement(84532, false).unwrap().finality,
+            Finality::Finalized
+        );
+        store_settlement(84532, None);
+        assert_eq!(settlement(84532, false).unwrap().finality, Finality::Safe);
+        store_settlement(36900, None);
+        assert_eq!(settlement(36900, true), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "ERR_SETTLEMENT_NAME")]
+    fn a_chain_name_mpc_could_not_have_is_refused() {
+        validate_settlement(
+            1,
+            Some(&EvmSettlement {
+                name: "Base\",\"x".into(),
+                tag: 6,
+                finality: Finality::Safe,
+            }),
+        );
+    }
+
+    #[test]
+    fn the_payload_hash_carries_the_chain_and_the_finality() {
+        testing_env!(VMContextBuilder::new().build());
+        let hash = |tag, finality: Finality| payload_hash(tag, [1; 32], [2; 32], finality.byte());
+        assert_ne!(hash(6, Finality::Safe), hash(7, Finality::Safe));
+        assert_ne!(hash(6, Finality::Safe), hash(6, Finality::Finalized));
     }
 }

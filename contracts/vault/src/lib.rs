@@ -68,6 +68,7 @@ const MPC_SIGN_DEPOSIT: NearToken = NearToken::from_yoctonear(1);
 pub const DAO_ROLE: &str = "__dao__";
 /// What a call answers when it reaches a chain or a protocol this vault was built without
 /// (Cargo.toml, features).
+#[allow(dead_code)] // unused in a build with every feature
 pub(crate) const NOT_IN_THIS_BUILD: &str = "ERR_NOT_IN_THIS_BUILD";
 const MAX_DAO_TRANSACTIONS_PER_PROPOSAL: usize = 10;
 /// Bounds on what a rule may store (NEAR security checklist: inputs and sizes).
@@ -1854,6 +1855,10 @@ impl Vault {
             }
             RuleChange::SetOwnerDelay { seconds } => owners::store_delay(seconds.0),
             RuleChange::SetRecovery { recovery } => recovery::store_settings(recovery),
+            RuleChange::SetEvmSettlement {
+                chain_id,
+                settlement,
+            } => foreign::store_settlement(chain_id, settlement.as_ref()),
             RuleChange::SetRuleDelay { seconds } => {
                 // The owners' own security parameter (version 15): a minute at least, so that a
                 // change can always be seen and vetoed before it applies.
@@ -2030,7 +2035,15 @@ impl Vault {
                 self.registry_version = registry_version;
             }
             // A rule of a chain or a protocol this vault was built without.
-            #[allow(unreachable_patterns)]
+            #[cfg(not(all(
+                feature = "bitcoin",
+                feature = "solana",
+                feature = "near",
+                feature = "hyperliquid",
+                feature = "bank",
+                feature = "typed",
+                feature = "sponsored"
+            )))]
             _ => env::panic_str(NOT_IN_THIS_BUILD),
         }
     }
@@ -2107,6 +2120,10 @@ impl Vault {
             | RuleChange::SetOwnersWithAgents { .. }
             | RuleChange::SetOwnerDelay { .. }
             | RuleChange::SetRecovery { .. } => env::panic_str("ERR_OWNER_CHANGE_BY_OWNER_ACT"),
+            RuleChange::SetEvmSettlement {
+                chain_id,
+                settlement,
+            } => foreign::validate_settlement(*chain_id, settlement.as_ref()),
             RuleChange::SetRuleDelay { seconds } => {
                 require!(seconds.0 >= 60, "ERR_RULE_DELAY_TOO_SHORT");
             }
@@ -2264,7 +2281,15 @@ impl Vault {
             | RuleChange::RevokeMembership { .. }
             | RuleChange::SetVersions { .. } => {}
             // A rule of a chain or a protocol this vault was built without.
-            #[allow(unreachable_patterns)]
+            #[cfg(not(all(
+                feature = "bitcoin",
+                feature = "solana",
+                feature = "near",
+                feature = "hyperliquid",
+                feature = "bank",
+                feature = "typed",
+                feature = "sponsored"
+            )))]
             _ => env::panic_str(NOT_IN_THIS_BUILD),
         }
     }
