@@ -41,6 +41,10 @@
       "types": "./dist/typed-data.d.ts",
       "default": "./dist/typed-data.js"
     },
+    "./psbt": {
+      "types": "./dist/psbt.d.ts",
+      "default": "./dist/psbt.js"
+    },
     "./bitcoin": {
       "types": "./dist/bitcoin.d.ts",
       "default": "./dist/bitcoin.js"
