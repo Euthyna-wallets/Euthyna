@@ -224,6 +224,27 @@ export function solanaPayerProblem(message: Uint8Array, address: string): string
   return signers === 1 ? "its fee payer must be the account's Solana address" : "the account's Solana address must be one of its signers";
 }
 
+/** The longest `wait` a read accepts, in seconds: under the edge's own time limit. */
+export const MAX_WAIT_SECONDS = 25;
+const WAIT_STEP_MS = 2_000;
+
+/**
+ * `?wait=<seconds>` on a read: the answer comes once `done` holds or the wait is over, whichever
+ * is first, and is then whatever the resource is at that moment. Without `wait`, one read.
+ */
+async function settled<T>(wait: string | undefined, read: () => Promise<T>, done: (value: T) => boolean, sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))): Promise<T> {
+  let value = await read();
+  if (wait === undefined) return value;
+  const seconds = Number(wait);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_WAIT_SECONDS) throw new ApiError(400, "invalid_request", `wait: 1 to ${MAX_WAIT_SECONDS} seconds`);
+  const until = Date.now() + seconds * 1_000;
+  while (!done(value) && Date.now() + WAIT_STEP_MS <= until) {
+    await sleep(WAIT_STEP_MS);
+    value = await read();
+  }
+  return value;
+}
+
 const limit = (value: string | undefined) => {
   if (value === undefined) return 30;
   const n = Number(value);
@@ -574,7 +595,8 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
   // EVM transactions from the account's own wallet, as a dApp asks for them (WalletConnect): an owner
   // action like any, then the rule delay (the veto window), then the vault has them signed in order.
   const evmTransaction = z.strictObject({
-    network: z.string().regex(/^eip155:[1-9][0-9]{0,15}$/),
+    // A CAIP-2 id (`eip155:84532`) or the chain's name (`base`), as everywhere else.
+    network: z.string().min(1).max(64),
     to: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
     value: z.string().regex(/^(0x[0-9a-fA-F]{1,64}|[0-9]{1,78})$/).optional(),
     data: z.string().regex(/^0x([0-9a-fA-F]{2}){0,131072}$/).optional(),
@@ -587,8 +609,13 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
       const account = await deps.accounts.get(context.get("integrator").organizationId, context.req.param("account_id") ?? "");
       if (!account) throw new ApiError(404, "not_found", "No such account");
       const asNumber = (value: string | undefined) => (value === undefined ? undefined : BigInt(value).toString());
+      const chainOf = (network: string) => {
+        const resolved = deps.creation ? resolveNetwork(network, deps.creation.network) : network;
+        if (!/^eip155:[1-9][0-9]{0,15}$/.test(resolved)) throw new ApiError(400, "invalid_request", `transactions.network: ${resolved} is not an EVM chain`);
+        return Number(resolved.slice("eip155:".length));
+      };
       const { drafts, title } = await deps.transactionDrafts(account.vault, body.transactions.map((transaction) => ({
-        chainId: Number(transaction.network.slice("eip155:".length)),
+        chainId: chainOf(transaction.network),
         to: transaction.to,
         value: asNumber(transaction.value),
         data: transaction.data,
@@ -1137,7 +1164,8 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     }));
 
   app.get("/actions/:action_id", right("read"), async (context) => {
-    const action = await actions().get(context.get("integrator").organizationId, context.req.param("action_id") ?? "");
+    const read = () => actions().get(context.get("integrator").organizationId, context.req.param("action_id") ?? "");
+    const action = await settled(context.req.query("wait"), read, (now) => now === null || ["executed", "failed", "expired"].includes(now.status));
     if (!action) throw new ApiError(404, "not_found", "No such action");
     return context.json(action);
   });
@@ -1167,7 +1195,8 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     return context.json(page);
   });
   app.get("/operations/:operation_id", right("read"), async (context) => {
-    const operation = await deps.operations.get(context.get("integrator").organizationId, context.req.param("operation_id") ?? "");
+    const read = () => deps.operations.get(context.get("integrator").organizationId, context.req.param("operation_id") ?? "");
+    const operation = await settled(context.req.query("wait"), read, (now) => now === null || ["confirmed", "reverted", "cancelled", "expired", "refused", "failed"].includes(now.status));
     if (!operation) throw new ApiError(404, "not_found", "No such operation");
     return context.json(operation);
   });
