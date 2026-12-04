@@ -399,6 +399,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), ABI not embedded (contracts/res/vault_abi.json)",
     "changes": ["submit_bitcoin_built_transactions: the owners sign the account's inputs of a Bitcoin transaction built elsewhere (PSBT)", "check_bitcoin_built, get_owner_bitcoin_built"]
   },
+  "vault_v20": {
+    "observed_at": "2026-12-04T10:50:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "BRuA8gJaLTfcNuqV46yrMQwFg937Z3qo5h9EbtgJjkbD",
+    "version": 20,
+    "wasm_size": 1237475,
+    "sha256_hex": "9af5c88691f4c6246c4a03e90a8698a7cb3e15531118c6bfb974c3346d25d18c",
+    "source_commit": "898081479eda08d7c0734e9018ac9631d327064a",
+    "publish_tx": "455qNhutWunjw7wEk5Ssc1TcmavyKzUMRphVKBGNh6HD",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), ABI not embedded (contracts/res/vault_abi.json)",
+    "changes": ["JSON types and arguments read by lean_json::Deserialize instead of serde's derive: 244,915 bytes less", "structs and arguments given as JSON arrays are refused; no other change (contracts/scripts/json-differential.sh, json-arguments-testnet.cjs)"]
+  },
   "attester_registry": {
     "observed_at": "2026-12-03T08:00:00Z",
     "account": "euthyna-attester.testnet",
