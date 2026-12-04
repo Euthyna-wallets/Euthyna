@@ -674,16 +674,7 @@ impl Vault {
         let source = wallet.address.expect("ERR_WALLET_NOT_DERIVED");
 
         // Same accounting as the other agent operations: budget, membership use, role in use, reference.
-        let budget = self
-            .allowances
-            .get_mut(&allowance)
-            .expect("ERR_ALLOWANCE_NOT_FOUND");
-        Self::refill_allowance(budget, now);
-        require!(
-            amount.0 <= budget.balance.0.saturating_sub(budget.reserved.0),
-            "ERR_ALLOWANCE_EXCEEDED"
-        );
-        budget.reserved = U128(budget.reserved.0.saturating_add(amount.0));
+        self.reserve_budget(&allowance, amount.0, now);
         self.reserve_membership_use(&MembershipKey {
             role: role.clone(),
             member: member.clone(),
@@ -1025,33 +1016,7 @@ impl Vault {
         if pending().is_some() {
             return Err("ERR_BANK_PAYOUT_PENDING");
         }
-        let state = self.roles.get(role).ok_or("ERR_ROLE_NOT_FOUND")?;
-        if !state.config.enabled {
-            return Err("ERR_ROLE_DISABLED");
-        }
-        // A role voted with a Guard before #241 waits for a vote without it.
-        if state.config.guard_required {
-            return Err("ERR_GUARD_RETIRED");
-        }
-        let membership = self
-            .memberships
-            .get(&MembershipKey {
-                role: role.to_owned(),
-                member: member.clone(),
-            })
-            .ok_or("ERR_MEMBERSHIP_NOT_FOUND")?;
-        if !membership.active
-            || now < membership.starts_at_ns.0
-            || membership.ends_at_ns.is_some_and(|end| now > end.0)
-            || membership.max_uses.is_some_and(|max| {
-                membership
-                    .used_uses
-                    .saturating_add(membership.reserved_uses)
-                    >= max
-            })
-        {
-            return Err("ERR_MEMBERSHIP_UNAVAILABLE");
-        }
+        self.member_may_act(role, member, now)?;
         if amount == 0 {
             return Err("ERR_ZERO_AMOUNT");
         }

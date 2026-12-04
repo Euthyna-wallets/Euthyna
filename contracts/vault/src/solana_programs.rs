@@ -488,38 +488,14 @@ impl Vault {
             .unwrap_or_else(|reason| env::panic_str(&format!("ERR_PERMISSION_DENIED:{reason}")));
         let mut consumptions = Vec::new();
         for (allowance, amount) in charges {
-            let budget = self
-                .allowances
-                .get_mut(&allowance)
-                .expect("ERR_ALLOWANCE_NOT_FOUND");
-            Self::refill_allowance(budget, now);
-            require!(
-                amount <= budget.balance.0.saturating_sub(budget.reserved.0),
-                "ERR_ALLOWANCE_EXCEEDED"
-            );
-            budget.reserved = U128(budget.reserved.0.saturating_add(amount));
+            self.reserve_budget(&allowance, amount, now);
             consumptions.push(AllowanceConsumption {
                 key: allowance,
                 amount: U128(amount),
                 calls_only: false,
             });
         }
-        self.reserve_membership_use(&MembershipKey {
-            role: role.clone(),
-            member: member.clone(),
-        });
-        let reservations = self.role_reservations.entry(role.clone()).or_insert(0);
-        *reservations = reservations.saturating_add(1);
-        let reference_key = ReferenceKey {
-            role: role.clone(),
-            reference: request.reference.clone(),
-        };
-        require!(
-            !self.references.contains_key(&reference_key),
-            "ERR_REFERENCE_ALREADY_USED"
-        );
-        let op_id = self.next_agent_operation_id(&member, 0);
-        self.references.insert(reference_key, op_id);
+        let op_id = self.open_agent_operation(&role, &member, &request.reference);
         let gate = self.gate(
             &role,
             crate::holds::VELOCITY_SOLANA,
@@ -590,10 +566,7 @@ impl Vault {
         );
         let signature = op.signature.expect("ERR_SIGNATURE_MISSING");
         let expected = solana::payload_hash(&signature);
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(NearToken::from_yoctonear(1))
-            .with_static_gas(Gas::from_tgas(15))
-            .verify_foreign_transaction(foreign::VerifyArgs::new(
+        self.mpc_verify(foreign::VerifyArgs::new(
                 near_sdk::serde_json::json!({"Solana": {"tx_id": hex::encode(&signature), "finality": "Finalized", "extractors": []}}),
                 self.settlement_config.foreign_tx_domain_id,
                 hex::encode(expected),
@@ -678,27 +651,9 @@ impl Vault {
     }
 
     fn release_solana_program(&mut self, mut op: SolanaProgramOperation, terminal: OperationState) {
-        let reservations = self
-            .role_reservations
-            .get_mut(&op.role)
-            .expect("ERR_ROLE_RESERVATION_MISSING");
-        *reservations = reservations.saturating_sub(1);
-        let membership = self
-            .memberships
-            .get_mut(&MembershipKey {
-                role: op.role.clone(),
-                member: op.member.clone(),
-            })
-            .expect("ERR_MEMBERSHIP_NOT_FOUND");
-        membership.reserved_uses = membership.reserved_uses.saturating_sub(1);
-        membership.used_uses = membership.used_uses.saturating_add(1);
+        self.close_agent_operation(&op.role, &op.member, true);
         for consumption in &op.consumptions {
-            let budget = self
-                .allowances
-                .get_mut(&consumption.key)
-                .expect("ERR_ALLOWANCE_NOT_FOUND");
-            budget.reserved = U128(budget.reserved.0.saturating_sub(consumption.amount.0));
-            budget.balance = U128(budget.balance.0.saturating_sub(consumption.amount.0));
+            self.settle_budget(consumption, true);
         }
         op.state = terminal;
         store(&op);
@@ -728,21 +683,18 @@ impl Vault {
             op.signed_at_ns = U64(env::block_timestamp());
             store(&op);
         }
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path: solana::wallet()
-                    .map(|w| w.mpc_path)
-                    .expect("ERR_WALLET_NOT_DERIVED"),
-                payload_v2: MpcPayload::Eddsa(hex::encode(&op.message)),
-                domain_id: solana::SOLANA_DOMAIN_ID,
-            })
-            .then(
-                ext_solp_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_solana_program_signature(op_id),
-            )
+        self.mpc_sign(
+            solana::wallet()
+                .map(|w| w.mpc_path)
+                .expect("ERR_WALLET_NOT_DERIVED"),
+            MpcPayload::Eddsa(hex::encode(&op.message)),
+            solana::SOLANA_DOMAIN_ID,
+        )
+        .then(
+            ext_solp_self::ext(env::current_account_id())
+                .with_static_gas(MPC_CALLBACK_GAS)
+                .on_solana_program_signature(op_id),
+        )
     }
 }
 

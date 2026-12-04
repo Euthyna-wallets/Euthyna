@@ -14,6 +14,7 @@
     allow(dead_code, unused_imports, unused_variables)
 )]
 #![allow(clippy::too_many_arguments)]
+pub mod admission;
 pub mod agent_quota;
 pub mod bank;
 pub mod bitcoin;
@@ -439,14 +440,11 @@ impl Vault {
                 },
             );
         }
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_static_gas(MPC_DERIVE_GAS)
-            .derived_public_key(path, Some(env::current_account_id()), Some(MPC_DOMAIN_ID))
-            .then(
-                ext_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_DERIVE_CALLBACK_GAS)
-                    .on_wallet_public_key(chain_id),
-            )
+        self.mpc_derive(path, MPC_DOMAIN_ID).then(
+            ext_self::ext(env::current_account_id())
+                .with_static_gas(MPC_DERIVE_CALLBACK_GAS)
+                .on_wallet_public_key(chain_id),
+        )
     }
 
     #[private]
@@ -1252,19 +1250,16 @@ impl Vault {
             tx_digest
         };
         self.operations.insert(op_id, operation.clone());
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path,
-                payload_v2: MpcPayload::Ecdsa(hex::encode(tx_digest)),
-                domain_id: MPC_DOMAIN_ID,
-            })
-            .then(
-                ext_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_cancel_signature(op_id, tx_digest),
-            )
+        self.mpc_sign(
+            path,
+            MpcPayload::Ecdsa(hex::encode(tx_digest)),
+            MPC_DOMAIN_ID,
+        )
+        .then(
+            ext_self::ext(env::current_account_id())
+                .with_static_gas(MPC_CALLBACK_GAS)
+                .on_cancel_signature(op_id, tx_digest),
+        )
     }
 
     #[private]
@@ -1484,19 +1479,16 @@ impl Vault {
         operation.state = OperationState::PossiblySigned;
         operation.possibly_signed_at_ns = Some(U64(env::block_timestamp()));
         self.operations.insert(op_id, operation.clone());
-        ext_mpc::ext(self.mpc_contract_id.clone())
-            .with_attached_deposit(MPC_SIGN_DEPOSIT)
-            .with_static_gas(MPC_SIGN_GAS)
-            .sign(MpcSignRequest {
-                path,
-                payload_v2: MpcPayload::Ecdsa(hex::encode(operation.tx_digest)),
-                domain_id: MPC_DOMAIN_ID,
-            })
-            .then(
-                ext_self::ext(env::current_account_id())
-                    .with_static_gas(MPC_CALLBACK_GAS)
-                    .on_mpc_signature(op_id),
-            )
+        self.mpc_sign(
+            path,
+            MpcPayload::Ecdsa(hex::encode(operation.tx_digest)),
+            MPC_DOMAIN_ID,
+        )
+        .then(
+            ext_self::ext(env::current_account_id())
+                .with_static_gas(MPC_CALLBACK_GAS)
+                .on_mpc_signature(op_id),
+        )
     }
 
     fn check_permission(
@@ -2312,7 +2304,10 @@ impl Vault {
         }
     }
 
-    fn membership_unavailable(membership: &Membership, now: u64) -> Option<&'static str> {
+    pub(crate) fn membership_unavailable(
+        membership: &Membership,
+        now: u64,
+    ) -> Option<&'static str> {
         if !membership.active {
             return Some("ERR_MEMBERSHIP_REVOKED");
         }
@@ -2348,23 +2343,8 @@ impl Vault {
     }
 
     fn assert_membership_available(membership: &Membership, now: u64) {
-        require!(membership.active, "ERR_MEMBERSHIP_REVOKED");
-        require!(
-            now >= membership.starts_at_ns.0,
-            "ERR_MEMBERSHIP_NOT_STARTED"
-        );
-        require!(
-            membership.ends_at_ns.is_none_or(|end| now <= end.0),
-            "ERR_MEMBERSHIP_EXPIRED"
-        );
-        if let Some(max_uses) = membership.max_uses {
-            require!(
-                membership
-                    .used_uses
-                    .saturating_add(membership.reserved_uses)
-                    < max_uses,
-                "ERR_MEMBERSHIP_USES_EXHAUSTED"
-            );
+        if let Some(reason) = Self::membership_unavailable(membership, now) {
+            env::panic_str(reason);
         }
     }
 
