@@ -914,6 +914,53 @@ Object.assign(steps, {
    * attestation can do. Needs ATTESTER_PRIVATE_KEY (the key the registry names) and CALLER_KEY (a
    * NEAR key file, any account).
    */
+  /**
+   * The other EVM chains (those NEAR MPC attests): the account gets its wallet there, and where
+   * that wallet holds the chain's coin, a transaction is signed, sent and settled on MPC's proof.
+   * A wallet without coin is reported with its address: nothing is signed for it, so that no
+   * signed transaction waits unsent on the wallet.
+   */
+  async chains() {
+    const { createPublicClient, http, formatEther } = await import("viem");
+    const { PUBLIC_RPCS } = await import("../src/evm-gas.js");
+    type Wallet = { network: string; address: string | null };
+    type Op = { op_id: number[]; state: string; request: { chain_id: number } };
+    const rpcView = async <T,>(method: string, args: unknown) => {
+      const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") } }) });
+      const body = (await response.json()) as { result?: { result?: number[] }; error?: unknown };
+      check(body.result?.result, `${method}: ${JSON.stringify(body.error ?? body.result).slice(0, 200)}`);
+      return JSON.parse(Buffer.from(body.result!.result!).toString()) as T;
+    };
+    for (const [name, chainId] of [["arbitrum", 421614], ["bnb", 97], ["avalanche", 43113]] as const) {
+      const network = `eip155:${chainId}`;
+      const wallets = async () => (await api<{ wallets: Wallet[] }>(`/accounts/${state.accountId}`)).wallets;
+      let address = "";
+      await step(`the account gets its wallet on ${name} (${network})`, async () => {
+        if (!(await wallets()).some((wallet) => wallet.network === network && wallet.address)) {
+          const asked = await api<{ id: string }>(`/accounts/${state.accountId}/wallets`, { method: "POST", json: { network: name } });
+          const done = await signAction(asked.id);
+          check(done.status === "executed", `wallet ${done.status} ${done.failure ?? ""}`);
+        }
+        const list = await until("address", wallets, (now) => now.some((wallet) => wallet.network === network && Boolean(wallet.address)), 300);
+        address = list.find((wallet) => wallet.network === network)!.address!;
+        return address;
+      });
+      if (!address) continue;
+      await step(`on ${name}, a transaction is signed, sent and settled on NEAR MPC's proof`, async () => {
+        const client = createPublicClient({ transport: http(PUBLIC_RPCS[chainId]![0]) });
+        const balance = await client.getBalance({ address: address as `0x${string}` });
+        check(balance > 0n, `NOT RUN: ${address} holds no coin on ${name}; send it some to run this step`);
+        const started = Date.now();
+        const proposed = await api<{ id: string }>(`/accounts/${state.accountId}/transactions`, { method: "POST", json: { title: `E2E ${name}`, transactions: [{ network, to: address, value: "1", data: "0x" }] } });
+        const done = await signAction(proposed.id);
+        check(done.status === "executed", `action ${done.status} ${done.failure ?? ""}`);
+        const confirmed = await until("confirmed", () => rpcView<Op[]>("list_dao_transactions", { limit: 5 }), (list) => list.some((op) => op.request.chain_id === chainId && op.state === "Confirmed"), 900);
+        check(confirmed.some((op) => op.request.chain_id === chainId), "confirmed");
+        return `confirmed in ${Math.round((Date.now() - started) / 1000)} s; ${formatEther(balance)} before`;
+      });
+    }
+  },
+
   async attested() {
     const fs = await import("node:fs");
     const { attesterOf } = await import("../src/attestation.js");

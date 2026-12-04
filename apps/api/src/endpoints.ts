@@ -22,6 +22,8 @@ export const TESTNET_PUBLIC: Record<string, string[]> = {
   "eip155:84532": ["https://sepolia.base.org", "https://base-sepolia-rpc.publicnode.com", "https://base-sepolia.drpc.org"],
   "eip155:11155111": ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.drpc.org"],
   "eip155:421614": ["https://sepolia-rollup.arbitrum.io/rpc", "https://arbitrum-sepolia-rpc.publicnode.com"],
+  "eip155:97": ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
+  "eip155:43113": ["https://api.avax-test.network/ext/bc/C/rpc", "https://avalanche-fuji-c-chain-rpc.publicnode.com", "https://avalanche-fuji.drpc.org"],
   "solana:devnet": ["https://api.devnet.solana.com", "https://solana-devnet.drpc.org"],
 };
 

@@ -34,4 +34,14 @@ describe("the chains a server serves", () => {
     expect(chains.VIEM_CHAINS[chains.BASE_CHAIN_ID]!.name).toBe("Base");
     expect(chains.nearExplorer()).toBe("https://nearblocks.io");
   });
+
+  it("offers wallets on the chains NEAR MPC attests: all of them on testnet but Polygon, on mainnet those with endpoints", async () => {
+    const chains = await load(undefined);
+    // Polygon Amoy has no `safe` block, which the vault asks MPC for on testnet.
+    expect(chains.servedEvmChains({})).toEqual([84532, 11155111, 421614, 97, 43113]);
+    expect(chains.servedEvmChains({ NEAR_NETWORK_ID: "mainnet" })).toEqual([8453, 1]);
+    expect(chains.servedEvmChains({ NEAR_NETWORK_ID: "mainnet", EVM_RPC_URLS_137: "https://polygon.example", EVM_RPC_URLS_42161: "https://arbitrum.example" })).toEqual([8453, 1, 42161, 137]);
+    expect(chains.evmExplorer(43113)).toBe("https://testnet.snowtrace.io");
+    expect(chains.VIEM_CHAINS[97]!.nativeCurrency.symbol).toBe("tBNB");
+  });
 });

@@ -15,6 +15,10 @@ import {
 export const PUBLIC_RPCS: Record<number, string[]> = {
   84532: ["https://sepolia.base.org", "https://base-sepolia-rpc.publicnode.com", "https://base-sepolia.drpc.org"],
   11155111: ["https://ethereum-sepolia-rpc.publicnode.com", "https://sepolia.drpc.org", "https://eth-sepolia.api.onfinality.io/public"],
+  // Each answered eth_chainId, a `safe` block, eth_gasPrice and eth_maxPriorityFeePerGas on 2026-12-04.
+  421614: ["https://sepolia-rollup.arbitrum.io/rpc", "https://arbitrum-sepolia-rpc.publicnode.com"],
+  97: ["https://bsc-testnet-rpc.publicnode.com", "https://bsc-testnet.drpc.org"],
+  43113: ["https://api.avax-test.network/ext/bc/C/rpc", "https://avalanche-fuji-c-chain-rpc.publicnode.com", "https://avalanche-fuji.drpc.org"],
 };
 
 export function rpcUrls(chainId: number, configured: Array<string | undefined> = []): string[] {

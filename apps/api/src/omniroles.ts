@@ -73,7 +73,7 @@ import { bytesToHex, encodeFunctionData, erc20Abi, formatUnits, getAddress, kecc
 
 import { chainClient, estimateCalls, GasEstimateError, rpcUrls, type GasCall } from "./evm-gas.js";
 import type { NearClient } from "./near.js";
-import { BASE_CHAIN_ID, BASE_EXECUTOR, BASE_PROFILE, ETHEREUM_CHAIN_ID, evmExplorer, nearExplorer, SERVER_NET } from "./evm-chains.js";
+import { BASE_CHAIN_ID, BASE_EXECUTOR, BASE_PROFILE, ETHEREUM_CHAIN_ID, evmExplorer, nearExplorer, servedEvmChains, SERVER_NET } from "./evm-chains.js";
 import { esploraApi } from "./bitcoin.js";
 import { inBackground } from "./rpc-limiter.js";
 import { withTimeout } from "./rpc-pool.js";
@@ -333,9 +333,21 @@ export class RpcOmniRolesChain implements OmniRolesChain {
     }
     // Signed after the vote and the veto window: leave room for fees to rise.
     const floor = FEE_FLOOR_WEI[input.chainId] ?? 1_000_000_000n;
-    const priority = input.chainId === 11155111 || input.chainId === 1 ? 1_000_000_000n : 1_000_000n;
+    const priority = await this.priorityFee(client, input.chainId);
     const maxFeePerGas = gasPrice * 3n + priority > floor ? gasPrice * 3n + priority : floor;
     return { gasLimits, maxFeePerGas, maxPriorityFeePerGas: priority < maxFeePerGas ? priority : maxFeePerGas };
+  }
+
+  /**
+   * The tip a voted transaction offers. Base and Ethereum keep their fixed ones; elsewhere the
+   * chain's own node says it (Polygon refuses less than its floor, BNB Chain and Avalanche price
+   * theirs differently), and where it will not, the gas price stands in for it.
+   */
+  private async priorityFee(client: PublicClient, chainId: number): Promise<bigint> {
+    if (chainId === ETHEREUM_CHAIN_ID) return 1_000_000_000n;
+    if (chainId === BASE_CHAIN_ID) return 1_000_000n;
+    const asked = await client.request({ method: "eth_maxPriorityFeePerGas" }).then((value) => BigInt(value)).catch(() => null);
+    return asked ?? await client.getGasPrice();
   }
 
   async nonce(chainId: number, address: Hex): Promise<number> {
@@ -523,7 +535,7 @@ type DaoProposal = {
 
 const PROFILE = BASE_PROFILE;
 /** EVM chains the console offers for DAO transactions. */
-const SUPPORTED_CHAINS = [BASE_CHAIN_ID, ETHEREUM_CHAIN_ID];
+const SUPPORTED_CHAINS = servedEvmChains();
 const NANOS_PER_MS = 1_000_000n;
 const ONE_NEAR = 1_000_000_000_000_000_000_000_000n;
 

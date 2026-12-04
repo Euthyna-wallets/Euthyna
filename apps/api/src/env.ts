@@ -75,6 +75,13 @@ const schema = z.object({
   EVM_RPC_URLS_42161: z.string().min(1).optional(),
   EVM_RPC_URLS_8453: z.string().min(1).optional(),
   EVM_RPC_URLS_999: z.string().min(1).optional(),
+  /** The other chains wallets are offered on: on mainnet a chain is served once its list is set; on testnet the list goes before the public endpoints. */
+  EVM_RPC_URLS_137: z.string().min(1).optional(),
+  EVM_RPC_URLS_56: z.string().min(1).optional(),
+  EVM_RPC_URLS_43114: z.string().min(1).optional(),
+  EVM_RPC_URLS_421614: z.string().min(1).optional(),
+  EVM_RPC_URLS_97: z.string().min(1).optional(),
+  EVM_RPC_URLS_43113: z.string().min(1).optional(),
   VENDOR_REGISTRY_PATH: z.string().default("config/clients/acme/vendors.json"),
   NEAR_RELAYER_ACCOUNT_ID: z.string().min(1),
   NEAR_RELAYER_PRIVATE_KEY: z.string().min(1),
