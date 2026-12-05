@@ -161,6 +161,11 @@ pub(crate) fn wallet() -> Option<SolanaWallet> {
 fn operation(op_id: &OperationId) -> SolanaOperation {
     read(&key(KEY_OPERATION, op_id)).unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))
 }
+/// Whether `op_id` is one of this module's operations.
+pub(crate) fn has_operation(op_id: &OperationId) -> bool {
+    env::storage_has_key(&key(KEY_OPERATION, op_id))
+}
+
 fn store(op: &SolanaOperation) {
     write(&key(KEY_OPERATION, &op.op_id), op);
 }
@@ -423,7 +428,7 @@ impl Vault {
     }
 
     /// Dry run: would `execute_solana` accept this from `member`?
-    pub fn check_solana(
+    pub(crate) fn check_solana(
         &self,
         role: String,
         member: AccountId,
@@ -443,7 +448,7 @@ impl Vault {
 
     /// Agent: checked, charged to the budget and signed in one call, so the
     /// blockhash is still fresh when the signature comes back.
-    pub fn execute_solana(
+    pub(crate) fn execute_solana(
         &mut self,
         role: String,
         request: SolanaTransferRequest,
@@ -532,7 +537,7 @@ impl Vault {
     }
 
     /// Anyone: ask MPC to attest the transaction succeeded at `Finalized`.
-    pub fn settle_solana(&mut self, op_id: OperationId) -> Promise {
+    pub(crate) fn settle_solana_transfer(&mut self, op_id: OperationId) -> Promise {
         let op = operation(&op_id);
         require!(
             op.state == OperationState::PossiblySigned,
@@ -575,7 +580,7 @@ impl Vault {
     /// blockhash existed before the vault signed: the message has no durable nonce (the vault builds
     /// it). So `SOLANA_EXPIRED_AFTER_NS` after signing, a transaction that has not landed never
     /// will, and the role is freed then rather than after the settlement timeout.
-    pub fn release_solana_unconfirmed(&mut self, op_id: OperationId) {
+    pub(crate) fn release_solana_unconfirmed(&mut self, op_id: OperationId) {
         // A held operation has not started: nothing to release (holds.rs).
         require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);

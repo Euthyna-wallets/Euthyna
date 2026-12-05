@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { AGENT_FUNCTION_CALL_METHODS, BANK_AGENT_METHODS, BITCOIN_AGENT_METHODS, NEAR_AGENT_METHODS, PROTOCOL_AGENT_METHODS, TYPED_AGENT_METHODS } from "@euthyna/sdk";
+import { AGENT_FUNCTION_CALL_METHODS, AGENT_METHOD_GENERATIONS } from "@euthyna/sdk";
 
 import { attestAgentAccessKeys } from "./agent-provisioning.js";
 
@@ -60,24 +60,20 @@ describe("attestAgentAccessKeys", () => {
     }], expected).valid).toBe(false);
   });
 
-  it("keeps keys made before NEAR transfers valid, flagged as outdated", () => {
-    const beforeBitcoin = AGENT_FUNCTION_CALL_METHODS.filter((method) => !(BITCOIN_AGENT_METHODS as readonly string[]).includes(method));
-    const beforeTyped = beforeBitcoin.filter((method) => !(TYPED_AGENT_METHODS as readonly string[]).includes(method));
-    const beforeProtocols = beforeTyped.filter((method) => !(PROTOCOL_AGENT_METHODS as readonly string[]).includes(method));
-    const beforeBank = beforeProtocols.filter((method) => !(BANK_AGENT_METHODS as readonly string[]).includes(method));
-    const legacy = beforeBank.filter((method) => !(NEAR_AGENT_METHODS as readonly string[]).includes(method));
-    const key = (methods: string[]) => ({ ...restrictedKey, access_key: { permission: { FunctionCall: { ...restrictedKey.access_key.permission.FunctionCall, method_names: methods } } } });
-    expect(attestAgentAccessKeys([key(legacy)], expected)).toMatchObject({ valid: true, outdated: true });
-    expect(attestAgentAccessKeys([key(beforeBank)], expected)).toMatchObject({ valid: true, outdated: true });
-    expect(attestAgentAccessKeys([key(beforeProtocols)], expected)).toMatchObject({ valid: true, outdated: true });
-    expect(attestAgentAccessKeys([key(beforeTyped)], expected)).toMatchObject({ valid: true, outdated: true });
-    // A key made before Bitcoin payments (vault version 18).
-    expect(attestAgentAccessKeys([key(beforeBitcoin)], expected)).toMatchObject({ valid: true, outdated: true });
+  it("keeps keys of earlier generations valid, flagged as outdated", () => {
+    const key = (methods: readonly string[]) => ({ ...restrictedKey, access_key: { permission: { FunctionCall: { ...restrictedKey.access_key.permission.FunctionCall, method_names: [...methods] } } } });
+    // Pre-22 keys (one method per chain) and every earlier list: the agent is paired again.
+    expect(AGENT_METHOD_GENERATIONS.length).toBe(7);
+    for (const generation of AGENT_METHOD_GENERATIONS.slice(1)) {
+      expect(attestAgentAccessKeys([key(generation)], expected)).toMatchObject({ valid: true, outdated: true });
+    }
+    expect(attestAgentAccessKeys([key(AGENT_METHOD_GENERATIONS[1]!)], expected).valid).toBe(true);
     expect(attestAgentAccessKeys([restrictedKey], expected)).toMatchObject({ valid: true, outdated: false });
     // Any other list stays refused, more or fewer methods alike.
-    expect(attestAgentAccessKeys([key(legacy.slice(1))], expected).valid).toBe(false);
+    expect(attestAgentAccessKeys([key(AGENT_FUNCTION_CALL_METHODS.slice(1))], expected).valid).toBe(false);
     expect(attestAgentAccessKeys([key([...AGENT_FUNCTION_CALL_METHODS, "ft_transfer"])], expected).valid).toBe(false);
   });
+
 
   it("with a sealed key: both keys, each limited to its own contract, and nothing else", () => {
     const sealed = { publicKey: "ed25519:22222222222222222222222222222222", receiverId: "sealed.testnet", methodNames: ["seal", "approve", "fill", "cancel"] };

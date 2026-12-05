@@ -407,7 +407,7 @@ fn the_ai_cannot_create_the_card_through_the_api_op() {
 }
 
 #[test]
-fn new_agents_may_call_the_vault_near_methods() {
-    assert!(DEFAULT_METHODS.contains(&"execute_near"));
-    assert!(DEFAULT_METHODS.contains(&"release_near_unconfirmed"));
+fn new_agents_may_call_the_vault_agent_methods() {
+    assert!(DEFAULT_METHODS.contains(&"execute"));
+    assert!(DEFAULT_METHODS.contains(&"release_unconfirmed"));
 }

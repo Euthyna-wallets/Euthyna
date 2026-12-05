@@ -423,6 +423,11 @@ pub(crate) fn admit(
 fn operation(op_id: &OperationId) -> NearCallOperation {
     read(&key(KEY_OPERATION, op_id)).unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))
 }
+/// Whether `op_id` is one of this module's operations.
+pub(crate) fn has_operation(op_id: &OperationId) -> bool {
+    env::storage_has_key(&key(KEY_OPERATION, op_id))
+}
+
 fn store(op: &NearCallOperation) {
     write(&key(KEY_OPERATION, &op.op_id), op);
 }
@@ -451,7 +456,7 @@ impl Vault {
     }
 
     /// Dry run: would `execute_near_call` accept this from `member`?
-    pub fn check_near_call(
+    pub(crate) fn check_near_call(
         &self,
         role: String,
         member: AccountId,
@@ -470,7 +475,7 @@ impl Vault {
     }
 
     /// Agent: checked, charged, then the vault calls the contract itself.
-    pub fn execute_near_call(
+    pub(crate) fn execute_near_call(
         &mut self,
         role: String,
         request: NearCallRequest,
@@ -544,7 +549,7 @@ impl Vault {
     }
 
     /// Anyone, after the unconfirmed timeout, for a call whose callback never ran.
-    pub fn release_near_call_unconfirmed(&mut self, op_id: OperationId) {
+    pub(crate) fn release_near_call_unconfirmed(&mut self, op_id: OperationId) {
         // A held operation has not started: nothing to release (holds.rs).
         require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);
@@ -813,8 +818,12 @@ mod tests {
     }
 
     fn reason(v: &Vault, req: NearCallRequest) -> Option<String> {
-        v.check_near_call("defi".into(), AGENT.parse().unwrap(), req)
-            .reason
+        v.check(
+            "defi".into(),
+            AGENT.parse().unwrap(),
+            crate::agent::AgentRequest::NearCall(req),
+        )
+        .reason
     }
 
     #[test]
@@ -908,9 +917,12 @@ mod tests {
     fn budget_is_charged_and_a_reference_runs_once() {
         let mut v = vault();
         context(AGENT, 2);
-        let _ = v.execute_near_call(
+        let _ = v.execute(
             "defi".into(),
-            request(&swap(5_000_000, REF, "wrap.testnet"), "r1"),
+            crate::agent::AgentRequest::NearCall(request(
+                &swap(5_000_000, REF, "wrap.testnet"),
+                "r1",
+            )),
         );
         assert_eq!(v.allowances.get(&BUDGET).unwrap().reserved.0, 5_000_000);
         // 3 left: a second call of 4 is over budget.
@@ -937,13 +949,19 @@ mod tests {
     fn a_replayed_reference_is_refused() {
         let mut v = vault();
         context(AGENT, 2);
-        let _ = v.execute_near_call(
+        let _ = v.execute(
             "defi".into(),
-            request(&swap(1_000_000, REF, "wrap.testnet"), "r1"),
+            crate::agent::AgentRequest::NearCall(request(
+                &swap(1_000_000, REF, "wrap.testnet"),
+                "r1",
+            )),
         );
-        let _ = v.execute_near_call(
+        let _ = v.execute(
             "defi".into(),
-            request(&swap(1_000_000, REF, "wrap.testnet"), "r1"),
+            crate::agent::AgentRequest::NearCall(request(
+                &swap(1_000_000, REF, "wrap.testnet"),
+                "r1",
+            )),
         );
     }
 
@@ -951,10 +969,10 @@ mod tests {
     fn a_non_member_is_refused() {
         let v = vault();
         context("other.testnet", 2);
-        let check = v.check_near_call(
+        let check = v.check(
             "defi".into(),
             "other.testnet".parse().unwrap(),
-            request(&swap(1, REF, "wrap.testnet"), "a"),
+            crate::agent::AgentRequest::NearCall(request(&swap(1, REF, "wrap.testnet"), "a")),
         );
         assert_eq!(check.reason.as_deref(), Some("ERR_MEMBERSHIP_NOT_FOUND"));
     }

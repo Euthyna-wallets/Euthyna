@@ -114,4 +114,6 @@ registry!(
     crate::types::SettlementConfig,
     crate::foreign::Finality,
     crate::foreign::EvmSettlement,
+    crate::agent::AgentRequest,
+    crate::agent::AgentCheck,
 );

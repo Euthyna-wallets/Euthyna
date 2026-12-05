@@ -15,7 +15,7 @@ function fixture(options: { refuse?: string; legacy?: boolean; stuck?: boolean; 
     cancelNonce: async () => { throw new Error("not used"); },
     view: async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
       calls.push({ method, ...(args ? { args } : {}) });
-      if (method === "check_near") {
+      if (method === "check") {
         if (options.legacy) throw new Error("MethodNotFound");
         return (options.refuse ? { allowed: false, reason: options.refuse } : { allowed: true, reason: null }) as T;
       }
@@ -30,11 +30,11 @@ function fixture(options: { refuse?: string; legacy?: boolean; stuck?: boolean; 
     },
     action: async (method: string, args: Record<string, unknown>, gas?: string) => {
       calls.push({ method, args: { ...args, gas } });
-      if (method === "execute_near") {
-        const request = args.request as Record<string, unknown>;
+      if (method === "execute") {
+        const request = (args.request as { Near: Record<string, unknown> }).Near;
         op = { op_id: id, state: options.stuck ? "Pending" : "Confirmed", created_at_ns: options.stuck ? "0" : (BigInt(Date.now()) * 1_000_000n).toString(), request };
       }
-      if (method === "release_near_unconfirmed" && op) op = { ...op, state: "Unconfirmed" };
+      if (method === "release_unconfirmed" && op) op = { ...op, state: "Unconfirmed" };
       return "near-tx";
     },
   };
@@ -47,9 +47,9 @@ describe("near_transfer", () => {
     const { tools, calls } = fixture();
     const result = await tools.nearTransfer({ token: "USDC", receiverId: "card-larry.euthyna.testnet", amount: "5000000", reference: "refill-1" });
     expect(result).toMatchObject({ outcome: "sent", state: "Confirmed", receiverId: "card-larry.euthyna.testnet", amount: "5000000", nearTransactionHash: "near-tx" });
-    const check = calls.find((call) => call.method === "check_near")!;
-    expect(check.args).toEqual({ role: "card-refill", member: "larry-agent.testnet", request: { token: USDC, receiver_id: "card-larry.euthyna.testnet", amount: "5000000", memo: null, reference: "refill-1" } });
-    const execute = calls.find((call) => call.method === "execute_near")!;
+    const check = calls.find((call) => call.method === "check")!;
+    expect(check.args).toEqual({ role: "card-refill", member: "larry-agent.testnet", request: { Near: { token: USDC, receiver_id: "card-larry.euthyna.testnet", amount: "5000000", memo: null, reference: "refill-1" } } });
+    const execute = calls.find((call) => call.method === "execute")!;
     expect(BigInt(execute.args!.gas as string)).toBeGreaterThanOrEqual(50_000_000_000_000n);
   });
 
@@ -57,10 +57,10 @@ describe("near_transfer", () => {
     const { tools, calls } = fixture({ refuse: "ERR_MIN_PER_TRANSFER" });
     await expect(tools.nearTransfer({ token: "USDC", receiverId: "card-larry.euthyna.testnet", amount: "1", reference: "dust" }))
       .resolves.toEqual({ outcome: "refused", reason: "ERR_MIN_PER_TRANSFER", refusedBy: "vault" });
-    expect(calls.some((call) => call.method === "execute_near")).toBe(false);
+    expect(calls.some((call) => call.method === "execute")).toBe(false);
   });
 
-  it("says when the vault is too old for NEAR transfers", async () => {
+  it("says when the vault predates version 22", async () => {
     const { tools } = fixture({ legacy: true });
     await expect(tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5", reference: "x" }))
       .resolves.toMatchObject({ outcome: "refused", reason: expect.stringMatching(/upgrade by vote/) });
@@ -70,7 +70,7 @@ describe("near_transfer", () => {
     const { tools, calls } = fixture({ stuck: true });
     const result = await tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5000000", reference: "stuck" });
     expect(result).toMatchObject({ state: "Unconfirmed" });
-    expect(calls.find((call) => call.method === "release_near_unconfirmed")?.args).toMatchObject({ op_id: id });
+    expect(calls.find((call) => call.method === "release_unconfirmed")?.args).toMatchObject({ op_id: id });
     await expect(tools.nearStatus({ reference: "stuck" })).resolves.toMatchObject({ state: "Unconfirmed" });
   });
 
@@ -79,13 +79,13 @@ describe("near_transfer", () => {
     await tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5000000", reference: "same" });
     await expect(tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5000000", reference: "same" }))
       .resolves.toEqual({ outcome: "refused", reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" });
-    expect(calls.filter((call) => call.method === "execute_near")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "execute")).toHaveLength(1);
   });
 
   it("reports a transfer its role holds for a co-signer, and never frees it", async () => {
     const { tools, calls } = fixture({ stuck: true, held: true });
     const result = await tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5000000", reference: "big" });
     expect(result).toMatchObject({ outcome: "held", state: "held", waitingFor: ["co-signature"], expiresAt: "2030-01-01T00:00:00.000Z" });
-    expect(calls.some((call) => call.method === "release_near_unconfirmed")).toBe(false);
+    expect(calls.some((call) => call.method === "release_unconfirmed")).toBe(false);
   });
 });

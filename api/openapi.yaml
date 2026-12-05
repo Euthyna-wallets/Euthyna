@@ -4198,7 +4198,7 @@ components:
                   only. One per role. Agent wallets (`approveAgent`) are never approved.
 
                   `evm-signatures`: EIP-712 signatures by the account's EVM address that an
-                  agent asks for itself (`sign_typed_data` on the vault, vault version 12):
+                  agent asks for itself (`execute` with `TypedData` on the vault, vault version 22):
                   Permit2 approvals (`PermitSingle`) to the `permit2Spenders` only, and CoW
                   Protocol orders buying the `cowBuyTokens` only, always paid to the account.
                   `chainIds`; `tokens` the role may approve or sell, each with its `decimals` and

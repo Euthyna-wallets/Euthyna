@@ -15,6 +15,7 @@
 )]
 #![allow(clippy::too_many_arguments)]
 pub mod admission;
+pub mod agent;
 pub mod agent_quota;
 pub mod bank;
 pub mod bitcoin;

@@ -22,7 +22,7 @@ export interface DirectOperation extends Record<string, unknown> {
 export type Rpc = <T>(method: string, params: unknown[]) => Promise<T>;
 type NearPermissionView = { token: string; receivers: string[]; allowance: number[]; min_per_transfer: string; max_per_transfer: string };
 type NearOperationView = { op_id: number[]; state: string; created_at_ns: string; request: { token: string; receiver_id: string; amount: string; memo: string | null; reference: string } };
-/** execute_near: 30 Tgas for ft_transfer, 10 for the callback, 10 for itself, plus margin. */
+/** `execute` of a NEAR transfer: 30 Tgas for ft_transfer, 10 for the callback, 10 for itself, plus margin. */
 const NEAR_TRANSFER_GAS = "100000000000000";
 /** OutLayer run (120 Tgas) + callback (40) + the vault's own checks. */
 const BANK_PAYOUT_GAS = "200000000000000";
@@ -119,9 +119,9 @@ export class OnchainAgentClient {
     const { role, member } = this.vault.identity();
     const { vaultTypedIntent } = await import("./typed-data.js");
     const request = { intent: vaultTypedIntent(raw), reference };
-    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_typed_data", { role, member, request });
+    const check = await this.agentCheck({ role, member, request: { TypedData: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
-    const { hash, opId, held } = await this.opened("sign_typed_data", { role, request }, "150000000000000", "OMNIROLES_TYPED_DATA_OPERATION");
+    const { hash, opId, held } = await this.opened("execute", { role, request: { TypedData: request } }, "150000000000000", "OMNIROLES_TYPED_DATA_OPERATION");
     const id = bytesToHex(Uint8Array.from(opId));
     if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
     return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.typedDataStatus(id)) };
@@ -142,10 +142,10 @@ export class OnchainAgentClient {
   async nearCall(input: { contract: string; method: string; args: Record<string, unknown>; deposit?: string; gasTgas: number; reference: string }) {
     const { role, member } = this.vault.identity();
     const request = { contract: input.contract, method: input.method, args: JSON.stringify(input.args), deposit: input.deposit ?? "0", gas_tgas: input.gasTgas, reference: input.reference };
-    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_near_call", { role, member, request });
+    const check = await this.agentCheck({ role, member, request: { NearCall: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
     const gas = String(BigInt(input.gasTgas + 60) * 10n ** 12n);
-    const { hash, opId, held } = await this.opened("execute_near_call", { role, request }, gas, "OMNIROLES_NEAR_CALL");
+    const { hash, opId, held } = await this.opened("execute", { role, request: { NearCall: request } }, gas, "OMNIROLES_NEAR_CALL");
     const id = bytesToHex(Uint8Array.from(opId));
     if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
     return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.nearCallStatus(id)) };
@@ -168,9 +168,9 @@ export class OnchainAgentClient {
     const { role, member } = this.vault.identity();
     const rpc = solanaRpc(profile.rpcUrl);
     const request = { instructions: input.instructions, recent_blockhash: await latestBlockhash(rpc), reference: input.reference };
-    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_solana_program", { role, member, request });
+    const check = await this.agentCheck({ role, member, request: { SolanaProgram: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
-    const { hash, opId, held } = await this.opened("execute_solana_program", { role, request }, "150000000000000", "OMNIROLES_SOLANA_PROGRAM_OPERATION");
+    const { hash, opId, held } = await this.opened("execute", { role, request: { SolanaProgram: request } }, "150000000000000", "OMNIROLES_SOLANA_PROGRAM_OPERATION");
     const id = bytesToHex(Uint8Array.from(opId));
     if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
     return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.solanaProgramStatus(id, input.send ? profile : null)) };
@@ -192,9 +192,9 @@ export class OnchainAgentClient {
   async hyperliquid(input: { action: Record<string, unknown>; nonce: number; reference: string }) {
     const { role, member } = this.vault.identity();
     const request = { action: JSON.stringify(input.action), nonce: String(input.nonce), reference: input.reference };
-    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_hyperliquid", { role, member, request });
+    const check = await this.agentCheck({ role, member, request: { Hyperliquid: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
-    const { hash, opId, held } = await this.opened("execute_hyperliquid", { role, request }, "150000000000000", "OMNIROLES_HYPERLIQUID_OPERATION");
+    const { hash, opId, held } = await this.opened("execute", { role, request: { Hyperliquid: request } }, "150000000000000", "OMNIROLES_HYPERLIQUID_OPERATION");
     const id = bytesToHex(Uint8Array.from(opId));
     if (held) return { outcome: "held" as const, opId: id, nearTransactionHash: hash, ...held };
     return { outcome: "sent" as const, opId: id, nearTransactionHash: hash, ...(await this.hyperliquidStatus(id)) };
@@ -211,6 +211,17 @@ export class OnchainAgentClient {
   }
 
   constructor(private readonly vault: DirectVault, private readonly rpc: Rpc, private readonly advisory?: { preflightInvoice: (request: import("./index.js").OmniRolesOperationRequest, invoice?: InvoiceContext) => Promise<void>; check?: (request: import("./index.js").OmniRolesOperationRequest) => Promise<OperationCheckResult>; shareRevenue?: (amountWei: string) => Promise<import("./index.js").ShareRevenueOperation>; announce?: (opId: number[]) => Promise<void>; wake?: () => Promise<void>; solanaFuel?: () => Promise<{ status: string; signature?: string }> }) {}
+
+  /**
+   * The vault's `check` (version 22): what it would answer `execute`, without changing anything.
+   * A vault before 22 has no `check`: its role refuses, with the reason.
+   */
+  private async agentCheck(args: { role: string; member: string; request: Record<string, unknown> }): Promise<{ allowed: boolean; reason: string | null }> {
+    return this.vault.view<{ allowed: boolean; reason: string | null }>("check", args).catch((error: unknown) => {
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return { allowed: false, reason: "the vault predates version 22 (upgrade by vote)" };
+      throw error;
+    });
+  }
   /**
    * This agent just acted on its vault without the API. When it has an API key, it says so: the
    * company's background jobs read the vault now instead of on their next round. Best effort.
@@ -281,10 +292,7 @@ export class OnchainAgentClient {
   async bankPayout(input: { beneficiary: number; amount: string; reference: string }) {
     const { role, member } = this.vault.identity();
     const beneficiary = input.beneficiary;
-    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_bank_payout", { role, member, beneficiary, amount: input.amount, reference: input.reference }).catch((error: unknown) => {
-      if (/MethodNotFound|MethodResolveError/.test(String(error))) return { allowed: false, reason: "the vault does not support euro payouts yet (upgrade by vote)" };
-      throw error;
-    });
+    const check = await this.agentCheck({ role, member, request: { Bank: { beneficiary, amount: input.amount, reference: input.reference } } });
     if (!check.allowed) return { outcome: "refused" as const, reason: await this.payoutRefusal(check.reason, role, beneficiary, input.amount), refusedBy: "vault" as const };
     if (await this.vault.view("get_bank_payout_by_reference", { role, reference: input.reference })) {
       return { outcome: "refused" as const, reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" as const };
@@ -292,7 +300,7 @@ export class OnchainAgentClient {
     // The transaction ends only when the bank signer (an enclave) has answered the vault, which can
     // take a minute or more; an MCP client gives up on a tool call before that. So the answer comes
     // as soon as the vault holds the payout; the transaction finishes in the background.
-    const sending = this.vault.action("request_bank_payout", { role, beneficiary, amount: input.amount, reference: input.reference }, BANK_PAYOUT_GAS)
+    const sending = this.vault.action("execute", { role, request: { Bank: { beneficiary, amount: input.amount, reference: input.reference } } }, BANK_PAYOUT_GAS)
       .then((hash) => ({ hash }), (error: unknown) => ({ error }));
     const recorded = (async () => {
       const deadline = Date.now() + this.payoutWaitMs;
@@ -480,7 +488,7 @@ export class OnchainAgentClient {
     const rpc = solanaRpc(profile.rpcUrl);
     const token = solanaTokenOf(profile, input.token);
     const request = { asset: solanaAsset(token), to: solanaAddress(input.to), amount: input.amount, recent_blockhash: await latestBlockhash(rpc), reference: input.reference };
-    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_solana", { role, member: this.vault.identity().member, request });
+    const check = await this.agentCheck({ role, member: this.vault.identity().member, request: { Solana: { request, token_2022_decimals: null } } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
     // The vault cannot see the wallet's balance on Solana. Signed and never landed, a transfer
     // keeps the role reserved until its blockhash expires (no rule change on it): check first.
@@ -508,7 +516,7 @@ export class OnchainAgentClient {
     }
     // Builds the transaction (two PDA derivations for SPL) and asks MPC to sign.
     const token2022 = token.mint ? await token2022Decimals(rpc, token.mint) : null;
-    const nearTransactionHash = await this.vault.action("execute_solana", { role, request, ...(token2022 !== null ? { token_2022_decimals: token2022 } : {}) }, "150000000000000");
+    const nearTransactionHash = await this.vault.action("execute", { role, request: { Solana: { request, token_2022_decimals: token2022 } } }, "150000000000000");
     this.wake();
     let op: SolanaOperationView | null = null;
     for (let attempt = 0; attempt < 20 && !op?.signed_transaction; attempt += 1) {
@@ -519,7 +527,7 @@ export class OnchainAgentClient {
       const held = await this.held(op.op_id);
       if (held) return { outcome: "held" as const, opId: bytesToHex(Uint8Array.from(op.op_id)), nearTransactionHash, ...held };
     }
-    if (!op?.signed_transaction || !op.signature) throw new Error("the MPC signature did not come back; the budget stays reserved until release_solana_unconfirmed");
+    if (!op?.signed_transaction || !op.signature) throw new Error("the MPC signature did not come back; the budget stays reserved until release_unconfirmed");
     const signature = base58Encode(op.signature);
     await broadcast(rpc, op.signed_transaction).catch((error: unknown) => {
       if (!/already been processed/i.test(String(error))) throw error;
@@ -582,15 +590,15 @@ export class OnchainAgentClient {
       }
     }
     const request = { chain_id: input.chainId, inputs, to: input.to, amount: input.amount, change, reference: input.reference };
-    const check = await view<{ allowed: boolean; reason: string | null }>("check_bitcoin", { role, member, request });
+    const check = await this.agentCheck({ role, member, request: { Bitcoin: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
-    // check_bitcoin does not look at references: a reused one would panic in execute_bitcoin.
+    // `check` does not look at a Bitcoin payment's reference: a reused one would panic in `execute`.
     if (await view("get_bitcoin_operation_by_reference", { role, reference: input.reference })) {
       return { outcome: "refused" as const, reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" as const };
     }
     let nearTransactionHash: string;
     try {
-      nearTransactionHash = await this.vault.action("execute_bitcoin", { role, request }, "150000000000000");
+      nearTransactionHash = await this.vault.action("execute", { role, request: { Bitcoin: request } }, "150000000000000");
     } catch (error) {
       if (/MethodNameMismatch|method_name/i.test(String(error))) {
         return { outcome: "refused" as const, reason: "this agent's NEAR key predates Bitcoin payments: pair the agent again", refusedBy: "key" as const };
@@ -639,23 +647,19 @@ export class OnchainAgentClient {
   async nearTransfer(input: { token: string; receiverId: string; amount: string; memo?: string; reference: string }) {
     const { role, member } = this.vault.identity();
     const request = { token: input.token, receiver_id: input.receiverId, amount: input.amount, memo: input.memo ?? null, reference: input.reference };
-    // Older vaults do not have NEAR transfers; any other error is not a refusal.
-    const check = await this.vault.view<{ allowed: boolean; reason: string | null }>("check_near", { role, member, request }).catch((error: unknown) => {
-      if (/MethodNotFound|MethodResolveError/.test(String(error))) return { allowed: false, reason: "the vault does not support NEAR transfers yet (upgrade by vote)" };
-      throw error;
-    });
+    const check = await this.agentCheck({ role, member, request: { Near: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
-    // check_near does not look at references: a reused one would panic in execute_near.
+    // `check` does not look at a NEAR transfer's reference: a reused one would panic in `execute`.
     if (await this.vault.view("get_near_operation_by_reference", { role, reference: input.reference })) {
       return { outcome: "refused" as const, reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" as const };
     }
     let nearTransactionHash: string;
     try {
-      nearTransactionHash = await this.vault.action("execute_near", { role, request }, NEAR_TRANSFER_GAS);
+      nearTransactionHash = await this.vault.action("execute", { role, request: { Near: request } }, NEAR_TRANSFER_GAS);
     } catch (error) {
-      // Agent keys made before NEAR transfers cannot call execute_near.
+      // Agent keys paired before vault 22 cannot call `execute`.
       if (/MethodNameMismatch|method_name/i.test(String(error))) {
-        return { outcome: "refused" as const, reason: "this agent's NEAR key predates NEAR transfers: pair the agent again", refusedBy: "key" as const };
+        return { outcome: "refused" as const, reason: "this agent's NEAR key predates vault 22: pair the agent again", refusedBy: "key" as const };
       }
       throw error;
     }
@@ -677,7 +681,7 @@ export class OnchainAgentClient {
       const config = await this.vault.view<{ unconfirmed_after_ns: string }>("get_settlement_config");
       if (BigInt(Date.now()) * 1_000_000n - BigInt(op.created_at_ns) >= BigInt(config.unconfirmed_after_ns)) {
         // Our clock may run ahead of the chain's: too early is not an error, just not yet.
-        await this.vault.action("release_near_unconfirmed", { op_id: op.op_id }).catch((error: unknown) => {
+        await this.vault.action("release_unconfirmed", { op_id: op.op_id }).catch((error: unknown) => {
           if (!/ERR_UNCONFIRMED_TOO_EARLY|ERR_NOT_PENDING|ERR_OPERATION_HELD/.test(String(error))) throw error;
         });
         op = (await read()) ?? op;

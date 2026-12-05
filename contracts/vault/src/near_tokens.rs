@@ -122,6 +122,11 @@ pub(crate) fn validate_permissions(permissions: &[NearPermission]) {
 fn operation(op_id: &OperationId) -> NearOperation {
     read(&key(KEY_OPERATION, op_id)).unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))
 }
+/// Whether `op_id` is one of this module's operations.
+pub(crate) fn has_operation(op_id: &OperationId) -> bool {
+    env::storage_has_key(&key(KEY_OPERATION, op_id))
+}
+
 fn store(op: &NearOperation) {
     write(&key(KEY_OPERATION, &op.op_id), op);
 }
@@ -171,7 +176,7 @@ impl Vault {
     }
 
     /// Dry run: would `execute_near` accept this from `member`?
-    pub fn check_near(
+    pub(crate) fn check_near(
         &self,
         role: String,
         member: AccountId,
@@ -190,7 +195,7 @@ impl Vault {
     }
 
     /// Agent: checked, charged to the budget, then `ft_transfer` from the vault.
-    pub fn execute_near(
+    pub(crate) fn execute_near(
         &mut self,
         role: String,
         request: NearTransferRequest,
@@ -258,7 +263,7 @@ impl Vault {
 
     /// Anyone, after the unconfirmed timeout, for an operation whose callback
     /// never ran: frees the role and the membership, keeps the budget spent.
-    pub fn release_near_unconfirmed(&mut self, op_id: OperationId) {
+    pub(crate) fn release_near_unconfirmed(&mut self, op_id: OperationId) {
         // A held operation has not started: nothing to release (holds.rs).
         require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);
@@ -489,17 +494,17 @@ mod tests {
     fn transfers_below_the_floor_are_refused() {
         let v = vault();
         context(AGENT, 2);
-        let check = v.check_near(
+        let check = v.check(
             "cards".into(),
             AGENT.parse().unwrap(),
-            request(999_999, "tiny"),
+            crate::agent::AgentRequest::Near(request(999_999, "tiny")),
         );
         assert!(!check.allowed);
         assert_eq!(check.reason.as_deref(), Some("ERR_MIN_PER_TRANSFER"));
-        let check = v.check_near(
+        let check = v.check(
             "cards".into(),
             AGENT.parse().unwrap(),
-            request(1_000_000, "floor"),
+            crate::agent::AgentRequest::Near(request(1_000_000, "floor")),
         );
         assert!(check.allowed);
     }
@@ -509,7 +514,10 @@ mod tests {
     fn execute_refuses_below_the_floor() {
         let mut v = vault();
         context(AGENT, 2);
-        let _ = v.execute_near("cards".into(), request(1, "dust"));
+        let _ = v.execute(
+            "cards".into(),
+            crate::agent::AgentRequest::Near(request(1, "dust")),
+        );
     }
 
     #[test]
@@ -526,7 +534,10 @@ mod tests {
 
     fn pending_operation(v: &mut Vault) -> OperationId {
         context(AGENT, 2);
-        let _ = v.execute_near("cards".into(), request(2_000_000, "card-refill"));
+        let _ = v.execute(
+            "cards".into(),
+            crate::agent::AgentRequest::Near(request(2_000_000, "card-refill")),
+        );
         let op = v
             .get_near_operation_by_reference("cards".into(), "card-refill".into())
             .expect("operation stored");
@@ -541,7 +552,7 @@ mod tests {
         let mut v = vault();
         let id = pending_operation(&mut v);
         context("stranger.testnet", 3);
-        v.release_near_unconfirmed(id);
+        v.release_unconfirmed(id);
     }
 
     #[test]
@@ -549,7 +560,7 @@ mod tests {
         let mut v = vault();
         let id = pending_operation(&mut v);
         context("stranger.testnet", 2 + SIX_HOURS + 1);
-        v.release_near_unconfirmed(id);
+        v.release_unconfirmed(id);
         let op = v.get_near_operation(id).unwrap();
         assert_eq!(op.state, NearOperationState::Unconfirmed);
         let budget = v.allowances.get(&BUDGET).unwrap();
@@ -573,7 +584,7 @@ mod tests {
         let mut v = vault();
         let id = pending_operation(&mut v);
         context("stranger.testnet", 2 + SIX_HOURS + 1);
-        v.release_near_unconfirmed(id);
-        v.release_near_unconfirmed(id);
+        v.release_unconfirmed(id);
+        v.release_unconfirmed(id);
     }
 }

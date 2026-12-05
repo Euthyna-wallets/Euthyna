@@ -206,57 +206,8 @@
         }
       },
       {
-        "name": "check_bank_payout",
-        "doc": " Dry run: would `request_bank_payout` accept this from `member`?",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "member",
-              "type_schema": {
-                "description": "NEAR Account Identifier.\n\nThis is a unique, syntactically valid, human-readable account identifier on the NEAR network.\n\n[See the crate-level docs for information about validation.](index.html#account-id-rules)\n\nAlso see [Error kind precedence](AccountId#error-kind-precedence).\n\n## Examples\n\n``` use near_account_id::AccountId;\n\nlet alice: AccountId = \"alice.near\".parse().unwrap();\n\nassert!(\"ƒelicia.near\".parse::<AccountId>().is_err()); // (ƒ is not f) ```",
-                "type": "string"
-              }
-            },
-            {
-              "name": "beneficiary",
-              "type_schema": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0.0
-              }
-            },
-            {
-              "name": "amount",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "reference",
-              "type_schema": {
-                "type": "string"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/BankCheck"
-          }
-        }
-      },
-      {
-        "name": "check_bitcoin",
-        "doc": " Dry run: would `execute_bitcoin` accept this from `member`?",
+        "name": "check",
+        "doc": " Whether `member` may have `request` executed in `role` now. Nothing is reserved.",
         "kind": "view",
         "params": {
           "serialization_type": "json",
@@ -277,7 +228,7 @@
             {
               "name": "request",
               "type_schema": {
-                "$ref": "#/definitions/BitcoinPaymentRequest"
+                "$ref": "#/definitions/AgentRequest"
               }
             }
           ]
@@ -285,7 +236,7 @@
         "result": {
           "serialization_type": "json",
           "type_schema": {
-            "$ref": "#/definitions/SolanaCheck"
+            "$ref": "#/definitions/AgentCheck"
           }
         }
       },
@@ -308,111 +259,6 @@
           "serialization_type": "json",
           "type_schema": {
             "type": "string"
-          }
-        }
-      },
-      {
-        "name": "check_hyperliquid",
-        "doc": " Dry run: would `execute_hyperliquid` accept this from `member`?",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "member",
-              "type_schema": {
-                "description": "NEAR Account Identifier.\n\nThis is a unique, syntactically valid, human-readable account identifier on the NEAR network.\n\n[See the crate-level docs for information about validation.](index.html#account-id-rules)\n\nAlso see [Error kind precedence](AccountId#error-kind-precedence).\n\n## Examples\n\n``` use near_account_id::AccountId;\n\nlet alice: AccountId = \"alice.near\".parse().unwrap();\n\nassert!(\"ƒelicia.near\".parse::<AccountId>().is_err()); // (ƒ is not f) ```",
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/HyperliquidRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/NearCheck"
-          }
-        }
-      },
-      {
-        "name": "check_near",
-        "doc": " Dry run: would `execute_near` accept this from `member`?",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "member",
-              "type_schema": {
-                "description": "NEAR Account Identifier.\n\nThis is a unique, syntactically valid, human-readable account identifier on the NEAR network.\n\n[See the crate-level docs for information about validation.](index.html#account-id-rules)\n\nAlso see [Error kind precedence](AccountId#error-kind-precedence).\n\n## Examples\n\n``` use near_account_id::AccountId;\n\nlet alice: AccountId = \"alice.near\".parse().unwrap();\n\nassert!(\"ƒelicia.near\".parse::<AccountId>().is_err()); // (ƒ is not f) ```",
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/NearTransferRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/NearCheck"
-          }
-        }
-      },
-      {
-        "name": "check_near_call",
-        "doc": " Dry run: would `execute_near_call` accept this from `member`?",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "member",
-              "type_schema": {
-                "description": "NEAR Account Identifier.\n\nThis is a unique, syntactically valid, human-readable account identifier on the NEAR network.\n\n[See the crate-level docs for information about validation.](index.html#account-id-rules)\n\nAlso see [Error kind precedence](AccountId#error-kind-precedence).\n\n## Examples\n\n``` use near_account_id::AccountId;\n\nlet alice: AccountId = \"alice.near\".parse().unwrap();\n\nassert!(\"ƒelicia.near\".parse::<AccountId>().is_err()); // (ƒ is not f) ```",
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/NearCallRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/NearCheck"
           }
         }
       },
@@ -448,111 +294,6 @@
           "serialization_type": "json",
           "type_schema": {
             "$ref": "#/definitions/OperationCheck"
-          }
-        }
-      },
-      {
-        "name": "check_solana",
-        "doc": " Dry run: would `execute_solana` accept this from `member`?",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "member",
-              "type_schema": {
-                "description": "NEAR Account Identifier.\n\nThis is a unique, syntactically valid, human-readable account identifier on the NEAR network.\n\n[See the crate-level docs for information about validation.](index.html#account-id-rules)\n\nAlso see [Error kind precedence](AccountId#error-kind-precedence).\n\n## Examples\n\n``` use near_account_id::AccountId;\n\nlet alice: AccountId = \"alice.near\".parse().unwrap();\n\nassert!(\"ƒelicia.near\".parse::<AccountId>().is_err()); // (ƒ is not f) ```",
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/SolanaTransferRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/SolanaCheck"
-          }
-        }
-      },
-      {
-        "name": "check_solana_program",
-        "doc": " Dry run: would `execute_solana_program` accept this from `member`?",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "member",
-              "type_schema": {
-                "description": "NEAR Account Identifier.\n\nThis is a unique, syntactically valid, human-readable account identifier on the NEAR network.\n\n[See the crate-level docs for information about validation.](index.html#account-id-rules)\n\nAlso see [Error kind precedence](AccountId#error-kind-precedence).\n\n## Examples\n\n``` use near_account_id::AccountId;\n\nlet alice: AccountId = \"alice.near\".parse().unwrap();\n\nassert!(\"ƒelicia.near\".parse::<AccountId>().is_err()); // (ƒ is not f) ```",
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/SolanaProgramRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/SolanaCheck"
-          }
-        }
-      },
-      {
-        "name": "check_typed_data",
-        "doc": " Dry run: would `sign_typed_data` accept this from `member`?",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "member",
-              "type_schema": {
-                "description": "NEAR Account Identifier.\n\nThis is a unique, syntactically valid, human-readable account identifier on the NEAR network.\n\n[See the crate-level docs for information about validation.](index.html#account-id-rules)\n\nAlso see [Error kind precedence](AccountId#error-kind-precedence).\n\n## Examples\n\n``` use near_account_id::AccountId;\n\nlet alice: AccountId = \"alice.near\".parse().unwrap();\n\nassert!(\"ƒelicia.near\".parse::<AccountId>().is_err()); // (ƒ is not f) ```",
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/TypedDataAgentRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/NearCheck"
           }
         }
       },
@@ -751,9 +492,12 @@
         }
       },
       {
-        "name": "execute_bitcoin",
-        "doc": " Agent: one payment, checked, charged to the role's budget and sent to be signed. The first\n input is signed in this call; anyone starts the others (`start_owner_bitcoin_input`).",
+        "name": "execute",
+        "doc": " The calling agent's request, in `role`: admitted, then signed (or held, as its role says).",
         "kind": "call",
+        "modifiers": [
+          "payable"
+        ],
         "params": {
           "serialization_type": "json",
           "args": [
@@ -766,91 +510,7 @@
             {
               "name": "request",
               "type_schema": {
-                "$ref": "#/definitions/BitcoinPaymentRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/PromiseOrValueNull"
-          }
-        }
-      },
-      {
-        "name": "execute_hyperliquid",
-        "doc": " Agent: checked, charged, then signed by MPC with the company's EVM key.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/HyperliquidRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/PromiseOrValueNull"
-          }
-        }
-      },
-      {
-        "name": "execute_near",
-        "doc": " Agent: checked, charged to the budget, then `ft_transfer` from the vault.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/NearTransferRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/PromiseOrValueNull"
-          }
-        }
-      },
-      {
-        "name": "execute_near_call",
-        "doc": " Agent: checked, charged, then the vault calls the contract itself.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/NearCallRequest"
+                "$ref": "#/definitions/AgentRequest"
               }
             }
           ]
@@ -907,73 +567,6 @@
                 },
                 "maxItems": 32,
                 "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/PromiseOrValueNull"
-          }
-        }
-      },
-      {
-        "name": "execute_solana",
-        "doc": " Agent: checked, charged to the budget and signed in one call, so the\n blockhash is still fresh when the signature comes back.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/SolanaTransferRequest"
-              }
-            },
-            {
-              "name": "token_2022_decimals",
-              "type_schema": {
-                "type": [
-                  "integer",
-                  "null"
-                ],
-                "format": "uint8",
-                "minimum": 0.0
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/PromiseOrValueNull"
-          }
-        }
-      },
-      {
-        "name": "execute_solana_program",
-        "doc": " Agent: checked, charged and signed in one call, like Solana transfers.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/SolanaProgramRequest"
               }
             }
           ]
@@ -4502,99 +4095,8 @@
         }
       },
       {
-        "name": "release_near_call_unconfirmed",
-        "doc": " Anyone, after the unconfirmed timeout, for a call whose callback never ran.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        }
-      },
-      {
-        "name": "release_near_unconfirmed",
-        "doc": " Anyone, after the unconfirmed timeout, for an operation whose callback\n never ran: frees the role and the membership, keeps the budget spent.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        }
-      },
-      {
-        "name": "release_solana_program_unconfirmed",
-        "doc": " Anyone, once the transaction can no longer land: the budgets stay spent.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        }
-      },
-      {
-        "name": "release_solana_unconfirmed",
-        "doc": " Anyone, once the transaction can no longer land: the budget stays spent.\n\n A Solana transaction is valid for 150 blocks after its blockhash (one to two minutes), and the\n blockhash existed before the vault signed: the message has no durable nonce (the vault builds\n it). So `SOLANA_EXPIRED_AFTER_NS` after signing, a transaction that has not landed never\n will, and the role is freed then rather than after the settlement timeout.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        }
-      },
-      {
         "name": "release_unconfirmed",
+        "doc": " An operation signed but never seen on its chain, past the settlement window: it gives back\n what it held (budget, use, role, nonce). Open to anyone; whatever its chain.",
         "kind": "call",
         "params": {
           "serialization_type": "json",
@@ -4628,51 +4130,6 @@
               }
             }
           ]
-        }
-      },
-      {
-        "name": "request_bank_payout",
-        "doc": " Agent: checked and charged to the budget, then the bank signer is asked for the\n partner's rule. Returns the payout id; the transfer follows in the callback.",
-        "kind": "call",
-        "modifiers": [
-          "payable"
-        ],
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "beneficiary",
-              "type_schema": {
-                "type": "integer",
-                "format": "uint32",
-                "minimum": 0.0
-              }
-            },
-            {
-              "name": "amount",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "reference",
-              "type_schema": {
-                "type": "string"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/Promise"
-          }
         }
       },
       {
@@ -4918,36 +4375,7 @@
       },
       {
         "name": "settle_solana",
-        "doc": " Anyone: ask MPC to attest the transaction succeeded at `Finalized`.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/Promise"
-          }
-        }
-      },
-      {
-        "name": "settle_solana_program",
-        "doc": " Anyone: ask MPC to attest the transaction succeeded at `Finalized`.",
+        "doc": " A Solana operation the vault signed, settled on NEAR MPC's attestation of its transaction.\n Open to anyone; a transfer or a program's instruction alike.",
         "kind": "call",
         "params": {
           "serialization_type": "json",
@@ -5044,34 +4472,6 @@
           "serialization_type": "json",
           "type_schema": {
             "$ref": "#/definitions/Promise"
-          }
-        }
-      },
-      {
-        "name": "sign_typed_data",
-        "doc": " Agent: the vault writes the EIP-712 message, checks and charges the role, then MPC signs it.",
-        "kind": "call",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "request",
-              "type_schema": {
-                "$ref": "#/definitions/TypedDataAgentRequest"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "$ref": "#/definitions/PromiseOrValueNull"
           }
         }
       },
@@ -5798,6 +5198,24 @@
             }
           }
         },
+        "AgentCheck": {
+          "description": "Whether `execute` would take a request now, and why not.",
+          "type": "object",
+          "required": [
+            "allowed"
+          ],
+          "properties": {
+            "allowed": {
+              "type": "boolean"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
         "AgentQuota": {
           "type": "object",
           "required": [
@@ -5817,6 +5235,149 @@
               "minimum": 0.0
             }
           }
+        },
+        "AgentRequest": {
+          "description": "What an agent asks for, by chain.",
+          "oneOf": [
+            {
+              "description": "SOL or an SPL token to a listed recipient. `token_2022_decimals`: the token's decimals when it is a Token-2022 mint (its transfer names them).",
+              "type": "object",
+              "required": [
+                "Solana"
+              ],
+              "properties": {
+                "Solana": {
+                  "type": "object",
+                  "required": [
+                    "request"
+                  ],
+                  "properties": {
+                    "request": {
+                      "$ref": "#/definitions/SolanaTransferRequest"
+                    },
+                    "token_2022_decimals": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "uint8",
+                      "minimum": 0.0
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "An instruction of a listed Solana program.",
+              "type": "object",
+              "required": [
+                "SolanaProgram"
+              ],
+              "properties": {
+                "SolanaProgram": {
+                  "$ref": "#/definitions/SolanaProgramRequest"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "NEAR or a NEP-141 token to a listed recipient.",
+              "type": "object",
+              "required": [
+                "Near"
+              ],
+              "properties": {
+                "Near": {
+                  "$ref": "#/definitions/NearTransferRequest"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "A call of a listed NEAR contract.",
+              "type": "object",
+              "required": [
+                "NearCall"
+              ],
+              "properties": {
+                "NearCall": {
+                  "$ref": "#/definitions/NearCallRequest"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "Bitcoin to a listed address.",
+              "type": "object",
+              "required": [
+                "Bitcoin"
+              ],
+              "properties": {
+                "Bitcoin": {
+                  "$ref": "#/definitions/BitcoinPaymentRequest"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "A Hyperliquid order, cancellation or transfer.",
+              "type": "object",
+              "required": [
+                "Hyperliquid"
+              ],
+              "properties": {
+                "Hyperliquid": {
+                  "$ref": "#/definitions/HyperliquidRequest"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "An EIP-712 message (a Permit2 approval, a CoW order or its cancellation).",
+              "type": "object",
+              "required": [
+                "TypedData"
+              ],
+              "properties": {
+                "TypedData": {
+                  "$ref": "#/definitions/TypedDataAgentRequest"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "description": "Euros to a voted beneficiary, by bank transfer.",
+              "type": "object",
+              "required": [
+                "Bank"
+              ],
+              "properties": {
+                "Bank": {
+                  "type": "object",
+                  "required": [
+                    "amount",
+                    "beneficiary",
+                    "reference"
+                  ],
+                  "properties": {
+                    "amount": {
+                      "type": "string"
+                    },
+                    "beneficiary": {
+                      "type": "integer",
+                      "format": "uint32",
+                      "minimum": 0.0
+                    },
+                    "reference": {
+                      "type": "string"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
         },
         "Allowance": {
           "type": "object",
@@ -6076,23 +5637,6 @@
             },
             "name": {
               "type": "string"
-            }
-          }
-        },
-        "BankCheck": {
-          "type": "object",
-          "required": [
-            "allowed"
-          ],
-          "properties": {
-            "allowed": {
-              "type": "boolean"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           }
         },
@@ -8150,23 +7694,6 @@
             },
             "reference": {
               "type": "string"
-            }
-          }
-        },
-        "NearCheck": {
-          "type": "object",
-          "required": [
-            "allowed"
-          ],
-          "properties": {
-            "allowed": {
-              "type": "boolean"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           }
         },
@@ -10855,23 +10382,6 @@
               "type": "integer",
               "format": "uint16",
               "minimum": 0.0
-            }
-          }
-        },
-        "SolanaCheck": {
-          "type": "object",
-          "required": [
-            "allowed"
-          ],
-          "properties": {
-            "allowed": {
-              "type": "boolean"
-            },
-            "reason": {
-              "type": [
-                "string",
-                "null"
-              ]
             }
           }
         },

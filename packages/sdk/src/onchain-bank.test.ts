@@ -13,7 +13,7 @@ function vault(input: { actionMs: number; recordedAfterMs: number; actionError?:
     authorize: (async () => { throw new Error("unused"); }) as never,
     cancelNonce: (async () => { throw new Error("unused"); }) as never,
     view: async <T,>(method: string): Promise<T> => {
-      if (method === "check_bank_payout") return { allowed: true, reason: null } as T;
+      if (method === "check") return { allowed: true, reason: null } as T;
       if (method === "get_bank_payout_by_reference") return ((recorded || Date.now() - started >= input.recordedAfterMs) && (recorded = true) ? payout : null) as T;
       return null as T;
     },
@@ -50,7 +50,7 @@ describe("bankPayout", () => {
     const v = vault({ actionMs: 5, recordedAfterMs: 0 });
     const view = v.view;
     v.view = async <T,>(method: string, args?: Record<string, unknown>): Promise<T> => {
-      if (method === "check_bank_payout") return { allowed: false, reason: "ERR_BANK_PAYOUT_PENDING" } as T;
+      if (method === "check") return { allowed: false, reason: "ERR_BANK_PAYOUT_PENDING" } as T;
       if (method === "list_bank_beneficiaries") return [{ id: 1 }] as T;
       if (method === "get_bank_permission") return { max_per_payout: "10000000" } as T;
       return view<T>(method, args);

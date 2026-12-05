@@ -4,6 +4,7 @@ approve_recovery_by_email
 authorize
 cancel_nonce
 cancel_prepared
+check
 check_operation
 client_id
 co_sign
@@ -13,6 +14,7 @@ confirm_cancellation
 contract_source_metadata
 council
 drop_expired_hold
+execute
 execute_queued_operation
 execute_rule_change
 expire_operation

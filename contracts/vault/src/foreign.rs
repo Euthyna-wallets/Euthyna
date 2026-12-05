@@ -315,7 +315,7 @@ impl Vault {
             );
         }
     }
-    pub fn release_unconfirmed(&mut self, op_id: OperationId) {
+    pub(crate) fn release_evm_unconfirmed(&mut self, op_id: OperationId) {
         let op = self
             .operations
             .get(&op_id)

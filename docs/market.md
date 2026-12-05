@@ -26,7 +26,7 @@ vault's NEAR balance, so it bounds how many records a compromised agent can make
 
 ### What the agent calls
 
-`execute_near(role, { token, receiver_id, amount, memo, reference })`, with at least 50 Tgas.
+`execute(role, { Near: { token, receiver_id, amount, memo, reference } })`, with at least 50 Tgas.
 
 The vault refuses unless all of these hold:
 
@@ -56,7 +56,7 @@ token with 1 yoctoNEAR and 30 Tgas. The private callback `on_near_transfer` then
 
 If the callback never runs (for example it ran out of gas), the operation would stay `Pending`
 and hold its reservation. After the vault's unconfirmed timeout (`settlement_config.unconfirmed_after_ns`,
-6 hours by default), anyone can call `release_near_unconfirmed(op_id)`: the operation becomes
+6 hours by default), anyone can call `release_unconfirmed(op_id)`: the operation becomes
 `Unconfirmed`, the role and membership reservations are freed, and the budget and membership use
 **stay spent**, because the tokens may have left. Same rule as `release_unconfirmed` on EVM and
 `release_solana_unconfirmed` on Solana. Logs `OMNIROLES_NEAR_UNCONFIRMED`.
@@ -66,7 +66,7 @@ on a token the DAO voted.
 
 Views: `get_near_permissions(role)`, `get_near_operation(op_id)`,
 `get_near_operation_by_reference(role, reference)`, and the dry run
-`check_near(role, member, request)`.
+`check(role, member, { Near: request })`.
 
 ### Upgrading an existing vault
 
@@ -108,8 +108,8 @@ up from the relayer before drafting the vote. By hand, a plain NEAR transfer to 
   itself, or that plus this one clearing change (it only removes rights). A NEAR block on a vault older than
   this version is refused with « vote the vault upgrade first ».
 - **Agent** (`OnchainAgentClient.nearTransfer`, MCP `near_transfer` and `near_status`): dry run with
-  `check_near`, then `execute_near` with 100 Tgas; the result is read back by reference. `near_status` calls
-  `release_near_unconfirmed` once the timeout has passed. `execute_near` and `release_near_unconfirmed` are in
+  `check`, then `execute` with 100 Tgas; the result is read back by reference. `near_status` calls
+  `release_unconfirmed` once the timeout has passed. `execute` and `release_unconfirmed` are in
   `AGENT_FUNCTION_CALL_METHODS`. **Agents paired before this version** keep a valid key (attested as `outdated`);
   `near_transfer` answers « this agent's NEAR key predates NEAR transfers: pair the agent again ».
 - **API**: Holdings show the vault's and the cards' token balances (stablecoin = $1). Activity reads

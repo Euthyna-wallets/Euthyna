@@ -3,7 +3,7 @@
  *
  * - landed and finalized → `settle_solana` (MPC attests it on chain; the vault trusts nothing else);
  * - not landed yet, while its blockhash may still be valid → broadcast again (the agent may be gone);
- * - not landed after `SOLANA_EXPIRED_AFTER_MS` → `release_solana_unconfirmed` (the role is freed;
+ * - not landed after `SOLANA_EXPIRED_AFTER_MS` → `release_unconfirmed` (the role is freed;
  *   vaults before that version take their settlement timeout: retried then).
  *
  * The RPC only says when to act; every decision is the vault's. Operations come from the vault's own
@@ -92,7 +92,7 @@ export class SolanaFollower {
     const release = async () => {
       if (item.releaseAt && now < item.releaseAt) return void (item.next = item.releaseAt);
       try {
-        await this.near.callFunction(item.vault, "release_solana_unconfirmed", opArgs, "30000000000000", "0");
+        await this.near.callFunction(item.vault, "release_unconfirmed", opArgs, "30000000000000", "0");
         this.log("worker.solana_released", { vault: item.vault, opId: item.opId, ageMinutes: Math.round(age / 60_000) });
         item.next = now + FOLLOW_EVERY_MS;
       } catch (error) {

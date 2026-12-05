@@ -160,7 +160,7 @@ impl Vault {
     }
 
     /// Dry run: would `execute_bitcoin` accept this from `member`?
-    pub fn check_bitcoin(
+    pub(crate) fn check_bitcoin(
         &self,
         role: String,
         member: AccountId,
@@ -177,7 +177,7 @@ impl Vault {
 
     /// Agent: one payment, checked, charged to the role's budget and sent to be signed. The first
     /// input is signed in this call; anyone starts the others (`start_owner_bitcoin_input`).
-    pub fn execute_bitcoin(
+    pub(crate) fn execute_bitcoin(
         &mut self,
         role: String,
         request: BitcoinPaymentRequest,
@@ -431,8 +431,12 @@ mod tests {
         }
     }
     fn reason(v: &Vault, request: BitcoinPaymentRequest) -> Option<String> {
-        v.check_bitcoin("btc".into(), AGENT.parse().unwrap(), request)
-            .reason
+        v.check(
+            "btc".into(),
+            AGENT.parse().unwrap(),
+            crate::agent::AgentRequest::Bitcoin(request),
+        )
+        .reason
     }
     fn balance(v: &Vault) -> u128 {
         v.allowances.get(&BUDGET).unwrap().balance.0
@@ -442,7 +446,10 @@ mod tests {
     fn an_agent_pays_a_listed_address_and_the_amount_and_fee_leave_the_budget() {
         let mut v = setup(|_| {});
         assert_eq!(reason(&v, payment("inv-1")), None);
-        drop(v.execute_bitcoin("btc".into(), payment("inv-1")));
+        drop(v.execute(
+            "btc".into(),
+            crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
+        ));
         // The vault wrote the outputs itself: the payee, then the change to the account.
         let tx = v.get_owner_bitcoin_transaction(1).unwrap();
         let outputs: Vec<(&str, u64)> = tx
@@ -481,8 +488,8 @@ mod tests {
             change: U64(138_000),
             ..payment("inv-1")
         };
-        drop(v.execute_bitcoin("btc".into(), small()));
-        drop(v.execute_bitcoin("btc".into(), small()));
+        drop(v.execute("btc".into(), crate::agent::AgentRequest::Bitcoin(small())));
+        drop(v.execute("btc".into(), crate::agent::AgentRequest::Bitcoin(small())));
     }
 
     #[test]
@@ -546,10 +553,10 @@ mod tests {
             Some("ERR_EMPTY_REFERENCE")
         );
         // Not a member.
-        let stranger = v.check_bitcoin(
+        let stranger = v.check(
             "btc".into(),
             "stranger.testnet".parse().unwrap(),
-            payment("inv-1"),
+            crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
         );
         assert_eq!(stranger.reason.as_deref(), Some("ERR_MEMBERSHIP_NOT_FOUND"));
     }
@@ -560,7 +567,7 @@ mod tests {
         let mut v = setup(|_| {});
         let mut request = payment("inv-1");
         request.to = OTHER.into();
-        drop(v.execute_bitcoin("btc".into(), request));
+        drop(v.execute("btc".into(), crate::agent::AgentRequest::Bitcoin(request)));
     }
 
     #[test]
@@ -606,7 +613,10 @@ mod tests {
             config.operation_delay_threshold = Some(U128(50_000));
             config.operation_delay_ns = 1_000;
         });
-        drop(v.execute_bitcoin("btc".into(), payment("inv-1")));
+        drop(v.execute(
+            "btc".into(),
+            crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
+        ));
         let op = v
             .get_bitcoin_operation_by_reference("btc".into(), "inv-1".into())
             .unwrap();
@@ -640,7 +650,10 @@ mod tests {
             config.operation_delay_threshold = Some(U128(50_000));
             config.operation_delay_ns = 1_000;
         });
-        drop(v.execute_bitcoin("btc".into(), payment("inv-1")));
+        drop(v.execute(
+            "btc".into(),
+            crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
+        ));
         let op = v
             .get_bitcoin_operation_by_reference("btc".into(), "inv-1".into())
             .unwrap();
@@ -657,7 +670,10 @@ mod tests {
         context(AGENT, 10 + 2 * PURGE_AFTER_NS);
         assert!(
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                drop(v.execute_bitcoin("btc".into(), payment("inv-1")));
+                drop(v.execute(
+                    "btc".into(),
+                    crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
+                ));
             }))
             .is_err()
         );
@@ -666,7 +682,10 @@ mod tests {
     #[test]
     fn a_payment_is_forgotten_thirty_days_after_it_could_last_be_signed() {
         let mut v = setup(|_| {});
-        drop(v.execute_bitcoin("btc".into(), payment("inv-1")));
+        drop(v.execute(
+            "btc".into(),
+            crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
+        ));
         let op = v
             .get_bitcoin_operation_by_reference("btc".into(), "inv-1".into())
             .unwrap();
@@ -691,7 +710,7 @@ mod tests {
             value: U64(10_000),
         });
         request.change = U64(58_000);
-        drop(v.execute_bitcoin("btc".into(), request));
+        drop(v.execute("btc".into(), crate::agent::AgentRequest::Bitcoin(request)));
         assert_eq!(
             v.get_bitcoin_operation_by_sequence(1).unwrap().reference,
             "inv-1"
