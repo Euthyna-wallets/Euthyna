@@ -64,8 +64,8 @@ and hold its reservation. After the vault's unconfirmed timeout (`settlement_con
 The vault never calls anything other than `ft_transfer` on a listed token, and `storage_deposit`
 on a token the DAO voted.
 
-Views: `get_near_permissions(role)`, `get_near_operation(op_id)`,
-`get_near_operation_by_reference(role, reference)`, and the dry run
+Views: `get_near_permissions(role)`, `get_agent_operation(op_id)`,
+`get_agent_operation_by_reference(role, reference)` (tagged `Near`), and the dry run
 `check(role, member, { Near: request })`.
 
 ### Upgrading an existing vault

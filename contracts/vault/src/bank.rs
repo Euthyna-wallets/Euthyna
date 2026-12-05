@@ -576,7 +576,7 @@ impl Vault {
         permission_of(&role)
     }
 
-    pub fn get_bank_payout(&self, op_id: OperationId) -> Option<BankPayout> {
+    pub(crate) fn get_bank_payout(&self, op_id: OperationId) -> Option<BankPayout> {
         read(&key(KEY_PAYOUT, &op_id))
     }
 
@@ -600,7 +600,7 @@ impl Vault {
     }
 
     /// The payout an agent started with this reference, if any.
-    pub fn get_bank_payout_by_reference(
+    pub(crate) fn get_bank_payout_by_reference(
         &self,
         role: String,
         reference: String,

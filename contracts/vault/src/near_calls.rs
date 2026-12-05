@@ -451,7 +451,7 @@ impl Vault {
         crate::agent_cosigners_allowed(&role)
     }
 
-    pub fn get_near_call(&self, op_id: OperationId) -> Option<NearCallOperation> {
+    pub(crate) fn get_near_call(&self, op_id: OperationId) -> Option<NearCallOperation> {
         read(&key(KEY_OPERATION, &op_id))
     }
 

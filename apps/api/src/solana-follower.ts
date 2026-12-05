@@ -75,7 +75,8 @@ export class SolanaFollower {
   }
 
   private async view(vault: string, opId: string): Promise<SolanaOperationView | null> {
-    return await this.near.viewFunction<SolanaOperationView | null>(vault, "get_solana_operation", { op_id: Array.from(Buffer.from(opId.slice(2), "hex")) }).catch(() => null);
+    const found = await this.near.viewFunction<{ Solana?: SolanaOperationView } | null>(vault, "get_agent_operation", { op_id: Array.from(Buffer.from(opId.slice(2), "hex")) }).catch(() => null);
+    return found?.Solana ?? null;
   }
 
   private async step(item: Followed): Promise<void> {

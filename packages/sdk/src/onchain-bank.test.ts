@@ -14,7 +14,7 @@ function vault(input: { actionMs: number; recordedAfterMs: number; actionError?:
     cancelNonce: (async () => { throw new Error("unused"); }) as never,
     view: async <T,>(method: string): Promise<T> => {
       if (method === "check") return { allowed: true, reason: null } as T;
-      if (method === "get_bank_payout_by_reference") return ((recorded || Date.now() - started >= input.recordedAfterMs) && (recorded = true) ? payout : null) as T;
+      if (method === "get_agent_operation_by_reference") return ((recorded || Date.now() - started >= input.recordedAfterMs) && (recorded = true) && payout ? { Bank: payout } : null) as T;
       return null as T;
     },
     action: async () => {

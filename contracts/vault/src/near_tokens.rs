@@ -160,19 +160,8 @@ impl Vault {
         permissions_of(&role)
     }
 
-    pub fn get_near_operation(&self, op_id: OperationId) -> Option<NearOperation> {
+    pub(crate) fn get_near_operation(&self, op_id: OperationId) -> Option<NearOperation> {
         read(&key(KEY_OPERATION, &op_id))
-    }
-
-    /// The NEAR token transfer an agent started with this reference, if any.
-    pub fn get_near_operation_by_reference(
-        &self,
-        role: String,
-        reference: String,
-    ) -> Option<NearOperation> {
-        self.references
-            .get(&ReferenceKey { role, reference })
-            .and_then(|op_id| read(&key(KEY_OPERATION, op_id)))
     }
 
     /// Dry run: would `execute_near` accept this from `member`?
@@ -539,7 +528,11 @@ mod tests {
             crate::agent::AgentRequest::Near(request(2_000_000, "card-refill")),
         );
         let op = v
-            .get_near_operation_by_reference("cards".into(), "card-refill".into())
+            .get_agent_operation_by_reference("cards".into(), "card-refill".into())
+            .and_then(|op| match op {
+                crate::agent::AgentOperation::Near(op) => Some(op),
+                _ => None,
+            })
             .expect("operation stored");
         assert_eq!(op.state, NearOperationState::Pending);
         assert_eq!(v.allowances.get(&BUDGET).unwrap().reserved.0, 2_000_000);

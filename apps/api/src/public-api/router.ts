@@ -470,7 +470,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     const member = await agentAccount(context);
     const view = vaultView();
     const live = (await view<Array<{ op_id: number[]; valid_until: number }>>(account.vault, "get_live_typed_data", { member })) ?? [];
-    const ops = await Promise.all(live.map((item) => view<TypedOperationOnChain>(account.vault, "get_typed_data_operation", { op_id: item.op_id })));
+    const ops = await Promise.all(live.map(async (item) => (await view<{ TypedData?: TypedOperationOnChain }>(account.vault, "get_agent_operation", { op_id: item.op_id }))?.TypedData ?? null));
     return context.json({ data: live.map((item, index) => liveSignatureView(item, ops[index] ?? null)) });
   });
 

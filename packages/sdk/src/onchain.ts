@@ -70,6 +70,9 @@ function payeesOf(config: unknown) {
 }
 
 /** Direct NEAR authorization, public RPC broadcast and MPC settlement. No API credentials. */
+/** The kinds `get_agent_operation` tags its answer with. */
+export type AgentOperationKind = "Evm" | "Near" | "NearCall" | "Solana" | "SolanaProgram" | "Hyperliquid" | "TypedData" | "Bitcoin" | "Bank";
+
 export class OnchainAgentClient {
   /** The hold on an operation, if its role holds it (vault version 13); null otherwise or before. */
   async held(opId: number[]): Promise<HeldStatus | null> {
@@ -99,6 +102,15 @@ export class OnchainAgentClient {
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
     return { state: "held", waitingFor: [], releaseAfter: "", expiresAt: "", cosignedBy: null };
+  }
+
+  /**
+   * An agent's operation of one kind, by its id or by the role and reference it was started with
+   * (vault version 23: one view for every chain, its answer tagged by kind).
+   */
+  private async agentOperation<T>(kind: AgentOperationKind, args: { op_id: number[] } | { role: string; reference: string }): Promise<T | null> {
+    const found = await this.vault.view<Partial<Record<AgentOperationKind, T>> | null>("op_id" in args ? "get_agent_operation" : "get_agent_operation_by_reference", args);
+    return found?.[kind] ?? null;
   }
 
   private async poll<T>(read: () => Promise<T | null>, done: (value: T) => boolean, attempts = 40): Promise<T | null> {
@@ -133,7 +145,7 @@ export class OnchainAgentClient {
     const held = await this.held(id);
     if (held) return held;
     type Signed = { signature: { r: number[]; s: number[]; v: number } | null };
-    const op = await this.poll(() => this.vault.view<Signed | null>("get_typed_data_operation", { op_id: id }), (value) => Boolean(value.signature));
+    const op = await this.poll(() => this.agentOperation<Signed>("TypedData", { op_id: id }), (value) => Boolean(value.signature));
     if (!op?.signature) return { state: op ? "signing" : "unknown" };
     return { state: "signed", signature: bytesToHex(Uint8Array.from([...op.signature.r, ...op.signature.s, op.signature.v])) };
   }
@@ -155,7 +167,7 @@ export class OnchainAgentClient {
     const id = Array.from(hexToBytes(opId));
     const held = await this.held(id);
     if (held) return held;
-    const op = await this.poll(() => this.vault.view<{ state: string } | null>("get_near_call", { op_id: id }), (value) => value.state !== "Pending", 10);
+    const op = await this.poll(() => this.agentOperation<{ state: string }>("NearCall", { op_id: id }), (value) => value.state !== "Pending", 10);
     return { state: op?.state ?? "unknown" };
   }
 
@@ -181,7 +193,7 @@ export class OnchainAgentClient {
     const held = await this.held(id);
     if (held) return held;
     type Op = { state: string; signature: number[] | null; signed_transaction: number[] | null };
-    const op = await this.poll(() => this.vault.view<Op | null>("get_solana_program_operation", { op_id: id }), (value) => Boolean(value.signed_transaction));
+    const op = await this.poll(() => this.agentOperation<Op>("SolanaProgram", { op_id: id }), (value) => Boolean(value.signed_transaction));
     if (!op?.signed_transaction || !op.signature) return { state: op?.state ?? "unknown" };
     const signedTransaction = Buffer.from(op.signed_transaction).toString("base64");
     if (sendWith) await broadcast(solanaRpc(sendWith.rpcUrl), op.signed_transaction).catch(() => undefined);
@@ -205,7 +217,7 @@ export class OnchainAgentClient {
     const held = await this.held(id);
     if (held) return held;
     type Op = { action: string; signature: { r: number[]; s: number[]; v: number } | null };
-    const op = await this.poll(() => this.vault.view<Op | null>("get_hyperliquid_operation", { op_id: id }), (value) => Boolean(value.signature));
+    const op = await this.poll(() => this.agentOperation<Op>("Hyperliquid", { op_id: id }), (value) => Boolean(value.signature));
     if (!op?.signature) return { state: op ? "signing" : "unknown" };
     return { state: "signed", action: op.action, signature: { r: bytesToHex(Uint8Array.from(op.signature.r)), s: bytesToHex(Uint8Array.from(op.signature.s)), v: op.signature.v } };
   }
@@ -294,7 +306,7 @@ export class OnchainAgentClient {
     const beneficiary = input.beneficiary;
     const check = await this.agentCheck({ role, member, request: { Bank: { beneficiary, amount: input.amount, reference: input.reference } } });
     if (!check.allowed) return { outcome: "refused" as const, reason: await this.payoutRefusal(check.reason, role, beneficiary, input.amount), refusedBy: "vault" as const };
-    if (await this.vault.view("get_bank_payout_by_reference", { role, reference: input.reference })) {
+    if (await this.agentOperation("Bank", { role, reference: input.reference })) {
       return { outcome: "refused" as const, reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" as const };
     }
     // The transaction ends only when the bank signer (an enclave) has answered the vault, which can
@@ -306,7 +318,7 @@ export class OnchainAgentClient {
       const deadline = Date.now() + this.payoutWaitMs;
       while (Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, this.payoutPollMs));
-        if (await this.vault.view("get_bank_payout_by_reference", { role, reference: input.reference }).catch(() => null)) return { recorded: true as const };
+        if (await this.agentOperation("Bank", { role, reference: input.reference }).catch(() => null)) return { recorded: true as const };
       }
       return { recorded: false as const };
     })();
@@ -347,7 +359,7 @@ export class OnchainAgentClient {
   /** Where a euro payout stands: the signer's answer, then the EURC transfer's state. */
   async bankStatus(reference: string): Promise<{ state: string; opId?: Hex; beneficiary?: number; amount?: string; fiatAmount?: string | null; transfer?: { opId: Hex; state: string } | null; error?: string | null }> {
     const { role } = this.vault.identity();
-    const payout = await this.vault.view<BankPayout | null>("get_bank_payout_by_reference", { role, reference });
+    const payout = await this.agentOperation<BankPayout>("Bank", { role, reference });
     if (!payout) return { state: "unknown" };
     const transfer = payout.transfer_op_id
       ? await this.vault.view<{ state: string } | null>("get_operation", { op_id: payout.transfer_op_id }).then((op) => (op ? { opId: bytesToHex(Uint8Array.from(payout.transfer_op_id!)), state: op.state } : null)).catch(() => null)
@@ -520,7 +532,7 @@ export class OnchainAgentClient {
     this.wake();
     let op: SolanaOperationView | null = null;
     for (let attempt = 0; attempt < 20 && !op?.signed_transaction; attempt += 1) {
-      op = await this.vault.view<SolanaOperationView | null>("get_solana_operation_by_reference", { role, reference: input.reference });
+      op = await this.agentOperation<SolanaOperationView>("Solana", { role, reference: input.reference });
       if (!op?.signed_transaction) await new Promise((resolve) => setTimeout(resolve, 1500));
     }
     if (op && !op.signed_transaction) {
@@ -539,7 +551,7 @@ export class OnchainAgentClient {
   async solanaStatus(reference: string, profile: SolanaProfile = SOLANA_DEVNET, waitMs = 60_000) {
     const { role } = this.vault.identity();
     const rpc = solanaRpc(profile.rpcUrl);
-    const op = await this.vault.view<SolanaOperationView | null>("get_solana_operation_by_reference", { role, reference });
+    const op = await this.agentOperation<SolanaOperationView>("Solana", { role, reference });
     if (!op?.signature) return { state: op?.state ?? "unknown" };
     if (op.state !== "PossiblySigned") return { state: op.state };
     const signature = base58Encode(op.signature);
@@ -552,7 +564,7 @@ export class OnchainAgentClient {
     if (status?.failed) return { state: "PossiblySigned", solana: "failed", error: status.err };
     if (!status?.finalized) return { state: "PossiblySigned", solana: status ? "confirmed, not finalized yet" : "not seen yet" };
     await this.vault.action("settle_solana", { op_id: op.op_id }, "100000000000000");
-    const settled = await this.vault.view<SolanaOperationView | null>("get_solana_operation_by_reference", { role, reference });
+    const settled = await this.agentOperation<SolanaOperationView>("Solana", { role, reference });
     return { state: settled?.state ?? "unknown", solana: "finalized" };
   }
 
@@ -593,7 +605,7 @@ export class OnchainAgentClient {
     const check = await this.agentCheck({ role, member, request: { Bitcoin: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
     // `check` does not look at a Bitcoin payment's reference: a reused one would panic in `execute`.
-    if (await view("get_bitcoin_operation_by_reference", { role, reference: input.reference })) {
+    if (await this.agentOperation("Bitcoin", { role, reference: input.reference })) {
       return { outcome: "refused" as const, reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" as const };
     }
     let nearTransactionHash: string;
@@ -606,7 +618,7 @@ export class OnchainAgentClient {
       throw error;
     }
     this.wake();
-    const op = await view<BitcoinOperationView | null>("get_bitcoin_operation_by_reference", { role, reference: input.reference });
+    const op = await this.agentOperation<BitcoinOperationView>("Bitcoin", { role, reference: input.reference });
     if (!op) throw new Error("the vault kept no Bitcoin operation for this reference");
     const opId = bytesToHex(Uint8Array.from(op.op_id));
     const held = await this.held(op.op_id);
@@ -650,7 +662,7 @@ export class OnchainAgentClient {
     const check = await this.agentCheck({ role, member, request: { Near: request } });
     if (!check.allowed) return { outcome: "refused" as const, reason: check.reason, refusedBy: "vault" as const };
     // `check` does not look at a NEAR transfer's reference: a reused one would panic in `execute`.
-    if (await this.vault.view("get_near_operation_by_reference", { role, reference: input.reference })) {
+    if (await this.agentOperation("Near", { role, reference: input.reference })) {
       return { outcome: "refused" as const, reason: "ERR_REFERENCE_ALREADY_USED", refusedBy: "vault" as const };
     }
     let nearTransactionHash: string;
@@ -671,7 +683,7 @@ export class OnchainAgentClient {
   /** State of a NEAR token transfer; frees a stuck one after the unconfirmed timeout. */
   async nearStatus(reference: string): Promise<{ state: string; opId?: Hex; receiverId?: string; amount?: string } & Partial<Omit<HeldStatus, "state">>> {
     const { role } = this.vault.identity();
-    const read = () => this.vault.view<NearOperationView | null>("get_near_operation_by_reference", { role, reference });
+    const read = () => this.agentOperation<NearOperationView>("Near", { role, reference });
     let op = await read();
     if (!op) return { state: "unknown" };
     if (op.state === "Pending") {

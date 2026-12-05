@@ -15,10 +15,12 @@ function harness(input: { status?: { confirmationStatus: string; err: unknown } 
     viewFunction: async <T>(_vault: string, method: string) => {
       if (method === "get_settlement_config") return { unconfirmed_after_ns: String(6 * 3_600_000 * 1_000_000) } as T;
       return {
-        state,
-        signature: input.signed === false ? null : Array(64).fill(1),
-        signed_transaction: input.signed === false ? null : [1, 2, 3],
-        signed_at_ns: String(SIGNED_AT * 1_000_000),
+        Solana: {
+          state,
+          signature: input.signed === false ? null : Array(64).fill(1),
+          signed_transaction: input.signed === false ? null : [1, 2, 3],
+          signed_at_ns: String(SIGNED_AT * 1_000_000),
+        },
       } as T;
     },
     callFunction: async (_vault: string, method: string) => {

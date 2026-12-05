@@ -680,6 +680,77 @@
         }
       },
       {
+        "name": "get_agent_operation",
+        "doc": " An agent's operation, whatever its chain.",
+        "kind": "view",
+        "params": {
+          "serialization_type": "json",
+          "args": [
+            {
+              "name": "op_id",
+              "type_schema": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0.0
+                },
+                "maxItems": 32,
+                "minItems": 32
+              }
+            }
+          ]
+        },
+        "result": {
+          "serialization_type": "json",
+          "type_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AgentOperation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "name": "get_agent_operation_by_reference",
+        "doc": " The operation an agent started in `role` with this reference. A euro payout whose transfer\n is queued is the payout, not its transfer.",
+        "kind": "view",
+        "params": {
+          "serialization_type": "json",
+          "args": [
+            {
+              "name": "role",
+              "type_schema": {
+                "type": "string"
+              }
+            },
+            {
+              "name": "reference",
+              "type_schema": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "result": {
+          "serialization_type": "json",
+          "type_schema": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AgentOperation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      {
         "name": "get_agent_quota",
         "doc": " How many operations `member` opened this hour, and the limit.",
         "kind": "view",
@@ -781,76 +852,6 @@
         }
       },
       {
-        "name": "get_bank_payout",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/BankPayout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
-        "name": "get_bank_payout_by_reference",
-        "doc": " The payout an agent started with this reference, if any.",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "reference",
-              "type_schema": {
-                "type": "string"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/BankPayout"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
         "name": "get_bank_permission",
         "kind": "view",
         "params": {
@@ -910,75 +911,6 @@
             "type": [
               "string",
               "null"
-            ]
-          }
-        }
-      },
-      {
-        "name": "get_bitcoin_operation",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/BitcoinOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
-        "name": "get_bitcoin_operation_by_reference",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "reference",
-              "type_schema": {
-                "type": "string"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/BitcoinOperation"
-              },
-              {
-                "type": "null"
-              }
             ]
           }
         }
@@ -1132,41 +1064,6 @@
         }
       },
       {
-        "name": "get_hyperliquid_operation",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/HyperliquidOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
         "name": "get_hyperliquid_permission",
         "kind": "view",
         "params": {
@@ -1256,41 +1153,6 @@
         }
       },
       {
-        "name": "get_near_call",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/NearCallOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
         "name": "get_near_call_permissions",
         "kind": "view",
         "params": {
@@ -1311,76 +1173,6 @@
             "items": {
               "$ref": "#/definitions/NearCallPermission"
             }
-          }
-        }
-      },
-      {
-        "name": "get_near_operation",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/NearOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
-        "name": "get_near_operation_by_reference",
-        "doc": " The NEAR token transfer an agent started with this reference, if any.",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "reference",
-              "type_schema": {
-                "type": "string"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/NearOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
@@ -1753,76 +1545,6 @@
         }
       },
       {
-        "name": "get_solana_operation",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/SolanaOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
-        "name": "get_solana_operation_by_reference",
-        "doc": " The Solana operation an agent started with this reference, if any.",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "role",
-              "type_schema": {
-                "type": "string"
-              }
-            },
-            {
-              "name": "reference",
-              "type_schema": {
-                "type": "string"
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/SolanaOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        }
-      },
-      {
         "name": "get_solana_permissions",
         "kind": "view",
         "params": {
@@ -1843,41 +1565,6 @@
             "items": {
               "$ref": "#/definitions/SolanaPermission"
             }
-          }
-        }
-      },
-      {
-        "name": "get_solana_program_operation",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/SolanaProgramOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
@@ -2011,41 +1698,6 @@
             "items": {
               "$ref": "#/definitions/CowMinPrice"
             }
-          }
-        }
-      },
-      {
-        "name": "get_typed_data_operation",
-        "kind": "view",
-        "params": {
-          "serialization_type": "json",
-          "args": [
-            {
-              "name": "op_id",
-              "type_schema": {
-                "type": "array",
-                "items": {
-                  "type": "integer",
-                  "format": "uint8",
-                  "minimum": 0.0
-                },
-                "maxItems": 32,
-                "minItems": 32
-              }
-            }
-          ]
-        },
-        "result": {
-          "serialization_type": "json",
-          "type_schema": {
-            "anyOf": [
-              {
-                "$ref": "#/definitions/TypedDataOperation"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         }
       },
@@ -5215,6 +4867,119 @@
               ]
             }
           }
+        },
+        "AgentOperation": {
+          "description": "An agent's operation, by chain: what `execute` (or `prepare`, for EVM) started.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": [
+                "Evm"
+              ],
+              "properties": {
+                "Evm": {
+                  "$ref": "#/definitions/Operation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "Near"
+              ],
+              "properties": {
+                "Near": {
+                  "$ref": "#/definitions/NearOperation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "NearCall"
+              ],
+              "properties": {
+                "NearCall": {
+                  "$ref": "#/definitions/NearCallOperation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "Solana"
+              ],
+              "properties": {
+                "Solana": {
+                  "$ref": "#/definitions/SolanaOperation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "SolanaProgram"
+              ],
+              "properties": {
+                "SolanaProgram": {
+                  "$ref": "#/definitions/SolanaProgramOperation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "Hyperliquid"
+              ],
+              "properties": {
+                "Hyperliquid": {
+                  "$ref": "#/definitions/HyperliquidOperation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "TypedData"
+              ],
+              "properties": {
+                "TypedData": {
+                  "$ref": "#/definitions/TypedDataOperation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "Bitcoin"
+              ],
+              "properties": {
+                "Bitcoin": {
+                  "$ref": "#/definitions/BitcoinOperation"
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": [
+                "Bank"
+              ],
+              "properties": {
+                "Bank": {
+                  "$ref": "#/definitions/BankPayout"
+                }
+              },
+              "additionalProperties": false
+            }
+          ]
         },
         "AgentQuota": {
           "type": "object",

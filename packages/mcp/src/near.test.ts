@@ -19,7 +19,7 @@ function fixture(options: { refuse?: string; legacy?: boolean; stuck?: boolean; 
         if (options.legacy) throw new Error("MethodNotFound");
         return (options.refuse ? { allowed: false, reason: options.refuse } : { allowed: true, reason: null }) as T;
       }
-      if (method === "get_near_operation_by_reference") return op as T;
+      if (method === "get_agent_operation_by_reference") return (op ? { Near: op } : null) as T;
       if (method === "get_settlement_config") return { cancel_after_ns: "1", unconfirmed_after_ns: "21600000000000" } as T;
       if (method === "get_held_operation") {
         // A vault before version 13: no held operations.

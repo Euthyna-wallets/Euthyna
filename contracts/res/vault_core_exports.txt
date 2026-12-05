@@ -20,6 +20,8 @@ execute_rule_change
 expire_operation
 expire_rule_change
 get_address_list
+get_agent_operation
+get_agent_operation_by_reference
 get_agent_quota
 get_allowance
 get_evm_settlement
