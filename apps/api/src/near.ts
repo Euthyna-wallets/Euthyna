@@ -1,6 +1,6 @@
 import { TESTNET_PUBLIC } from "./endpoints.js";
 import { hexToBytes, type Hex } from "viem";
-import { transactions, utils, type Account } from "near-api-js";
+import { actions as nearActions, PublicKey, type Account } from "near-api-js";
 import type { Env } from "./env.js";
 import { RpcLimiter } from "./rpc-limiter.js";
 import { isRateRefusal, pooledAccount, RpcPool } from "./rpc-pool.js";
@@ -217,12 +217,12 @@ export class NearClient {
     }>,
   ): Promise<string> {
     const mapped = actions.map((action) => {
-      if (action.type === "CreateAccount") return transactions.createAccount();
-      if (action.type === "Transfer") return transactions.transfer(BigInt(action.depositYocto ?? "0"));
+      if (action.type === "CreateAccount") return nearActions.createAccount();
+      if (action.type === "Transfer") return nearActions.transfer(BigInt(action.depositYocto ?? "0"));
       if (action.type === "DeployContract") {
-        return transactions.deployContract(Uint8Array.from(Buffer.from(action.codeBase64 ?? "", "base64")));
+        return nearActions.deployContract(Uint8Array.from(Buffer.from(action.codeBase64 ?? "", "base64")));
       }
-      return transactions.functionCall(
+      return nearActions.functionCall(
         action.methodName ?? "",
         action.args ?? {},
         BigInt(action.gasTgas ?? 100) * 1_000_000_000_000n,
@@ -234,7 +234,10 @@ export class NearClient {
   }
 
   async createSubaccount(accountId: string, publicKey: string, amountYocto: string): Promise<string> {
-    await this.send((account) => account.createAccount(accountId, publicKey, amountYocto));
+    await this.send((account) => account.signAndSendTransaction({
+      receiverId: accountId,
+      actions: [nearActions.createAccount(), nearActions.transfer(BigInt(amountYocto)), nearActions.addFullAccessKey(PublicKey.fromString(publicKey))],
+    }));
     return accountId;
   }
 
@@ -252,12 +255,9 @@ export class NearClient {
     const outcome = await this.send<{ transaction_outcome: { id: string } }>((account) => account.signAndSendTransaction({
       receiverId: input.accountId,
       actions: [
-        transactions.createAccount(),
-        transactions.transfer(BigInt(input.reserveYocto)),
-        ...keys.map((key) => transactions.addKey(
-          utils.PublicKey.fromString(key.publicKey),
-          transactions.functionCallAccessKey(key.receiverId, key.methodNames),
-        )),
+        nearActions.createAccount(),
+        nearActions.transfer(BigInt(input.reserveYocto)),
+        ...keys.map((key) => nearActions.addFunctionCallAccessKey(PublicKey.fromString(key.publicKey), key.receiverId, key.methodNames)),
       ],
     }));
     return outcome.transaction_outcome.id;
@@ -269,12 +269,12 @@ export class NearClient {
     receipts_outcome: Array<{ id: string; outcome: { executor_id: string; logs: string[]; receipt_ids: string[]; status: unknown } }>;
     status: unknown;
   }> {
-    return await this.send((account) => account.signAndSendTransaction({ receiverId: senderId, actions: [action as never] })) as never;
+    return await this.send((account) => account.signAndSendTransaction({ receiverId: senderId, actions: [action as never], throwOnFailure: false })) as never;
   }
 
   /** One function call the relayer signs and pays, with every receipt's outcome (a failure is returned, not thrown). */
   async relayCall(receiverId: string, methodName: string, args: Record<string, unknown>, gas: bigint) {
-    return this.relayDelegate(receiverId, transactions.functionCall(methodName, args, gas, 0n));
+    return this.relayDelegate(receiverId, nearActions.functionCall(methodName, args, gas, 0n));
   }
 
   /** The account that pays for companies, agents and members. */
@@ -396,12 +396,9 @@ export class NearClient {
     gas: string,
     depositYocto: string,
   ): Promise<string> {
-    const outcome = await this.send<{ transaction: { hash: string } }>((account) => account.functionCall({
-      contractId,
-      methodName,
-      args,
-      gas: BigInt(gas),
-      attachedDeposit: BigInt(depositYocto),
+    const outcome = await this.send<{ transaction: { hash: string } }>((account) => account.signAndSendTransaction({
+      receiverId: contractId,
+      actions: [nearActions.functionCall(methodName, args, BigInt(gas), BigInt(depositYocto))],
     }));
     return outcome.transaction.hash;
   }
@@ -412,12 +409,9 @@ export class NearClient {
     args: Record<string, unknown>,
     gas: string,
   ): Promise<string> {
-    const outcome = await this.send<{ transaction: { hash: string } }>((account) => account.functionCall({
-      contractId,
-      methodName,
-      args,
-      gas: BigInt(gas),
-      attachedDeposit: 0n,
+    const outcome = await this.send<{ transaction: { hash: string } }>((account) => account.signAndSendTransaction({
+      receiverId: contractId,
+      actions: [nearActions.functionCall(methodName, args, BigInt(gas), 0n)],
     }));
     return outcome.transaction.hash;
   }

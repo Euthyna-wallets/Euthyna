@@ -31,7 +31,7 @@
     "@walletconnect/utils": "2.26.1",
     "better-auth": "1.7.29",
     "buffer": "^6.0.3",
-    "near-api-js": "^5.1.1",
+    "near-api-js": "6.5.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-router-dom": "^7.18.4",

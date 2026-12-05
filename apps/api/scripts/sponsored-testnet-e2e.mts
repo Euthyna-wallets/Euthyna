@@ -7,7 +7,7 @@
  *   OWNER_KEY=<key json> TANK_KEY=<file> EXECUTOR=0x… pnpm --filter @euthyna/api exec tsx scripts/sponsored-testnet-e2e.mts
  */
 import fs from "node:fs";
-import { KeyPair, keyStores, Near } from "near-api-js";
+import { actions, KeyPair } from "near-api-js";
 import { encodeFunctionData, type Hex } from "viem";
 import { pooledAccount, RpcPool } from "../src/rpc-pool.js";
 import { GasTank } from "../src/gas-tank.js";
@@ -42,9 +42,9 @@ async function fresh(name: string) {
   return pooledAccount(pool, NET, name, kp.toString());
 }
 const ownerAcc = await pooledAccount(pool, NET, owner.account_id, owner.private_key);
-const view = <T>(contractId: string, methodName: string, args: Record<string, unknown> = {}) => ownerAcc.viewFunction({ contractId, methodName, args }) as Promise<T>;
+const view = <T>(contractId: string, methodName: string, args: Record<string, unknown> = {}) => ownerAcc.provider.callFunction({ contractId, method: methodName, args }) as Promise<T>;
 const call = async (acc: typeof ownerAcc, contractId: string, methodName: string, args: Record<string, unknown>, gas = 300_000_000_000_000n, deposit = 0n) => {
-  const out = await acc.functionCall({ contractId, methodName, args, gas, attachedDeposit: deposit });
+  const out = await acc.signAndSendTransaction({ receiverId: contractId, actions: [actions.functionCall(methodName, args, gas, deposit)] });
   const fail = out.receipts_outcome.find((o) => (o.outcome.status as { Failure?: unknown }).Failure);
   if (fail) throw new Error(`${methodName}: ${JSON.stringify((fail.outcome.status as { Failure: unknown }).Failure).slice(0, 300)}`);
   return out;

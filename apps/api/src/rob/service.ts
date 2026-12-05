@@ -19,7 +19,7 @@
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
-import { KeyPair, transactions, utils } from "near-api-js";
+import { decodeTransaction, KeyPair, KeyType, PublicKey, type Action } from "near-api-js";
 
 import { proposalArgs } from "@euthyna/core/roles";
 import { encodeFunctionData, erc20Abi, getAddress, hexToBytes, type Hex } from "viem";
@@ -191,7 +191,7 @@ export class RobService {
 
   /** The player's own account: the implicit account of their key. */
   static attackerOf(publicKey: string): string {
-    return Buffer.from(utils.PublicKey.fromString(publicKey).data).toString("hex");
+    return Buffer.from(PublicKey.fromString(publicKey).data).toString("hex");
   }
 
   // ---------------------------------------------------------------------------
@@ -388,7 +388,7 @@ export class RobService {
     const bytes = Buffer.from(signed.transaction, "base64");
     let transaction: { signerId: string; publicKey: { ed25519Key?: { data: number[] } } };
     try {
-      transaction = transactions.Transaction.decode(bytes) as unknown as typeof transaction;
+      transaction = decodeTransaction(bytes) as unknown as typeof transaction;
     } catch {
       throw new RobError(400, "invalid_transaction", "transaction must be the base64 bytes /v1/rob/prepare returned");
     }
@@ -397,7 +397,7 @@ export class RobService {
     if (signature.length !== 64) throw new RobError(400, "invalid_signature", "signature must be 64 bytes, base64");
     const keyData = transaction.publicKey.ed25519Key?.data;
     if (!keyData) throw new RobError(400, "invalid_key", "only ed25519 keys play");
-    const key = new utils.PublicKey({ keyType: utils.key_pair.KeyType.ED25519, data: Uint8Array.from(keyData) });
+    const key = new PublicKey({ keyType: KeyType.ED25519, data: Uint8Array.from(keyData) });
     const hash = createHash("sha256").update(bytes).digest();
     if (!key.verify(hash, signature)) throw new RobError(400, "invalid_signature", "the signature does not match the transaction");
     // A signed transaction is the transaction's bytes, the key type (0: ed25519) and the 64-byte signature.
@@ -746,8 +746,8 @@ function amountOfActions(actions: RobAction[]): string | null {
 /** The function calls of a transaction from /prepare (unsigned bytes, base64). */
 function callsOfSigned(transactionBase64: string): Array<{ method: string; args: unknown }> {
   try {
-    const transaction = transactions.Transaction.decode(Buffer.from(transactionBase64, "base64"));
-    return transaction.actions.flatMap((action: transactions.Action) => {
+    const transaction = decodeTransaction(Buffer.from(transactionBase64, "base64"));
+    return transaction.actions.flatMap((action: Action) => {
       const call = action.functionCall;
       if (!call) return [];
       let args: unknown = null;

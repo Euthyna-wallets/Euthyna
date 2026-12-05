@@ -18,7 +18,7 @@
 import { randomBytes } from "node:crypto";
 
 import { ownerActionText, ownerChallenge, eip712Approval, evmSignature, evmSigner, type MultisigAction } from "@euthyna/sdk/owner-actions";
-import { Account, KeyPair, connect, keyStores } from "near-api-js";
+import { Account, actions, type KeyPairString } from "near-api-js";
 import { createPublicClient, http, keccak256, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
@@ -36,12 +36,9 @@ const evm = createPublicClient({ transport: http(need("EVM_RPC")) });
 const bytes = (hex: string) => Array.from(Buffer.from(hex.replace(/^0x/, ""), "hex"));
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const keyStore = new keyStores.InMemoryKeyStore();
-await keyStore.setKey(NETWORK, need("PAYER_ID"), KeyPair.fromString(need("PAYER_KEY") as never));
-const near = await connect({ networkId: NETWORK, nodeUrl: NEAR_RPC, keyStore });
-const payer: Account = await near.account(need("PAYER_ID"));
-const view = <T,>(method: string, args: Record<string, unknown> = {}) => payer.viewFunction({ contractId: VAULT, methodName: method, args }) as Promise<T>;
-const call = (method: string, args: Record<string, unknown>, tgas: number) => payer.functionCall({ contractId: VAULT, methodName: method, args, gas: BigInt(tgas) * 10n ** 12n, attachedDeposit: 0n });
+const payer = new Account(need("PAYER_ID"), NEAR_RPC, need("PAYER_KEY") as KeyPairString);
+const view = <T,>(method: string, args: Record<string, unknown> = {}) => payer.provider.callFunction({ contractId: VAULT, method, args }) as Promise<T>;
+const call = (method: string, args: Record<string, unknown>, tgas: number) => payer.signAndSendTransaction({ receiverId: VAULT, actions: [actions.functionCall(method, args, BigInt(tgas) * 10n ** 12n, 0n)] });
 
 // 1. The wallet and the transaction's fees, from the chains themselves.
 const wallet = await view<{ address: number[] | null }>("get_wallet", { chain_id: chainId });

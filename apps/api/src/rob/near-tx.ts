@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { KeyPair, transactions, utils } from "near-api-js";
+import { actions, baseDecode, baseEncode, createTransaction, decodeSignedTransaction, encodeTransaction, KeyPair, PublicKey, Signature, SignedTransaction, type Action, type Transaction } from "near-api-js";
 
 export type RobAction =
   | { type: "FunctionCall"; methodName: string; args: Record<string, unknown>; gasTgas: number; depositYocto?: string }
@@ -125,8 +125,8 @@ type FinalOutcome = {
 };
 
 export function hashOfSigned(signedBase64: string): string {
-  const signed = transactions.SignedTransaction.decode(Buffer.from(signedBase64, "base64"));
-  return utils.serialize.base_encode(createHash("sha256").update(transactions.encodeTransaction(signed.transaction)).digest());
+  const signed = decodeSignedTransaction(Buffer.from(signedBase64, "base64"));
+  return baseEncode(createHash("sha256").update(encodeTransaction(signed.transaction)).digest());
 }
 
 /** The panic message of the first failed receipt, e.g. "ERR_OWNER_ONLY". */
@@ -162,48 +162,45 @@ export function rejectionReason(body: unknown): string {
   return text.slice(0, 200);
 }
 
-export function nearAction(action: RobAction): transactions.Action {
+export function nearAction(action: RobAction): Action {
   switch (action.type) {
     case "FunctionCall":
-      return transactions.functionCall(action.methodName, action.args, BigInt(action.gasTgas) * 1_000_000_000_000n, BigInt(action.depositYocto ?? "0"));
+      return actions.functionCall(action.methodName, action.args, BigInt(action.gasTgas) * 1_000_000_000_000n, BigInt(action.depositYocto ?? "0"));
     case "Transfer":
-      return transactions.transfer(BigInt(action.depositYocto));
+      return actions.transfer(BigInt(action.depositYocto));
     case "AddFullAccessKey":
-      return transactions.addKey(utils.PublicKey.fromString(action.publicKey), transactions.fullAccessKey());
+      return actions.addFullAccessKey(PublicKey.fromString(action.publicKey));
     case "AddFunctionCallKey":
-      return transactions.addKey(
-        utils.PublicKey.fromString(action.publicKey),
-        transactions.functionCallAccessKey(action.receiverId, action.methodNames, BigInt(action.allowanceYocto)),
-      );
+      return actions.addFunctionCallAccessKey(PublicKey.fromString(action.publicKey), action.receiverId, action.methodNames, BigInt(action.allowanceYocto));
     case "DeleteKey":
-      return transactions.deleteKey(utils.PublicKey.fromString(action.publicKey));
+      return actions.deleteKey(PublicKey.fromString(action.publicKey));
   }
 }
 
 /** An unsigned transaction and the 32-byte hash its signer signs. */
 export function buildTransaction(input: { signerId: string; publicKey: string; receiverId: string; nonce: number | bigint; blockHash: string; actions: RobAction[] }) {
-  const transaction = transactions.createTransaction(
+  const transaction = createTransaction(
     input.signerId,
-    utils.PublicKey.fromString(input.publicKey),
+    PublicKey.fromString(input.publicKey),
     input.receiverId,
     BigInt(input.nonce),
     input.actions.map(nearAction),
-    utils.serialize.base_decode(input.blockHash),
+    baseDecode(input.blockHash),
   );
-  const bytes = transactions.encodeTransaction(transaction);
+  const bytes = encodeTransaction(transaction);
   return { transaction, bytes, hash: createHash("sha256").update(bytes).digest() };
 }
 
 /** Attach a signature over the hash: the signed transaction, base64. */
-export function attachSignature(transaction: transactions.Transaction, signature: Uint8Array): string {
-  const signed = new transactions.SignedTransaction({
+export function attachSignature(transaction: Transaction, signature: Uint8Array): string {
+  const signed = new SignedTransaction({
     transaction,
-    signature: new transactions.Signature({ keyType: transaction.publicKey.keyType, data: signature }),
+    signature: new Signature({ keyType: transaction.publicKey.keyType, data: signature }),
   });
   return Buffer.from(signed.encode()).toString("base64");
 }
 
-export function signWith(secretKey: string, transaction: transactions.Transaction, hash: Uint8Array): string {
+export function signWith(secretKey: string, transaction: Transaction, hash: Uint8Array): string {
   const keyPair = KeyPair.fromString(secretKey as Parameters<typeof KeyPair.fromString>[0]);
   return attachSignature(transaction, keyPair.sign(hash).signature);
 }

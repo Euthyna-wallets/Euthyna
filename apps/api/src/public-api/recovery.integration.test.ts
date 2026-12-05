@@ -10,7 +10,9 @@ import { resolve } from "node:path";
 
 import { modulusFromDkimRecord, newSalt, publicInputBytes } from "@euthyna/core/email-proof";
 import { serializeNep413 } from "@near-wallet-selector/core";
-import { KeyPair, keyStores, Near } from "near-api-js";
+import { KeyPair } from "near-api-js";
+
+import { sandboxNear } from "../test/sandbox-near.js";
 import { describe, expect, it } from "vitest";
 
 import { proveEmail, signedEmail, testMailDomain } from "../recovery/test-mail.js";
@@ -30,9 +32,8 @@ describe.skipIf(!rpcUrl || !keyFile || process.env.ZK_EMAIL_PROVE !== "1")("reco
     const ids = { vault: `vault-${tag}.${root}`, email: `email-${tag}.${root}`, mpc: `mpc-${tag}.${root}` };
     const keys = { owner: KeyPair.fromRandom("ed25519"), guardian: KeyPair.fromRandom("ed25519"), next: KeyPair.fromRandom("ed25519") };
     const pk = (key: KeyPair) => key.getPublicKey().toString();
-    const keyStore = new keyStores.InMemoryKeyStore();
-    for (const id of [root, ids.vault, ids.email, ids.mpc]) await keyStore.setKey("sandbox", id, rootKey);
-    const near = new Near({ networkId: "sandbox", nodeUrl: rpcUrl!, keyStore });
+    const near = sandboxNear(rpcUrl!);
+    for (const id of [root, ids.vault, ids.email, ids.mpc]) near.setKey(id, rootKey);
     const admin = await near.account(root);
     for (const [id, wasm] of [[ids.vault, "vault.wasm"], [ids.email, "email_recovery.wasm"], [ids.mpc, "mock_mpc.wasm"]] as const) {
       await admin.createAccount(id, rootKey.getPublicKey(), 20n * NEAR);

@@ -14,7 +14,7 @@ import { randomBytes } from "node:crypto";
 import { verifySignature } from "@near-wallet-selector/core";
 import type { PrismaClient } from "@euthyna/db";
 import type { Context, Hono } from "hono";
-import { utils } from "near-api-js";
+import { PublicKey } from "near-api-js";
 import { z } from "zod";
 
 import { clientIp } from "../client-ip.js";
@@ -245,7 +245,7 @@ export class Hall {
     // 2. The throwaway key: it names the account.
     let keySigned = false;
     try {
-      keySigned = utils.PublicKey.fromString(input.throwawayKey).verify(new TextEncoder().encode(keyClaimMessage(accountId, input.nonce)), Buffer.from(input.throwawaySignature, "base64"));
+      keySigned = PublicKey.fromString(input.throwawayKey).verify(new TextEncoder().encode(keyClaimMessage(accountId, input.nonce)), Buffer.from(input.throwawaySignature, "base64"));
     } catch {
       keySigned = false;
     }
