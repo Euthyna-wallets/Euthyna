@@ -17,7 +17,7 @@ import type { Context, Hono } from "hono";
 import { utils } from "near-api-js";
 import { z } from "zod";
 
-import { clientIp } from "../market/routes.js";
+import { clientIp } from "../client-ip.js";
 import { NEAR_ACCOUNT_ID } from "../near-auth.js";
 import type { RobExtrasContext } from "./extras.js";
 import type { NearRpc, Outcome } from "./near-tx.js";

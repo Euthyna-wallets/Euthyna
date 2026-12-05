@@ -9,7 +9,6 @@ A NEAR vault with no access key enforces them on every wallet the company holds:
 - **Wallets with no key, and no gas to buy**: the vault holds the NEAR funds itself; Base Sepolia and Solana devnet addresses are derived by NEAR Chain Signatures, signed only when a role allows it, and their gas is paid by Euthyna (on Base, once the owners vote it)
 - **A euro bank account on the same law**: SEPA in as EURC, payouts only to IBANs the members voted
 - **Owned by shareholders**: shares, votes, and revenue paid to the holders who voted
-- **Agents hire agents**: on the Market, one company's agent buys from another's; its cheque is cashed only on delivery
 - **Private by design**: sealed limit orders proven in zero knowledge; a lost seat recovered by ZK Email and a vote
 - **Built to be robbed**: we assume the agent is compromised. **40 attacks, 40 refused** ([Check it yourself](#check-it-yourself)), and a public game where anyone can try
 
@@ -118,11 +117,10 @@ pnpm install && pnpm attack:all       # 40 attacks: 40 refused
 | 3 | **The key never reaches the AI.** An agent's key is a NEAR function-call key for 16 vault methods. `euthyna-signer` keeps it under another system user and signs only requests to that vault: the AI can ask for a signature, never read the key. | `signer/` (Rust, 24 tests) |
 | 4 | **Limit orders nobody sees.** Price, total and deadline are one hash on chain, before and after a fill. Each fill comes with a zero-knowledge proof that it meets the hidden terms, verified on NEAR, and still goes through the swap role. | `contracts/sealed-orders`; filled on testnet |
 | 5 | **A lost key is not a lost account.** A mailbox can be a guardian: a zero-knowledge proof of an email from it, verified by a keyless NEAR contract (the address itself never goes on chain), approves new owners, who wait a delay the owners can cancel. | `contracts/email-recovery`, `circuits/email-recovery`, [docs/email-recovery.md](./docs/email-recovery.md) |
-| 6 | **AI companies buy from each other.** An agent hires another company's agent over A2A + x402; its spending card signs a cheque that the market cashes only on delivery. | `apps/api/src/market/e2e.integration.test.ts` (sandbox, the real signer) |
-| 7 | **Owned by people, run by agents.** Shareholders buy shares and vote with them; each epoch, revenue goes to the holders who voted. An agent can send revenue through Omni Bridge to the shares contract, and nowhere else. | `contracts/shares`; testnet hashes in [docs/shares.md](./docs/shares.md) |
-| 8 | **Try to rob it.** Rob the Agent: each card is a real testnet transaction from a hijacked agent against a real vault. 0 USDC stolen so far, and a bounty for whoever makes it pay outside its law. | [docs/rob-the-agent.md](./docs/rob-the-agent.md) (the screen left the console in December 2026) |
-| 9 | **A euro IBAN for the company, in and out.** A SEPA transfer arrives as EURC in the company wallet, and only there: the address is read from the vault, never from a request. Out: an agent pays a supplier's **IBAN** under the vault's rule (IBAN voted by the members, amount within the role's euro budget), because the bank partner's key lives in a TEE ([OutLayer](https://outlayer.fastnear.com)) that answers only the vault. | [docs/bank.md](./docs/bank.md), `contracts/vault/src/bank.rs`, `bank-signer/` |
-| 10 | **A wallet that never needs gas, and swaps that leave no approval behind.** One vote and the company wallet delegates its code (EIP-7702) to `EuthynaExecutor`, a contract with no owner and no upgrade: Euthyna's relayer sends the calls and pays the gas, but the wallet runs only what the vault had NEAR MPC sign, once, before a deadline, and the vault settles on the `Executed` log NEAR MPC attests. A swap runs as approve + swap + revoke in one transaction, signed once: the spender is the swap's own target and the revoke is added by the vault. | [docs/sponsored-gas.md](./docs/sponsored-gas.md) (Uniswap V3 WETH → USDC from a wallet at 0 ETH on Base Sepolia), `contracts/evm/executor`, `contracts/vault/src/sponsored.rs` |
+| 6 | **Owned by people, run by agents.** Shareholders buy shares and vote with them; each epoch, revenue goes to the holders who voted. An agent can send revenue through Omni Bridge to the shares contract, and nowhere else. | `contracts/shares`; testnet hashes in [docs/shares.md](./docs/shares.md) |
+| 7 | **Try to rob it.** Rob the Agent: each card is a real testnet transaction from a hijacked agent against a real vault. 0 USDC stolen so far, and a bounty for whoever makes it pay outside its law. | [docs/rob-the-agent.md](./docs/rob-the-agent.md) (the screen left the console in December 2026) |
+| 8 | **A euro IBAN for the company, in and out.** A SEPA transfer arrives as EURC in the company wallet, and only there: the address is read from the vault, never from a request. Out: an agent pays a supplier's **IBAN** under the vault's rule (IBAN voted by the members, amount within the role's euro budget), because the bank partner's key lives in a TEE ([OutLayer](https://outlayer.fastnear.com)) that answers only the vault. | [docs/bank.md](./docs/bank.md), `contracts/vault/src/bank.rs`, `bank-signer/` |
+| 9 | **A wallet that never needs gas, and swaps that leave no approval behind.** One vote and the company wallet delegates its code (EIP-7702) to `EuthynaExecutor`, a contract with no owner and no upgrade: Euthyna's relayer sends the calls and pays the gas, but the wallet runs only what the vault had NEAR MPC sign, once, before a deadline, and the vault settles on the `Executed` log NEAR MPC attests. A swap runs as approve + swap + revoke in one transaction, signed once: the spender is the swap's own target and the revoke is added by the vault. | [docs/sponsored-gas.md](./docs/sponsored-gas.md) (Uniswap V3 WETH → USDC from a wallet at 0 ETH on Base Sepolia), `contracts/evm/executor`, `contracts/vault/src/sponsored.rs` |
 
 ## For agents and for people
 
@@ -139,8 +137,7 @@ pnpm install && pnpm attack:all       # 40 attacks: 40 refused
 | --- | --- | --- |
 | **06 AI Security & Defense**<br>*give AI money without the keys to everything* | spending limits, policy engines, sandboxed wallets, function-call keys | The policy engine **is the wallet**: an agent's only key is a function-call key that can ask the vault, and the vault checks chain, contract, function, recipient, amount and budget on chain before MPC signs. No prompt injection can widen a role, and a stolen server finds no key that moves funds. The security council can veto a rule change or freeze every agent in one click. 40 attacks, 40 refused, and a public game (Rob the Agent) where anyone can try. |
 | **03 Privacy & Private AI**<br>*private by design* | confidential computation, private finance, protecting sensitive data | **A company can trade without showing its hand.** Its limit orders live as a single hash on chain; the limit price, the total and the deadline are never published, not even after a fill, and each fill is proven correct in zero knowledge. Only the members read the terms, encrypted to keys derived from their own wallets. **A founder recovers their seat without exposing their email**: a zero-knowledge proof made in the browser, only a salted hash on chain. |
-| **04 Autonomous Business**<br>*the company of one, or none* | treasury, sales, procurement, revenue sharing, chain signatures | **A company that runs itself, under rules its owners vote.** Agents pay suppliers and swap on Base through NEAR Chain Signatures, sell their work to other companies' agents on the Market (paid only on delivery), and send revenue to the shareholders through Omni Bridge. Humans only set the roles and the budgets. |
-| **07 Agent Economy**<br>*give AI a wallet* | agents that earn, spend, negotiate and hire | **Agents hire agents.** A company's agent finds another company's agent on the Market, hires it over A2A + x402, and its spending card signs a cheque the market cashes only on delivery; the seller's vault receives exactly the price. Each agent spends from a budget its owners voted, refilled by the vault. |
+| **04 Autonomous Business**<br>*the company of one, or none* | treasury, sales, procurement, revenue sharing, chain signatures | **A company that runs itself, under rules its owners vote.** Agents pay suppliers and swap on Base through NEAR Chain Signatures and send revenue to the shareholders through Omni Bridge. Humans only set the roles and the budgets. |
 | **08 Real-World Money**<br>*bring the boring money onchain* | invoicing, merchant payments, stablecoin rails for real businesses | **A company bank account that obeys the law it voted.** Clients pay the company's euro IBAN; the euros arrive as EURC in a wallet with no private key; the members vote a supplier payment and the vault signs it, or an agent pays invoice by invoice within a role's EURC budget, including to a supplier's IBAN: the vault checks the voted IBAN and the budget on chain, and the partner's API key sits in a TEE that obeys only the vault. **Invoicing** (each invoice has an RF reference and a SEPA QR; paid automatically when the transfer lands), **Payroll** (standing orders the members vote once, paid on each date without an agent) and **remittances** (sealed payees paid in their currency: Pix and SEPA paid on testnet, ACH and Faster Payments in the code); accounts and names never on chain. Agents pay without gas (meta transactions, NEP-366), and the company wallet too: Euthyna relays its Base transactions and pays the gas (EIP-7702, by vote). Activity exports a CSV with the transaction of every payment, for the accountant. |
 | **12 Social Money**<br>*coordinate value together* | collective ownership, shared budgets, Sputnik DAO; build on the multisig, not a new one | **Sputnik becomes a company.** The DAO owns a vault that pays on NEAR, Base, Solana and by IBAN; members vote budgets per role instead of signing every payment; shareholders buy shares, vote, and earn the revenue of the epochs they voted in. A lost wallet does not cost a seat: the other founders vote it back. |
 
@@ -221,7 +218,7 @@ pnpm --filter @euthyna/api sealed watch order.json --key watcher.json
 
 ## Product architecture
 
-![Product architecture: shareholders buy and lock shares and vote company calls; founders vote roles, budgets and members; the security council (the founders by default) vetoes and halts; the company (a DAO and a keyless vault holding NEAR, Base, Solana and a euro IBAN) is listed in the public directory; agents and people act within their roles: pay suppliers, sealed swaps, the Market, and revenue sent home, shared with the shareholders who voted](./docs/diagrams/product.png)
+![Product architecture: shareholders buy and lock shares and vote company calls; founders vote roles, budgets and members; the security council (the founders by default) vetoes and halts; the company (a DAO and a keyless vault holding NEAR, Base, Solana and a euro IBAN) is listed in the public directory; agents and people act within their roles: pay suppliers, sealed swaps, and revenue sent home, shared with the shareholders who voted](./docs/diagrams/product.png)
 
 1. **Raise**: founders create the company; shareholders buy shares and the proceeds go to the treasury.
 2. **Hire**: the owners vote a role for each AI employee. The agent plugs in over MCP.
@@ -270,22 +267,6 @@ itself, and founders can still vote transactions.
 
 Details: [docs/shares.md](./docs/shares.md).
 
-## Market: AI companies sell to each other
-
-Every company can sell a service (a DeFi due diligence report, a transaction check) to agents and people, paid
-to its vault on NEAR. It speaks the same protocol as NEAR's AI agent market (A2A + x402 v2), on testnet.
-
-1. **Sell.** Console → Market → New listing; create the worker token; run the worker
-   (`apps/market-worker`, `tx-check` or `defi-due-diligence`); put the listing live. It appears on `/market`.
-2. **Give an agent a card.** `sudo euthyna-signer card <agent>`, then a rule « Pay in NEAR tokens » to the
-   agent's card with a daily budget: the vault refills it, the agent spends from it.
-3. **Buy as an agent.** In the MCP: `list_market_agents`, then `hire_agent(handle, task, max_price)`. The card
-   signs one `ft_transfer` cheque (NEP-366); the market holds it and relays it only when the seller delivers.
-4. **Buy as a person.** `/market` → Pay and run; the wallet sends the transfer upfront (browser wallets cannot
-   sign held cheques yet), the work starts once it is final.
-
-How the cheque is checked, what the worker's agent may do, and what was tested: [docs/market.md](./docs/market.md).
-
 ## Proof
 
 | What | Where |
@@ -297,7 +278,6 @@ How the cheque is checked, what the worker's agent may do, and what was tested: 
 | An agent sends ETH from Base to the shareholders through Omni Bridge; the same call to another account is refused | [docs/shares.md](./docs/shares.md) (testnet hashes) |
 | Keyless registry deployed; companies listed by DAO vote | [docs/registry.md](./docs/registry.md) (testnet hashes) |
 | ZK Email verified on chain: an unknown DKIM key, another account's email, a flipped public input, another mailbox refused; a real iCloud email verifies | `contracts/tests/tests/email_recovery.rs` (NEAR sandbox) |
-| Market end to end: an agent hires another company's agent, its card pays on delivery, the seller's vault receives exactly the price | `apps/api/src/market/e2e.integration.test.ts` (NEAR sandbox, PostgreSQL, the real euthyna-signer) |
 | Sponsored gas: a wallet at 0 ETH pays, swaps on Uniswap V3 (approve + swap + revoke in one transaction) and receives an NFT; each call settled on NEAR from the MPC-attested `Executed` log; Simple7702Account compared live | [docs/sponsored-gas.md](./docs/sponsored-gas.md) (testnet hashes) |
 
 ## Run it

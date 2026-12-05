@@ -9,7 +9,7 @@
  * The key itself is checked by NEAR (a function-call key cannot reach another contract anyway).
  * Capped per agent per day and in total per day, in memory.
  */
-import { decodeCheque, relayAction } from "./market/cheque.js";
+import { decodeSignedDelegate, relayAction } from "./delegate.js";
 import { MemoryQuota, type Quota } from "./quota.js";
 
 export type RelayOutcome = {
@@ -40,20 +40,20 @@ export class AgentRelay {
   ) {}
 
   async relay(agent: { nearAccountId: string; vaultAccountId: string }, signedDelegate: string): Promise<{ receiverId: string; outcome: RelayOutcome }> {
-    let cheque: ReturnType<typeof decodeCheque>;
+    let delegate: ReturnType<typeof decodeSignedDelegate>;
     try {
-      cheque = decodeCheque(signedDelegate);
+      delegate = decodeSignedDelegate(signedDelegate);
     } catch {
       throw new AgentRelayError(400, "delegate_malformed", "signedDelegate is not a borsh SignedDelegate (base64)");
     }
-    if (!cheque.signatureValid) throw new AgentRelayError(400, "delegate_signature", "the delegate's signature is not valid");
-    if (cheque.senderId !== agent.nearAccountId) throw new AgentRelayError(403, "delegate_sender", "the delegate must come from this agent's account");
+    if (!delegate.signatureValid) throw new AgentRelayError(400, "delegate_signature", "the delegate's signature is not valid");
+    if (delegate.senderId !== agent.nearAccountId) throw new AgentRelayError(403, "delegate_sender", "the delegate must come from this agent's account");
     const allowed = [agent.vaultAccountId, ...(this.config.sealedOrdersId ? [this.config.sealedOrdersId] : [])];
-    if (!allowed.includes(cheque.receiverId)) throw new AgentRelayError(403, "delegate_receiver", `only calls to ${allowed.join(" or ")} are relayed`);
-    if (cheque.actionCount !== 1 || !cheque.methodName || cheque.deposit !== 0n) {
+    if (!allowed.includes(delegate.receiverId)) throw new AgentRelayError(403, "delegate_receiver", `only calls to ${allowed.join(" or ")} are relayed`);
+    if (delegate.actionCount !== 1 || !delegate.methodName || delegate.deposit !== 0n) {
       throw new AgentRelayError(403, "delegate_action", "one function call without deposit");
     }
-    if (cheque.gas <= 0n || cheque.gas > MAX_GAS) throw new AgentRelayError(403, "delegate_gas", "at most 300 Tgas");
+    if (delegate.gas <= 0n || delegate.gas > MAX_GAS) throw new AgentRelayError(403, "delegate_gas", "at most 300 Tgas");
 
     const capped = () => new AgentRelayError(429, "relay_capped", "the daily quota of relayed calls is reached: the agent pays its gas itself");
     const agentKey = `relay:agent:${agent.nearAccountId}`;
@@ -63,6 +63,6 @@ export class AgentRelay {
       throw capped();
     }
     const outcome = await this.near.relayDelegate(agent.nearAccountId, relayAction(signedDelegate));
-    return { receiverId: cheque.receiverId, outcome };
+    return { receiverId: delegate.receiverId, outcome };
   }
 }

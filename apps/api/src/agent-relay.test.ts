@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { callOutcome, relayedCall } from "@euthyna/sdk";
 
 import { AgentRelay } from "./agent-relay.js";
-import { decodeCheque } from "./market/cheque.js";
+import { decodeSignedDelegate } from "./delegate.js";
 
 const AGENT = { nearAccountId: "bot-agent.mandateos.testnet", vaultAccountId: "co.euthyna-nomos.testnet" };
 const outcome = (receiverId: string) => ({
@@ -36,7 +36,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("agent calls relayed by Euthyna (NEP-366)", () => {
   it("the SDK's delegate is what the API decodes: sender, receiver, method, nonce, signature", async () => {
     const keyPair = KeyPair.fromRandom("ed25519");
-    const decoded = decodeCheque(await sign(keyPair, AGENT.vaultAccountId));
+    const decoded = decodeSignedDelegate(await sign(keyPair, AGENT.vaultAccountId));
     expect(decoded).toMatchObject({
       senderId: AGENT.nearAccountId, receiverId: AGENT.vaultAccountId, methodName: "prepare", args: { role: "desk" },
       nonce: 42n, maxBlockHeight: 1120n, deposit: 0n, actionCount: 1, signatureValid: true, publicKey: keyPair.getPublicKey().toString(),

@@ -26,7 +26,6 @@ fn config(dir: &Path, allowed_uids: Vec<u32>, rate: u32) -> Config {
         state_dir: dir.join("state"),
         audit_log: dir.join("audit.log"),
         rate_per_minute: rate,
-        near_rpc_url: None,
     }
 }
 
@@ -367,4 +366,10 @@ async fn the_socket_checks_who_is_calling() {
     start(refused.clone()).await;
     let reply = ask(&refused.socket_path, json!({ "op": "status" })).await;
     assert_eq!(error(&reply), "UID_NOT_ALLOWED", "{reply}");
+}
+
+#[test]
+fn new_agents_may_call_the_vault_agent_methods() {
+    assert!(euthyna_signer::store::DEFAULT_METHODS.contains(&"execute"));
+    assert!(euthyna_signer::store::DEFAULT_METHODS.contains(&"release_unconfirmed"));
 }

@@ -17,8 +17,8 @@ import { serializeNep413 } from "@near-wallet-selector/core";
 import { KeyPair, keyStores, Near, transactions } from "near-api-js";
 import { describe, expect, it } from "vitest";
 
-import { chequeChain } from "../market/near-market.js";
-import { relayAction } from "../market/cheque.js";
+import { nearReads } from "../near-reads.js";
+import { relayAction } from "../delegate.js";
 import { ApiError } from "./errors.js";
 import { checkOwnerPayload, checkSignRequest, type MultisigAction, evmSignature, evmSigner, ownerChallenge, passkeyApproval, passkeySigner, signerProofChallenge, solanaApprovalMessage, solanaSigner, toBase58, type Approval, type SignRequest } from "@euthyna/sdk/owner-actions";
 import { generateKeyPairSync, sign as nodeSign, type KeyObject } from "node:crypto";
@@ -123,7 +123,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       if (body.error) throw new Error(JSON.stringify(body.error));
       return body.result as T;
     };
-    const reads = chequeChain(rpc);
+    const reads = nearReads(rpc);
     const relayer = await near.account(ids.relayer);
     const acts: string[] = [];
     const chain: OwnerChain = {
@@ -336,7 +336,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       if (body.error) throw new Error(JSON.stringify(body.error));
       return body.result as T;
     };
-    const reads = chequeChain(rpc);
+    const reads = nearReads(rpc);
     const relayer = await near.account(ids.relayer);
     type Outcome = { transaction: { hash: string }; transaction_outcome: { outcome: { gas_burnt: number } }; receipts_outcome: { outcome: { gas_burnt: number; status: unknown } }[]; status: unknown };
     const gasOf = (outcome: Outcome) => outcome.transaction_outcome.outcome.gas_burnt + outcome.receipts_outcome.reduce((sum, receipt) => sum + receipt.outcome.gas_burnt, 0);

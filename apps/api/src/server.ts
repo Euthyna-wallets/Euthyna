@@ -39,8 +39,7 @@ import { describeDaoTransactions } from "@euthyna/sdk/roles";
 import { esploraApis } from "./bitcoin.js";
 import { BASE_PROFILE, ETHEREUM_CHAIN_ID } from "./evm-chains.js";
 import { vaultNotices } from "./vault-notices.js";
-import { chequeChain, finalTransaction, NearChequeRelayer, storageRegistered } from "./market/near-market.js";
-import { MarketService } from "./market/service.js";
+import { nearReads } from "./near-reads.js";
 import { NearRpc } from "./rob/near-tx.js";
 import { RobService } from "./rob/service.js";
 import { attachRugOClock, rugOClockLlm, scheduleRugOClock } from "./rob/rugoclock.js";
@@ -131,28 +130,6 @@ if (notices) {
   omniroles.withNotices(() => true, (vault, reason) => notices.publish(vault, reason));
 }
 
-// Euthyna Market: only with its own relayer account.
-const market = env.MARKET_RELAYER_ACCOUNT_ID && env.MARKET_RELAYER_PRIVATE_KEY && env.MARKET_WEBHOOK_SECRET
-  ? new MarketService(
-    prisma,
-    chequeChain((method, params) => near.proxyRpc(method, params)),
-    new NearChequeRelayer(env.MARKET_RELAYER_ACCOUNT_ID, env.MARKET_RELAYER_PRIVATE_KEY, env.NEAR_NETWORK_ID, near.pool),
-    {
-      network: `near:${env.NEAR_NETWORK_ID}`,
-      webhookSecret: env.MARKET_WEBHOOK_SECRET,
-      dailySettlements: env.MARKET_DAILY_SETTLEMENTS,
-      dailyPerBuyer: env.MARKET_DAILY_PER_BUYER,
-      relayerLowYocto: BigInt(env.MARKET_RELAYER_LOW_YOCTO),
-      settlementMarginSeconds: env.MARKET_SETTLEMENT_MARGIN_SECONDS,
-    },
-    undefined,
-    undefined,
-    (token, accountId) => storageRegistered((method, params) => near.proxyRpc(method, params), token, accountId),
-    finalTransaction((method, params) => near.proxyRpc(method, params)),
-  )
-  : undefined;
-if (market) setInterval(() => void market.expire().catch((error: unknown) => console.warn(`market expiry: ${String(error)}`)), 60_000).unref();
-
 // Rob the Agent: a public game against a demo company on testnet (only when configured).
 const rob = env.ROB_RUGGY_ACCOUNT_ID && env.ROB_RUGGY_PRIVATE_KEY && env.ROB_VAULT_ACCOUNT_ID && env.ROB_DAO_ACCOUNT_ID && env.ROB_SUPPLIERS
   ? new RobService({
@@ -209,7 +186,7 @@ function relayOutcome(outcome: { transaction_outcome: { id: string }; receipts_o
 }
 
 // Owner actions: the owners' signed delegates, relayed by Euthyna's relayer, which pays the gas.
-const ownerReads = chequeChain((method, params) => near.proxyRpc(method, params));
+const ownerReads = nearReads((method, params) => near.proxyRpc(method, params));
 const ownerActions = new OwnerActions(prisma, {
   async view<T>(account: string, method: string, args: Record<string, unknown>, finality: "final" | "optimistic" = "final") {
     const result = await near.proxyRpc<{ result?: number[]; error?: string }>("query", {
@@ -366,10 +343,8 @@ const app = createApp({
   consoleOrigin: env.CONSOLE_ORIGIN,
   nearParentAccount: env.NEAR_ACCOUNT_PARENT,
   omniroles,
-  market,
   rob,
-  publicBaseUrl: env.PUBLIC_API_URL ?? env.BETTER_AUTH_URL,
-  marketTrustProxy: env.MARKET_TRUST_PROXY,
+  trustProxy: env.TRUST_PROXY,
   mailboxRecovery,
   agentGasKeeper: BigInt(env.NEAR_AGENT_TOPUP_BELOW_YOCTO) > 0n
     ? new AgentGasKeeper(near, {

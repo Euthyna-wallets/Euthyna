@@ -29,14 +29,6 @@
     reverse_proxy euthyna-api.internal:3000
   }
 
-  # Euthyna Market: x402 discovery and A2A endpoints are served by the API.
-  handle /.well-known/* {
-    reverse_proxy euthyna-api.internal:3000
-  }
-
-  handle /a2a/* {
-    reverse_proxy euthyna-api.internal:3000
-  }
 
   handle {
     root * /srv
