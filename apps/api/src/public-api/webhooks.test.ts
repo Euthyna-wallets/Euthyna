@@ -2,7 +2,9 @@ import { createPublicKey, verify } from "node:crypto";
 
 import { describe, expect, it } from "vitest";
 
-import { WebhookKeys } from "./webhooks.js";
+import type { PrismaClient } from "@euthyna/db";
+
+import { WebhookKeys, WebhookService, type ActionEventData } from "./webhooks.js";
 
 const SPKI = Buffer.from("302a300506032b6570032100", "hex");
 
@@ -36,5 +38,59 @@ describe("webhook signatures", () => {
 
   it("need a seed of at least 32 characters", () => {
     expect(() => new WebhookKeys("short")).toThrow();
+  });
+});
+
+/** The tables `announceActions` reads and writes, in memory. */
+function memoryDb(now: Date) {
+  const states: Array<{ organizationId: string; opId: string; status: string }> = [];
+  const deliveries: Array<{ endpointId: string; eventType: string; body: string }> = [];
+  const endpoints = [{ id: "e1", organizationId: "org-1", events: ["action.created", "action.executed"], disabledAt: null, createdAt: new Date(now.getTime() - 3_600_000) }];
+  const actions = [
+    { id: "a-new", organizationId: "org-1", createdAt: new Date(now.getTime() - 60_000) },
+    { id: "a-old", organizationId: "org-1", createdAt: new Date(now.getTime() - 3 * 3_600_000) },
+  ];
+  const db = {
+    webhookEndpoint: {
+      findMany: async ({ where }: { where: { events?: { has?: string; hasSome?: string[] }; createdAt?: { lte: Date } } }) => endpoints.filter((endpoint) =>
+        (!where.events?.has || endpoint.events.includes(where.events.has))
+        && (!where.events?.hasSome || where.events.hasSome.some((type) => endpoint.events.includes(type)))
+        && (!where.createdAt || endpoint.createdAt <= where.createdAt.lte)),
+    },
+    ownerAction: { findMany: async () => actions },
+    webhookOperationState: {
+      findMany: async () => states,
+      create: async ({ data }: { data: (typeof states)[number] }) => {
+        if (states.some((state) => state.opId === data.opId)) throw new Error("unique");
+        states.push({ ...data });
+      },
+      updateMany: async ({ where, data }: { where: (typeof states)[number]; data: { status: string } }) => {
+        const state = states.find((row) => row.opId === where.opId && row.status === where.status);
+        if (state) state.status = data.status;
+        return { count: state ? 1 : 0 };
+      },
+    },
+    webhookDelivery: { createMany: async ({ data }: { data: typeof deliveries }) => void deliveries.push(...data) },
+  };
+  return { db: db as unknown as PrismaClient, deliveries, states };
+}
+
+describe("owner action webhooks", () => {
+  it("tell each status of an action once, without its summary, and not a backlog", async () => {
+    const now = new Date("2026-12-05T12:00:00Z");
+    const { db, deliveries } = memoryDb(now);
+    const service = new WebhookService(db, null, "testnet", undefined, undefined, () => now);
+    const status: Record<string, string> = { "a-new": "awaiting_signatures", "a-old": "executed" };
+    const view = async (_organizationId: string, id: string): Promise<ActionEventData> => ({ id, account_id: "acc-1", kind: "role.put", status: status[id]!, transactions: [], failure: null });
+    expect(await service.announceActions(view)).toBe(1);
+    expect(await service.announceActions(view)).toBe(0);
+    status["a-new"] = "executed";
+    expect(await service.announceActions(view)).toBe(1);
+    expect(deliveries.map((delivery) => delivery.eventType)).toEqual(["action.created", "action.executed"]);
+    const body = JSON.parse(deliveries[1]!.body) as { data: Record<string, unknown> };
+    expect(body.data).toEqual({ id: "a-new", account_id: "acc-1", kind: "role.put", status: "executed", transactions: [], failure: null });
+    // Two servers: the second finds the status already moved and sends nothing.
+    status["a-new"] = "executed";
+    expect(await new WebhookService(db, null, "testnet", undefined, undefined, () => now).announceActions(view)).toBe(0);
   });
 });

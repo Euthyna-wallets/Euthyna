@@ -4824,16 +4824,18 @@ components:
 
     EventType:
       type: string
-      description: Sent today - the `operation.*` events. Subscribing to another is refused (`event_unsupported`) until it is.
+      description: Sent today - the `operation.*` and `action.*` events. Subscribing to another is refused (`event_unsupported`) until it is.
       enum:
         - account.created
         - action.created
         - action.executed
+        - action.expired
         - action.failed
         - rule_change.queued
         - rule_change.executed
         - rule_change.vetoed
         - operation.prepared
+        - operation.queued
         - operation.signed
         - operation.sent
         - operation.confirmed
