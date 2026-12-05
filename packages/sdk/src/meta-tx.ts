@@ -5,7 +5,7 @@
  */
 import type { KeyPair } from "near-api-js";
 
-import { delegateSigningHash, encodeDelegateAction } from "./cheque.js";
+import { delegateSigningHash, encodeDelegateAction } from "./delegate.js";
 import { base58Decode } from "./solana.js";
 
 export type RelayOutcome = {

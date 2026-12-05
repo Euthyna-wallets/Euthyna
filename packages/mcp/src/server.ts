@@ -15,9 +15,6 @@ import {
   OnchainAgentClient,
   NearVaultGateway,
 
-  MarketBuyer,
-  nearRpc,
-  SignerCard,
   SignerSocket,
   SocketNearSigner,
 } from "@euthyna/sdk";
@@ -74,7 +71,6 @@ const socketPath = env.EUTHYNA_SIGNER_SOCKET
 const rpcUrl = process.env.EVM_RPC_URL ?? (env.EVM_CHAIN_ID === 84532 ? "https://sepolia.base.org" : "https://mainnet.base.org");
 const { publicRpc } = await import("@euthyna/sdk");
 let client: OnchainAgentClient;
-let buyer: MarketBuyer | undefined;
 let sealed: SealedOrdersMcp | undefined;
 
 /** Sealed orders, on testnet by default; SEALED_ORDERS_ACCOUNT_ID="" turns them off. */
@@ -116,11 +112,6 @@ if (socketPath) {
   const signerApi = new SignerAgentApi(socket, accountId);
   client = new OnchainAgentClient(vault, publicRpc(rpcUrl), signerApi);
   sealed = await sealedFor(common, { signer: new SocketNearSigner(socket, accountId) }, signerApi);
-  // The market, when the agent has a spending card in the signer.
-  const card = new SignerCard(socket, accountId);
-  if (await card.info().then(() => true, () => false)) {
-    buyer = new MarketBuyer(process.env.EUTHYNA_MARKET_URL ?? env.MANDATEOS_API_URL, card, nearRpc(common.rpcUrl));
-  }
 } else {
   // Local key mode: weaker, the AI's own user can read the file. Prefer euthyna-signer.
 
@@ -148,6 +139,6 @@ function isInside(path: string, dir: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !rel.startsWith("/"));
 }
 
-const server = createMandateMcpServer(new MandateMcpTools(client, buyer, sealed));
+const server = createMandateMcpServer(new MandateMcpTools(client, sealed));
 await server.connect(new StdioServerTransport());
 

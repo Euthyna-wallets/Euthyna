@@ -2,7 +2,7 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 
-import { clientIp } from "../market/routes.js";
+import { clientIp } from "../client-ip.js";
 import type { RateLimiter } from "../rate-limit.js";
 import { registerRobExtras } from "./extras.js";
 import { RobError, type RobService } from "./service.js";

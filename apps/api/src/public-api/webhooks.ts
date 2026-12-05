@@ -2,7 +2,7 @@ import { createPrivateKey, createPublicKey, hkdfSync, randomUUID, sign, type Key
 
 import type { PrismaClient } from "@euthyna/db";
 
-import { assertPublicWebhook, pinnedDispatch, type Dispatcher } from "../market/service.js";
+import { assertPublicWebhook, pinnedDispatch, type Dispatcher } from "../public-webhook.js";
 import { ApiError } from "./errors.js";
 import { operationStatus, operationView, type OperationView } from "./operations.js";
 import type { ServerNetwork } from "./networks.js";

@@ -1,30 +1,6 @@
 import { z } from "zod";
 
 const emptyToUndefined = (value: unknown) => (value === "" ? undefined : value);
-/**
- * Rob the Agent, « Hire him » (apps/api/src/rob/hire.ts): Ruggy's tx-check listing on the Market, delivered
- * by the API itself with the listing's delivery token, and the one test-token top-up per player.
- */
-const robHireFields = {
-  ROB_HIRE_HANDLE: z.string().regex(/^[a-z0-9][a-z0-9-]{2,39}$/).default("ruggy-tx-check"),
-  /** The listing's delivery token (mdt_…, from scripts/rob-hire-setup.mjs or a console rotation); unset: no in-process delivery. */
-  ROB_HIRE_DELIVERY_TOKEN: z.preprocess((value) => (value === "" ? undefined : value), z.string().regex(/^mdt_[A-Za-z0-9_-]{43}$/).optional()),
-  /** Top-ups a UTC day, for everyone (each costs Ruggy a storage deposit and three transactions' gas). */
-  ROB_HIRE_DAILY_TOPUPS: z.coerce.number().int().min(0).default(100),
-  /** Top-ups per connection (salted address hash) over 24 hours. */
-  ROB_HIRE_TOPUPS_PER_CLIENT: z.coerce.number().int().min(1).default(3),
-  /** NEAR sent to create a player's implicit account. 1 yocto: an account this small needs no storage stake (NEP-448). */
-  ROB_HIRE_ACCOUNT_YOCTO: z.string().regex(/^[1-9]\d*$/).default("1"),
-  /** How often the API looks for Ruggy's tasks to deliver. */
-  ROB_HIRE_POLL_MS: z.coerce.number().int().min(500).default(2_000),
-};
-const robHireSchema = z.object(robHireFields);
-export type RobHireSettings = z.infer<typeof robHireSchema>;
-/** Only the « Hire him » settings: the module reads them itself (the extras context carries no env). */
-export function robHireSettings(input: NodeJS.ProcessEnv = process.env): RobHireSettings {
-  return robHireSchema.parse(input);
-}
-
 const schema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   /** "true" in production: the public host is behind Cloudflare, and nothing reaches the API around it. */
@@ -194,7 +170,6 @@ const schema = z.object({
   BANK_SIGNER_SECRETS_PROFILE: z.string().min(1).default("noah"),
   BANK_SIGNER_OUTLAYER_ID: z.string().min(2).default("outlayer.testnet"),
   OMNI_BRIDGE_API_URL: z.string().url().default("https://testnet.api.bridge.nearone.org"),
-  /** Euthyna Market. Enabled when the market relayer is set: a dedicated account, never the company relayer. */
   // Rob the Agent (/v1/rob): Ruggy's account and its full-access key, the demo company, the two suppliers (ours).
   ROB_RUGGY_ACCOUNT_ID: z.string().optional(),
   ROB_RUGGY_PRIVATE_KEY: z.string().optional(),
@@ -221,19 +196,10 @@ const schema = z.object({
    * Set, a player who claims their plays with a wallet gets 1 LEASH, once. Empty: claims link plays, no trophy.
    */
   ROB_LEASH_TOKEN: z.preprocess((value) => (value === "" ? undefined : value), z.string().regex(/^(?=.{2,64}$)(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/, "ROB_LEASH_TOKEN must be a NEAR account id").optional()),
-  ...robHireFields,
-  MARKET_RELAYER_ACCOUNT_ID: z.string().optional(),
-  MARKET_RELAYER_PRIVATE_KEY: z.string().optional(),
-  /** Derives each listing's webhook signing key. */
-  MARKET_WEBHOOK_SECRET: z.string().optional(),
   /** Derives each organization's Ed25519 key for the public API's webhooks; without it none are sent. */
   WEBHOOK_SIGNING_SEED: z.string().min(32).optional(),
-  MARKET_DAILY_SETTLEMENTS: z.coerce.number().int().min(0).default(200),
-  MARKET_DAILY_PER_BUYER: z.coerce.number().int().min(0).default(20),
   /** "1" when the API sits behind our own reverse proxy: rate limits then use its X-Forwarded-For hop. */
-  MARKET_TRUST_PROXY: z.enum(["0", "1"]).default("0").transform((value) => value === "1"),
-  MARKET_RELAYER_LOW_YOCTO: z.string().regex(/^\d+$/).default("2000000000000000000000000"),
-  MARKET_SETTLEMENT_MARGIN_SECONDS: z.coerce.number().int().min(60).default(600),
+  TRUST_PROXY: z.enum(["0", "1"]).default("0").transform((value) => value === "1"),
   /** The email-recovery contract that approves for a multisig vault's mailbox guardians. */
   VAULT_RECOVERY_CONTRACT_ID: z.string().optional(),
   /** Where guardian mailboxes send their emails (Cloudflare Email Routing → workers/recovery-inbound). */
@@ -249,8 +215,6 @@ const schema = z.object({
    * Lets tests sign their own emails. Ignored unless NEAR_NETWORK_ID is testnet.
    */
   RECOVERY_TEST_DKIM_KEYS: z.string().optional(),
-  /** Public URL of this API, as buyers reach it (agent cards). */
-  PUBLIC_API_URL: z.string().url().optional(),
 });
 
 type ParsedEnv = z.infer<typeof schema>;
@@ -298,12 +262,6 @@ export function loadEnv(input: NodeJS.ProcessEnv = process.env): Env {
       throw new Error("ROB_LEASH_TOKEN must be its own token contract, not the vault's TestUSDC, the vault, the DAO or Ruggy");
     }
   }
-  if (parsed.MARKET_RELAYER_ACCOUNT_ID) {
-    if (!parsed.MARKET_RELAYER_PRIVATE_KEY || !parsed.MARKET_WEBHOOK_SECRET || parsed.MARKET_WEBHOOK_SECRET.length < 32) {
-      throw new Error("the market needs MARKET_RELAYER_PRIVATE_KEY and a MARKET_WEBHOOK_SECRET of at least 32 characters");
-    }
-    // Settlements spend the market relayer's NEAR: never the account that sponsors companies.
-    if (parsed.MARKET_RELAYER_ACCOUNT_ID === parsed.NEAR_RELAYER_ACCOUNT_ID) throw new Error("MARKET_RELAYER_ACCOUNT_ID must be a dedicated account, not NEAR_RELAYER_ACCOUNT_ID");
-  }
+
   return { ...parsed, NEAR_ACCOUNT_PARENT: parent };
 }

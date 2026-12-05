@@ -3,14 +3,11 @@ import { timingSafeEqual } from "node:crypto";
 import { checkInvoice } from "./payments.js";
 import { emlFromBytes } from "@euthyna/sdk/email-proof";
 import { OmniRolesError, type OmniRolesService } from "./omniroles.js";
-import { listingCreateSchema, listingUpdateSchema, registerMarketPublicRoutes, registerMarketWorkerRoutes } from "./market/routes.js";
 import { registerRobRoutes } from "./rob/routes.js";
 import { RobError, type RobService } from "./rob/service.js";
-import { MarketError, type MarketService } from "./market/service.js";
-import { CardError, createCard } from "./cards.js";
 import { InboundError, type InboundRecovery } from "./recovery/inbound.js";
 import { KeeperError, type DkimKeepers } from "./recovery/keepers.js";
-import { cardAccountIdOf, SOLANA_DEVNET } from "@euthyna/sdk";
+import { SOLANA_DEVNET } from "@euthyna/sdk";
 
 import { proposedAgentAccountId } from "@euthyna/sdk";
 import { Hono, type Context, type Next } from "hono";
@@ -95,14 +92,10 @@ export interface AppDependencies {
   /** Invitations by email to the organization's console (Members). */
   invitations?: Pick<Invitations, "list" | "invite" | "resend" | "cancel"> | undefined;
   omniroles?: OmniRolesService;
-  /** Euthyna Market gateway; absent when not configured. */
-  market?: MarketService | undefined;
   /** Rob the Agent, the public game (only when its accounts are configured). */
   rob?: RobService | undefined;
-  /** Public base URL of this API, used in A2A agent cards. */
-  publicBaseUrl?: string;
-  /** Trust the reverse proxy's X-Forwarded-For for market rate limits. */
-  marketTrustProxy?: boolean;
+  /** Trust the reverse proxy's X-Forwarded-For for rate limits by client. */
+  trustProxy?: boolean;
   /** Mailbox guardians of vaults (emails received at the recovery address) and the DKIM keys' keepers. */
   mailboxRecovery?: { inbound: InboundRecovery; keepers: DkimKeepers; inboundSecret: string | null } | undefined;
   agentGasKeeper?: AgentGasKeeper | undefined;
@@ -305,10 +298,8 @@ export function createApp({
   people,
   invitations,
   omniroles,
-  market,
   rob,
-  publicBaseUrl,
-  marketTrustProxy,
+  trustProxy,
   mailboxRecovery,
   agentGasKeeper,
   solanaFuel,
@@ -354,7 +345,7 @@ export function createApp({
     }
   }
 
-  /** Why this console user may not hire now, or null. Open pairing codes count as hires. */
+  /** Why this console user may not hire now, or null. */
   async function hiringRefusal(identity: ConsoleIdentity): Promise<{ status: 409 | 503; body: Record<string, unknown> } | null> {
     const currentTreasury = await treasuries.activeTreasury(identity.organizationId);
     if (!currentTreasury || currentTreasury.status !== "active") {
@@ -378,22 +369,19 @@ export function createApp({
     return null;
   }
 
-  // The market is public: any origin, no cookies. Everything else: the console only.
-  const publicCors = cors({ origin: "*", allowHeaders: ["content-type", "x-payment", "authorization"], allowMethods: ["GET", "POST", "OPTIONS"], exposeHeaders: ["x-payment-response"] });
   const consoleCors = cors({
     origin: consoleOrigin,
     credentials: true,
     allowHeaders: ["content-type", "x-api-key", "x-euthyna-page"],
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
   });
-  const isPublicMarket = (path: string) => path.startsWith("/a2a/") || path.startsWith("/v1/market/") || path === "/.well-known/x402";
   // The RPC usage log says which route asked (rpc-usage.ts).
   app.use("*", (context, next) => {
     const route = routeLabel(context.req.method, context.req.path);
     rpcUsage.served(route);
     return withOrigin(route, next);
   });
-  app.use("*", (context, next) => (isPublicMarket(context.req.path) ? publicCors(context, next) : consoleCors(context, next)));
+  app.use("*", consoleCors);
   app.use("/v1/console/*", requireConsoleRequest(consoleOrigin));
   app.use("/v1/emergency/*", requireConsoleRequest(consoleOrigin));
   app.use("/v1/recovery/*", requireConsoleRequest(consoleOrigin));
@@ -783,55 +771,12 @@ export function createApp({
   if (rob) {
     registerRobRoutes(app, rob, {
       limiters: { session: limiter("rob-session", 5, 3_600_000), play: limiter("rob-play", 30, 60_000), read: limiter("rob-read", 120, 60_000) },
-      trustProxy: marketTrustProxy ?? false,
+      trustProxy: trustProxy ?? false,
     });
   }
 
-  if (market) {
-    const marketLimiter = limiter("market", 120, 60_000);
-    registerMarketPublicRoutes(app, market, { baseUrl: publicBaseUrl ?? "http://localhost:3000", limiter: marketLimiter, trustProxy: marketTrustProxy ?? false });
-    registerMarketWorkerRoutes(app, market, limiter("market-worker", 600, 60_000));
-    const vaultOf = async (organizationId: string) => {
-      const treasury = await treasuries.activeTreasury(organizationId);
-      if (!treasury || treasury.status !== "active") throw new MarketError(409, "treasury_not_active", "the company vault is not active yet");
-      return treasury.vaultAccountId;
-    };
-    const orgId = (context: { get: (key: "console") => ConsoleIdentity }) => context.get("console").organizationId;
-    app.get("/v1/console/market/listings", requireConsole(auth, consoleLimiter), async (context) => context.json({ listings: await market.listings(orgId(context)) }));
-    app.post("/v1/console/market/listings", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, listingCreateSchema);
-      const listing = await market.createListing(orgId(context), await vaultOf(orgId(context)), input);
-      return context.json({ listing }, 201);
-    });
-    app.patch("/v1/console/market/listings/:id", requireConsoleAdmin(auth, consoleLimiter), async (context) => {
-      const input = await parseJson(context, listingUpdateSchema);
-      return context.json({ listing: await market.updateListing(orgId(context), context.req.param("id") ?? "", input) });
-    });
-    app.post("/v1/console/market/listings/:id/token", requireConsoleAdmin(auth, consoleLimiter), async (context) =>
-      context.json(await market.rotateDeliveryToken(orgId(context), context.req.param("id") ?? "")));
-    app.get("/v1/console/market/sales", requireConsole(auth, consoleLimiter), async (context) => context.json(await market.sales(orgId(context))));
-    // Agents buy with their spending card (or their own account).
-    app.get("/v1/console/market/purchases", requireConsole(auth, consoleLimiter), async (context) => {
-      const agents = await auth.listAgents(orgId(context));
-      const buyers = agents.flatMap((agent) => {
-        try {
-          return [agent.nearAccountId, cardAccountIdOf(agent.nearAccountId)];
-        } catch {
-          return [agent.nearAccountId];
-        }
-      });
-      return context.json(await market.purchases(buyers));
-    });
-  }
 
-  // The agent's spending card: its euthyna-signer made the key and sends only the public key.
-  app.post("/v1/agent/card", requireAgent(auth, agentProvisionLimiter), async (context) => {
-    const input = await parseJson(context, z.object({ publicKey: z.string().max(80), token: z.string().max(64) }));
-    const agent = context.get("agent");
-    const result = await createCard(near, agent.nearAccountId, input);
-    await auth.recordAudit({ organizationId: agent.organizationId, actorType: "agent", actorId: agent.agentId, action: "agent.card.created", targetType: "near_account", targetId: result.cardAccountId, metadata: { token: input.token, created: result.created } });
-    return context.json(result, result.created ? 201 : 200);
-  });
+
 
   if (mailboxRecovery) {
     const { inbound, keepers, inboundSecret } = mailboxRecovery;
@@ -986,12 +931,6 @@ export function createApp({
     }
     if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof PeopleError) {
-      return context.json({ error: error.code, message: error.message }, error.status);
-    }
-    if (error instanceof CardError) {
-      return context.json({ error: error.code, message: error.message }, error.status);
-    }
-    if (error instanceof MarketError) {
       return context.json({ error: error.code, message: error.message }, error.status);
     }
     if (error instanceof RobError) {
