@@ -435,6 +435,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), every feature, ABI not embedded (contracts/res/vault_abi.json)",
     "changes": ["agents: execute(role, request) and check(role, member, request) replace the per-chain execute_*/check_* methods, sign_typed_data and request_bank_payout", "release_unconfirmed covers every chain; settle_solana settles transfers and program calls", "178 exports (197)"]
   },
+  "vault_v23": {
+    "observed_at": "2026-12-05T13:10:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "2ohz6q9HT1gddjQwGVnDLTbHxEec4YCAfyhotY6LRMBk",
+    "version": 23,
+    "wasm_size": 1206281,
+    "sha256_hex": "1ad2bed63953c92161bc999633975fcfba98f2b21a3f2daf27ca673f7879788f",
+    "source_commit": "65a55f0bb5f93394261cb19ad0ee0f0ae42da395",
+    "publish_tx": "4zryB29XbpnMBEuCUsu6a5Mg1saPAjwYi8F5k9dzFUtY",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), every feature, ABI not embedded (contracts/res/vault_abi.json)",
+    "changes": ["get_agent_operation(op_id) and get_agent_operation_by_reference(role, reference) replace the per-chain operation views", "169 exports (178)"]
+  },
   "attester_registry": {
     "observed_at": "2026-12-03T08:00:00Z",
     "account": "euthyna-attester.testnet",
