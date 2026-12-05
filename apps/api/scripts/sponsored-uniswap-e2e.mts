@@ -10,7 +10,7 @@ import fs from "node:fs";
 import { createPublicClient, createWalletClient, encodeFunctionData, erc20Abi, http, parseAbi, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { baseSepolia } from "viem/chains";
-import { BASE_SEPOLIA, compileRole } from "@euthyna/sdk/roles";
+import { BASE_SEPOLIA, compileRole } from "@euthyna/core/roles";
 import { BASE_SEPOLIA_UNISWAP } from "@euthyna/sdk";
 import { pooledAccount, RpcPool } from "../src/rpc-pool.js";
 import { GasTank } from "../src/gas-tank.js";

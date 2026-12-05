@@ -1,9 +1,9 @@
 import type { PrismaClient } from "@euthyna/db";
-import { BASE_SEPOLIA, compileRole, NEAR_TESTNET_TOKENS, type RoleDraft } from "@euthyna/sdk/roles";
+import { BASE_SEPOLIA, compileRole, NEAR_TESTNET_TOKENS, type RoleDraft } from "@euthyna/core/roles";
 import { describe, expect, it, vi } from "vitest";
 
 import type { NearClient } from "./near.js";
-import { cardOwner, nearTransferSummary, OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
+import { OmniRolesService, type OmniRolesConfig } from "./omniroles.js";
 
 const treasury = { organizationId: "org-1", daoAccountId: "acme.factory.testnet", vaultAccountId: "acme-vault.mandateos.testnet", baseChainId: 84532 };
 const LARRY = "larry-09d0b2-agent.mandateos.testnet";
@@ -40,14 +40,6 @@ const refill: RoleDraft = {
 };
 const evmOnly: RoleDraft = { name: "card-refill", blocks: [{ kind: "wrap", budget: { amount: "0.1", periodDays: 1 } }], members: [] };
 
-describe("NEAR holdings and activity", () => {
-
-  it("names card refills and plain transfers", () => {
-    const agents = [{ name: "Larry", nearAccountId: LARRY }];
-    expect(nearTransferSummary({ amount: "5000000", receiver_id: CARD }, USDC, cardOwner(CARD, agents))).toBe("Refilled Larry's card with 5 USDC");
-    expect(nearTransferSummary({ amount: "1250000", receiver_id: "bob.testnet" }, USDC, cardOwner("bob.testnet", agents))).toBe("Sent 1.25 USDC to bob.testnet");
-  });
-});
 
 describe("NEAR rights in the roles view", () => {
   it("lists what the role may send on NEAR and its budget", async () => {

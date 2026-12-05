@@ -4,14 +4,14 @@
  * encrypted for the members' reading keys), and watches it: quote, prove, fill, then broadcast and
  * settle the swap. The hidden terms stay in the order file this returns; keep it private.
  */
-import { KeyPair, keyStores, Near, type Account } from "near-api-js";
+import { Account, actions, KeyPair, type KeyPairString } from "near-api-js";
 import { createPublicClient, erc20Abi, getAddress, http, parseAbi, parseUnits, type Hex, type PublicClient } from "viem";
 import { baseSepolia } from "viem/chains";
 
 import { sealedKeyOf } from "./agent-keys.js";
-import { relayedCall, type DelegateRelay } from "./meta-tx.js";
-import { NearVaultGateway, operationIdHex } from "./index.js";
-import { OnchainAgentClient, publicRpc } from "./onchain.js";
+import { relayedCall, type DelegateRelay } from "@euthyna/sdk";
+import { NearVaultGateway, operationIdHex } from "@euthyna/sdk";
+import { OnchainAgentClient, publicRpc } from "@euthyna/sdk";
 import {
   BASE_SEPOLIA_UNISWAP as U,
   approveArgs,
@@ -28,7 +28,7 @@ import {
 } from "./sealed-orders.js";
 import { commitmentOf, proveFill } from "./sealed-prover.js";
 import { fillOutcome, tick, type Tick } from "./sealed-watcher.js";
-import type { AgentNearSigner } from "./signer-socket.js";
+import type { NearSigner as AgentNearSigner } from "@euthyna/sdk";
 
 export const DEFAULT_SEALED_ACCOUNT = "euthyna-sealed-orders-v3.testnet";
 const TGAS = 1_000_000_000_000n;
@@ -99,7 +99,11 @@ export class SealedAgent {
       });
       if (outcome) return outcome;
     }
-    return this.account.functionCall(input);
+    return this.account.signAndSendTransaction({
+      receiverId: input.contractId,
+      actions: [actions.functionCall(input.methodName, input.args, input.gas, input.attachedDeposit)],
+      waitUntil: "FINAL",
+    });
   }
 
   static async connect(input: {
@@ -108,29 +112,27 @@ export class SealedAgent {
     const networkId = input.networkId ?? "testnet";
     const rpcUrl = input.nearRpc ?? "https://rpc.testnet.fastnear.com";
     const baseRpc = input.baseRpc ?? "https://sepolia.base.org";
-    let near: Near;
+    let account: Account;
     let useSealed = false;
     if (input.signer) {
-      near = new Near({ networkId, nodeUrl: rpcUrl, signer: input.signer as never });
+      account = new Account(input.accountId, rpcUrl, input.signer);
     } else {
       // A hired agent's main key only calls the vault: its sealed key (derived from it) calls this
       // contract. A member's full-access key, or an agent hired before, signs with the main key.
-      const keyStore = new keyStores.InMemoryKeyStore();
       const sealedKey = sealedKeyOf(input.privateKey);
       useSealed = await hasKey(rpcUrl, input.accountId, sealedKey.getPublicKey().toString());
-      await keyStore.setKey(networkId, input.accountId, useSealed ? sealedKey : KeyPair.fromString(input.privateKey as `ed25519:${string}`));
-      near = new Near({ networkId, nodeUrl: rpcUrl, keyStore });
+      account = new Account(input.accountId, rpcUrl, (useSealed ? sealedKey.toString() : input.privateKey) as KeyPairString);
     }
     const credentials = input.signer
       ? { networkId, rpcUrl, accountId: input.accountId, signer: input.signer }
       : { networkId, rpcUrl, accountId: input.accountId, privateKey: input.privateKey! };
-    return new SealedAgent(await near.account(input.accountId), createPublicClient({ chain: baseSepolia, transport: http(baseRpc) }) as PublicClient,
+    return new SealedAgent(account, createPublicClient({ chain: baseSepolia, transport: http(baseRpc) }) as PublicClient,
       input.sealedAccountId ?? DEFAULT_SEALED_ACCOUNT, credentials, baseRpc, useSealed, input.api,
-      input.privateKey ? (useSealed ? sealedKeyOf(input.privateKey) : KeyPair.fromString(input.privateKey as `ed25519:${string}`)) : undefined);
+      input.privateKey ? (useSealed ? sealedKeyOf(input.privateKey) : KeyPair.fromString(input.privateKey as KeyPairString)) : undefined);
   }
 
   private view<T>(methodName: string, args: object): Promise<T> {
-    return this.account.viewFunction({ contractId: this.sealedId, methodName, args }) as Promise<T>;
+    return this.account.provider.callFunction({ contractId: this.sealedId, method: methodName, args: args as Record<string, unknown>, blockQuery: { finality: "optimistic" } }) as Promise<T>;
   }
 
   orders(vault: string): Promise<OrderView[]> {

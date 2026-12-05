@@ -1,0 +1,78 @@
+{
+  "name": "@euthyna/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Euthyna's own code shared by its API, console and MCP server: the role compiler, the protocol registry, email recovery proofs, bank payouts, sealed orders.",
+  "bin": {
+    "euthyna": "./dist/cli.js"
+  },
+  "scripts": {
+    "agent:init": "tsx src/cli.ts agent init",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "prepare": "tsc -p tsconfig.json",
+    "registry:check": "tsx scripts/verify-registry.ts",
+    "registry:pin": "tsx scripts/verify-registry.ts --write"
+  },
+  "dependencies": {
+    "@euthyna/sdk": "workspace:*",
+    "@aztec/bb.js": "5.3.0",
+    "@noble/curves": "2.4.0",
+    "@noir-lang/noir_js": "1.0.0-beta.26",
+    "near-api-js": "7.5.3",
+    "viem": "2.58.10"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.4",
+    "vitest": "^4.1.12"
+  },
+  "exports": {
+    "./roles": {
+      "types": "./dist/roles.d.ts",
+      "default": "./dist/roles.js"
+    },
+    "./email-proof": {
+      "types": "./dist/email-proof.d.ts",
+      "default": "./dist/email-proof.js"
+    },
+    "./bank-private": {
+      "types": "./dist/bank-private.d.ts",
+      "default": "./dist/bank-private.js"
+    },
+    "./sealed-orders": {
+      "types": "./dist/sealed-orders.d.ts",
+      "default": "./dist/sealed-orders.js"
+    },
+    "./agent-keys": {
+      "types": "./dist/agent-keys.d.ts",
+      "default": "./dist/agent-keys.js"
+    },
+    "./sealed-prover": {
+      "types": "./dist/sealed-prover.d.ts",
+      "default": "./dist/sealed-prover.js"
+    },
+    "./sealed-proof": {
+      "types": "./dist/sealed-proof.d.ts",
+      "default": "./dist/sealed-proof.js"
+    },
+    "./sealed-watcher": {
+      "types": "./dist/sealed-watcher.d.ts",
+      "default": "./dist/sealed-watcher.js"
+    },
+    "./sealed-agent": {
+      "types": "./dist/sealed-agent.d.ts",
+      "default": "./dist/sealed-agent.js"
+    },
+    "./protocols": {
+      "types": "./dist/protocols.d.ts",
+      "default": "./dist/protocols.js"
+    },
+    "./circuits/sealed_order.json": "./circuits/sealed_order.json",
+    "./agent-methods": {
+      "types": "./dist/agent-methods.d.ts",
+      "default": "./dist/agent-methods.js"
+    }
+  }
+}

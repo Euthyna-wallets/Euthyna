@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { hexToBytes, toHex, type Hex } from "viem";
 
-import { ownerActionText } from "./owner-actions.js";
+import { ownerActionText } from "@euthyna/sdk/owner-actions";
 import { BASE_SEPOLIA, budgetsOf, compileRole, describeChange, describeVaultCall, hexOf, personalMessage, personalMessageText, type RuleChange } from "./roles.js";
-import { bip322Digest, bip322Simple, BitcoinFundsError, esploraApi, esploraApis, layOut, virtualSize, type Utxo } from "./bitcoin.js";
+import { bip322Digest, bip322Simple, BitcoinFundsError, esploraApi, esploraApis, layOut, virtualSize, type Utxo } from "@euthyna/sdk/bitcoin";
 
 const P2WPKH = `0014${"11".repeat(20)}`;
 const P2TR = `5120${"22".repeat(32)}`;

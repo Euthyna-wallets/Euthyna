@@ -3,11 +3,10 @@ import { z } from "zod";
 
 import {
   evmAddressBytes,
-  MandateAgentClient,
   OnchainAgentClient,
   type PaymentRequest,
 } from "@euthyna/sdk";
-import { NEAR_TESTNET_TOKENS } from "@euthyna/sdk/roles";
+import { NEAR_TESTNET_TOKENS } from "@euthyna/core/roles";
 
 import type { SealedOrdersMcp } from "./sealed.js";
 
@@ -15,9 +14,9 @@ const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const uint = z.string().regex(/^\d+$/);
 const opId = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
 
-export class MandateMcpTools {
+export class EuthynaMcpTools {
   constructor(
-    private readonly client: MandateAgentClient | OnchainAgentClient,
+    private readonly client: OnchainAgentClient,
     private readonly sealedOrders?: SealedOrdersMcp,
   ) {}
 
@@ -116,33 +115,27 @@ export class MandateMcpTools {
 
 
   solanaTransfer(input: { token: string; to: string; amount: string; reference: string }) {
-    if (!(this.client instanceof OnchainAgentClient)) throw new Error("Solana needs the direct on-chain mode (euthyna-signer)");
     return this.client.solanaTransfer({ token: input.token === "SOL" ? null : input.token, to: input.to, amount: input.amount, reference: input.reference });
   }
 
   solanaStatus(input: { reference: string }) {
-    if (!(this.client instanceof OnchainAgentClient)) throw new Error("Solana needs the direct on-chain mode (euthyna-signer)");
     return this.client.solanaStatus(input.reference);
   }
 
   nearTransfer(input: { token: string; receiverId: string; amount: string; memo?: string | undefined; reference: string }) {
-    if (!(this.client instanceof OnchainAgentClient)) throw new Error("NEAR transfers need the direct on-chain mode (euthyna-signer)");
     const token = NEAR_TESTNET_TOKENS.find((item) => item.symbol === input.token || item.accountId === input.token)?.accountId ?? input.token;
     return this.client.nearTransfer({ token, receiverId: input.receiverId, amount: input.amount, ...(input.memo ? { memo: input.memo } : {}), reference: input.reference });
   }
 
   nearStatus(input: { reference: string }) {
-    if (!(this.client instanceof OnchainAgentClient)) throw new Error("NEAR transfers need the direct on-chain mode (euthyna-signer)");
     return this.client.nearStatus(input.reference);
   }
 
   bankPayout(input: { beneficiary: number; amount: string; reference: string }) {
-    if (!(this.client instanceof OnchainAgentClient)) throw new Error("Euro payouts need the direct on-chain mode (euthyna-signer)");
     return this.client.bankPayout(input);
   }
 
   bankStatus(input: { reference: string }) {
-    if (!(this.client instanceof OnchainAgentClient)) throw new Error("Euro payouts need the direct on-chain mode (euthyna-signer)");
     return this.client.bankStatus(input.reference);
   }
 
@@ -161,7 +154,7 @@ function result(value: unknown) {
   };
 }
 
-export function createMandateMcpServer(tools: MandateMcpTools): McpServer {
+export function createEuthynaMcpServer(tools: EuthynaMcpTools): McpServer {
   const server = new McpServer({ name: "euthyna", version: "0.2.0" }, {
     instructions: [
       "You act inside a role on a company wallet governed by Euthyna.",

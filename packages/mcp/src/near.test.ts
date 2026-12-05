@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { OnchainAgentClient } from "@euthyna/sdk";
-import { MandateMcpTools } from "./index.js";
+import { EuthynaMcpTools } from "./index.js";
 
 const USDC = "3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af";
 const id = Array<number>(32).fill(7);
@@ -39,7 +39,7 @@ function fixture(options: { refuse?: string; legacy?: boolean; stuck?: boolean; 
     },
   };
   const rpc = async <T>(): Promise<T> => { throw new Error("no EVM RPC for NEAR transfers"); };
-  return { tools: new MandateMcpTools(new OnchainAgentClient(vault, rpc)), calls };
+  return { tools: new EuthynaMcpTools(new OnchainAgentClient(vault, rpc)), calls };
 }
 
 describe("near_transfer", () => {
@@ -60,10 +60,10 @@ describe("near_transfer", () => {
     expect(calls.some((call) => call.method === "execute")).toBe(false);
   });
 
-  it("says when the vault predates version 22", async () => {
+  it("says when the account's vault is older than the SDK", async () => {
     const { tools } = fixture({ legacy: true });
     await expect(tools.nearTransfer({ token: "USDC", receiverId: "bob.testnet", amount: "5", reference: "x" }))
-      .resolves.toMatchObject({ outcome: "refused", reason: expect.stringMatching(/upgrade by vote/) });
+      .resolves.toMatchObject({ outcome: "refused", reason: expect.stringMatching(/owners upgrade it/) });
   });
 
   it("frees a transfer whose callback never ran, after the timeout", async () => {

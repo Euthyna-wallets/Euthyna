@@ -3,7 +3,7 @@
  * much. A role is written as blocks (pay, swap, lend, wrap, transfers) compiled as the kits are,
  * or as raw permissions; every change is an owners' proposal, signed in Requests.
  */
-import { BASE_SEPOLIA, NEAR_TESTNET_TOKENS, describePermission, type Permission } from "@euthyna/sdk/roles";
+import { BASE_SEPOLIA, NEAR_TESTNET_TOKENS, describePermission, type Permission } from "@euthyna/core/roles";
 import { SOLANA_DEVNET } from "@euthyna/sdk/solana";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
@@ -16,7 +16,7 @@ import { TryCall } from "./MembersPage.js";
 import { KitCard } from "./kit-form.js";
 import { PROTOCOL_TITLES, ProtocolBlockFields, newProtocolBlock, protocolBlockInput, type ProtocolDraft } from "./protocol-blocks.js";
 import { EVM_CALL_TITLE, EvmCallFields, REGISTRY_TITLE, RegistryBlockFields, RegistryPicker, evmCallBlockInput, newEvmCall, registryBlockInputs, type EvmCallDraft, type RegistryDraft } from "./registry-blocks.js";
-import { CHAINS, type RegistryEntry } from "@euthyna/sdk/protocols";
+import { CHAINS, type RegistryEntry } from "@euthyna/core/protocols";
 
 const TOKENS = BASE_SEPOLIA.tokens;
 const tokenName = (address: string) => TOKENS.find((token) => token.address.toLowerCase() === address.toLowerCase())?.symbol ?? short(address, 8);

@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 console.log = console.info = console.debug = console.error.bind(console);
 
 import { parseUnits } from "viem";
-import { DEFAULT_SEALED_ACCOUNT, SealedAgent, type OrderFile } from "@euthyna/sdk/sealed-agent";
+import { DEFAULT_SEALED_ACCOUNT, SealedAgent, type OrderFile } from "@euthyna/core/sealed-agent";
 
 function flag(args: string[], name: string): string | undefined {
   const at = args.indexOf(`--${name}`);

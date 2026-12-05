@@ -8,7 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { modulusFromDkimRecord, newSalt, publicInputBytes } from "@euthyna/sdk/email-proof";
+import { modulusFromDkimRecord, newSalt, publicInputBytes } from "@euthyna/core/email-proof";
 import { serializeNep413 } from "@near-wallet-selector/core";
 import { KeyPair, keyStores, Near } from "near-api-js";
 import { describe, expect, it } from "vitest";

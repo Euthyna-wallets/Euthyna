@@ -2,7 +2,7 @@
  * The EVM chains this server serves. A server serves one network, named by NEAR_NETWORK_ID when
  * the process starts: the test networks on testnet, the main ones on mainnet (`servedEvmChains`).
  */
-import { BASE, BASE_SEPOLIA, EUTHYNA_EXECUTORS, type ChainProfile } from "@euthyna/sdk/roles";
+import { BASE, BASE_SEPOLIA, EUTHYNA_EXECUTORS, type ChainProfile } from "@euthyna/core/roles";
 import type { Chain, Hex } from "viem";
 import { arbitrum, arbitrumSepolia, avalanche, avalancheFuji, base, baseSepolia, bsc, bscTestnet, mainnet, polygon, polygonAmoy, sepolia } from "viem/chains";
 

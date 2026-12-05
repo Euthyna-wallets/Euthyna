@@ -6,9 +6,9 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { OrderFile, SealedAgent } from "@euthyna/sdk/sealed-agent";
-import { parseOrder, sellSymbol, type SealedSell } from "@euthyna/sdk/sealed-orders";
-import { commitmentOf } from "@euthyna/sdk/sealed-prover";
+import type { OrderFile, SealedAgent } from "@euthyna/core/sealed-agent";
+import { parseOrder, sellSymbol, type SealedSell } from "@euthyna/core/sealed-orders";
+import { commitmentOf } from "@euthyna/core/sealed-prover";
 import { formatUnits, parseUnits } from "viem";
 
 type Stored = OrderFile;

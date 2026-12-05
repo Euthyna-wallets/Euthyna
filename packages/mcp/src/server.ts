@@ -19,9 +19,9 @@ import {
   SocketNearSigner,
 } from "@euthyna/sdk";
 
-import { createMandateMcpServer, MandateMcpTools } from "./index.js";
+import { createEuthynaMcpServer, EuthynaMcpTools } from "./index.js";
 import { SealedOrdersMcp } from "./sealed.js";
-import { DEFAULT_SEALED_ACCOUNT, SealedAgent } from "@euthyna/sdk/sealed-agent";
+import { DEFAULT_SEALED_ACCOUNT, SealedAgent } from "@euthyna/core/sealed-agent";
 reserveStdoutForMcp();
 
 const env = z.object({
@@ -139,6 +139,6 @@ function isInside(path: string, dir: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !rel.startsWith("/"));
 }
 
-const server = createMandateMcpServer(new MandateMcpTools(client, sealed));
+const server = createEuthynaMcpServer(new EuthynaMcpTools(client, sealed));
 await server.connect(new StdioServerTransport());
 

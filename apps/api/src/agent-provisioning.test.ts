@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import { AGENT_FUNCTION_CALL_METHODS, AGENT_METHOD_GENERATIONS } from "@euthyna/sdk";
+import { AGENT_FUNCTION_CALL_METHODS } from "@euthyna/sdk";
+import { AGENT_METHOD_GENERATIONS } from "@euthyna/core/agent-methods";
 
 import { attestAgentAccessKeys } from "./agent-provisioning.js";
 

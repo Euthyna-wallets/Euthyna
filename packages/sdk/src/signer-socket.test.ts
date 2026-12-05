@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { KeyPair, transactions, utils } from "near-api-js";
+import { actions, baseEncode, createTransaction, KeyPair } from "near-api-js";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SignerAgentApi } from "./index.js";
@@ -46,13 +46,13 @@ describe("euthyna-signer client", () => {
       seen.push(request);
       if (request.op === "public_key") return { ok: true, public_key: key.getPublicKey().toString() };
       const bytes = Buffer.from(String(request.tx_borsh_b64), "base64");
-      const { signature } = key.sign(new Uint8Array(createHash("sha256").update(bytes).digest()));
-      return { ok: true, signature: `ed25519:${utils.serialize.base_encode(signature)}`, public_key: key.getPublicKey().toString() };
+      const hash = new Uint8Array(createHash("sha256").update(bytes).digest());
+      const { signature } = key.sign(hash);
+      return { ok: true, signature: `ed25519:${baseEncode(signature)}`, public_key: key.getPublicKey().toString(), tx_hash: baseEncode(hash) };
     });
     const signer = new SocketNearSigner(new SignerSocket(path), AGENT);
-    const [hash, signed] = await transactions.signTransaction(
-      VAULT, 5n, [transactions.functionCall("prepare", Buffer.from("{}"), 100_000_000_000_000n, 0n)], new Uint8Array(32), signer as never, AGENT, "testnet",
-    );
+    const transaction = createTransaction(AGENT, await signer.getPublicKey(), VAULT, 5n, [actions.functionCall("prepare", {}, 100_000_000_000_000n, 0n)], new Uint8Array(32));
+    const { txHash: hash, signedTransaction: signed } = await signer.signTransaction(transaction);
     expect(seen.map((request) => request.op)).toEqual(["public_key", "sign_near_tx"]);
     expect(seen[1]!.agent).toBe(AGENT);
     expect(signed.transaction.receiverId).toBe(VAULT);
@@ -62,8 +62,9 @@ describe("euthyna-signer client", () => {
   it("turns a refusal into a SignerError with the signer's code", async () => {
     const path = fakeSigner(() => ({ ok: false, error: "RECEIVER_NOT_ALLOWED", detail: "usdc.fakes.testnet" }));
     const signer = new SocketNearSigner(new SignerSocket(path), AGENT);
-    await expect(signer.signMessage(new Uint8Array([1, 2, 3]))).rejects.toMatchObject({ name: "SignerError", code: "RECEIVER_NOT_ALLOWED" });
-    await expect(signer.signMessage(new Uint8Array([1]), "someone-else.testnet")).rejects.toThrow("serves");
+    const publicKey = key.getPublicKey();
+    await expect(signer.signTransaction(createTransaction(AGENT, publicKey, VAULT, 1n, [], new Uint8Array(32)))).rejects.toMatchObject({ name: "SignerError", code: "RECEIVER_NOT_ALLOWED" });
+    await expect(signer.signTransaction(createTransaction("someone-else.testnet", publicKey, VAULT, 1n, [], new Uint8Array(32)))).rejects.toThrow("serves");
     expect(new SignerError("X", "y").message).toContain("X");
   });
 

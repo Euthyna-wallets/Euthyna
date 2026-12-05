@@ -16,7 +16,7 @@
  * for a few hours, is what the pages show: the proved mailbox's hash and domain, and each
  * recovery request's state. A restart forgets them; the chain keeps what counts.
  */
-import { guardianSalt, readRecoverySubject, vaultRecoverySubject } from "@euthyna/sdk/email-proof";
+import { guardianSalt, readRecoverySubject, vaultRecoverySubject } from "@euthyna/core/email-proof";
 
 import type { DkimKeySource } from "./email.js";
 import { ProofError, type EmailProof } from "./prover.js";

@@ -83,7 +83,7 @@ sealed-orders contract (a second receiver) with 0.02 NEAR of storage, so only an
 full-access key could seal. v3 removes both obstacles:
 
 - **A second key per agent.** When the console hires an agent with a key file, it derives a second
-  ed25519 key from the agent's private key (`packages/sdk/src/agent-keys.ts`, `sealedKeyOf`) and sends
+  ed25519 key from the agent's private key (`packages/core/src/agent-keys.ts`, `sealedKeyOf`) and sends
   only its public key. The server creates the account with two function-call keys: the vault
   (the agent methods, as before) and `euthyna-sealed-orders-v3.testnet` (`seal`, `approve`, `fill`,
   `cancel`). The server and the browser both check that the account holds exactly these two keys. The MCP

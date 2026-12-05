@@ -1,5 +1,5 @@
 import type { NearTransactionInput } from "./dapp-chains.js";
-import type { RegistryEntry } from "@euthyna/sdk/protocols";
+import type { RegistryEntry } from "@euthyna/core/protocols";
 /**
  * The public API (api/openapi.yaml) as the console reaches it: under `/v1/console/api`, with the
  * signed-in member's session. Every write takes an Idempotency-Key, so a retried click proposes

@@ -19,7 +19,7 @@ import { SignDialog } from "./SignDialog.js";
 import type { SignerKind } from "./identity.js";
 import { REOWN_PROJECT_ID } from "./wallet-discovery.js";
 import { readTypedData } from "@euthyna/sdk/typed-data";
-import { personalMessage, personalMessageText } from "@euthyna/sdk/roles";
+import { personalMessage, personalMessageText } from "@euthyna/core/roles";
 import { hashMessage, hexToBytes, toBytes } from "viem";
 import {
   askedChains, base58, bufferJson, describeNear, fromBase64, NEAR_ACCOUNT_METHODS, NEAR_REFUSED_METHODS, NEAR_SEND_METHODS, nearAppsWalletOf, nearRequestOf,

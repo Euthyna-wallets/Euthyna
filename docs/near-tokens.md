@@ -88,7 +88,7 @@ up from the relayer before drafting the vote. By hand, a plain NEAR transfer to 
 
 ## SDK, MCP and console
 
-- **Role block** `near-transfer` (`packages/sdk/src/roles.ts`):
+- **Role block** `near-transfer` (`packages/core/src/roles.ts`):
   `{ kind: "near-transfer", token: "USDC" | "TestUSDC", receivers: [{ accountId, label }], budget, maxPerTransfer, minPerTransfer? }`.
   It compiles to `SetAllowance`, `SetRole`, the memberships, then `NearStorageDeposit` (once per token, so the
   vault can hold it) and `SetNearPermissions`. Amounts are in token units. The floor defaults to budget ÷ 100:

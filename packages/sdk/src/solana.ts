@@ -1,5 +1,5 @@
 /**
- * Solana for OmniRoles: the company wallet is an ed25519 key derived by NEAR MPC.
+ * Solana: the account's wallet is an ed25519 key derived by NEAR MPC.
  * Roles allow SOL or SPL transfers to listed recipients within a budget; the
  * vault builds and signs the exact transaction (see contracts/vault/src/solana.rs).
  */

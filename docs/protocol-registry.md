@@ -1,6 +1,6 @@
 # The protocol registry
 
-`packages/sdk/src/protocols.ts` lists well-known protocols a role can be given without writing its
+`packages/core/src/protocols.ts` lists well-known protocols a role can be given without writing its
 permissions by hand. It is data: each address was read from the protocol's own deployment page or
 repository (`source`, pinned to a commit when it is a repository) and checked on chain
 (`packages/sdk/scripts/verify-registry.ts`): code present; for an upgradeable contract, the

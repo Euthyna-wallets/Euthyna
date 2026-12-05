@@ -14,9 +14,9 @@ import {
   type ChainProfile,
   type RuleChange,
   type BankPayout,
-} from "@euthyna/sdk/roles";
+} from "@euthyna/core/roles";
 import bs58 from "bs58";
-import { cardAccountIdOf, SOLANA_DEVNET, solanaRpc } from "@euthyna/sdk";
+import { SOLANA_DEVNET, solanaRpc } from "@euthyna/sdk";
 import { OwnerTransactions } from "./owner-transactions.js";
 import { erc20Abi, formatUnits, getAddress, parseAbi, type Hex, type PublicClient } from "viem";
 
@@ -346,22 +346,6 @@ export type OmniRolesPlan = {
 };
 
 
-/** "Refilled Larry's card with 5 USDC", or "Sent 5 USDC to bob.testnet". */
-export function nearTransferSummary(request: { amount: string; receiver_id: string }, token: { symbol: string; decimals: number }, receiver: string): string {
-  const amount = `${Number(formatUnits(BigInt(request.amount), token.decimals)).toLocaleString("en-US", { maximumFractionDigits: 6 })} ${token.symbol}`;
-  return receiver.endsWith("'s card") ? `Refilled ${receiver} with ${amount}` : `Sent ${amount} to ${receiver}`;
-}
-
-/** "Larry's card" when the account is an agent's spending card, else the account. */
-export function cardOwner(accountId: string, agents: Array<{ name: string; nearAccountId: string | null }>): string {
-  for (const agent of agents) {
-    if (!agent.nearAccountId) continue;
-    try {
-      if (cardAccountIdOf(agent.nearAccountId) === accountId) return `${agent.name}'s card`;
-    } catch { /* not an Euthyna agent account */ }
-  }
-  return accountId;
-}
 
 
 

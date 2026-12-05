@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@euthyna/db";
-import { AGENT_FUNCTION_CALL_METHODS, AGENT_METHOD_GENERATIONS, proposedAgentAccountId } from "@euthyna/sdk";
-import { SEALED_KEY_METHODS } from "@euthyna/sdk/agent-keys";
+import { AGENT_FUNCTION_CALL_METHODS, proposedAgentAccountId } from "@euthyna/sdk";
+import { AGENT_METHOD_GENERATIONS } from "@euthyna/core/agent-methods";
+import { SEALED_KEY_METHODS } from "@euthyna/core/agent-keys";
 
 import type { NearClient } from "./near.js";
 

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import type { PrismaClient } from "@euthyna/db";
-import type { VaultCall } from "@euthyna/sdk/roles";
+import type { VaultCall } from "@euthyna/core/roles";
 import { verifySignature } from "@near-wallet-selector/core";
 import { getAddress } from "viem";
 import { z } from "zod";

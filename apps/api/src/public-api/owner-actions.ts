@@ -3,7 +3,7 @@ import { canonicalSigner, evmSignature, passkeySignature, signerKind, signerProo
 
 import type { PrismaClient } from "@euthyna/db";
 import { MemoryQuota, type Quota } from "../quota.js";
-import { proposalArgs, type RuleChange, type VaultCall } from "@euthyna/sdk/roles";
+import { proposalArgs, type RuleChange, type VaultCall } from "@euthyna/core/roles";
 import { verifySignature } from "@near-wallet-selector/core";
 import { getAddress } from "viem";
 import { z } from "zod";

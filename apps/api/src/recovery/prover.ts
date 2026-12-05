@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { Barretenberg, UltraHonkBackend } from "@aztec/bb.js";
-import { circuitInputs, dkimKeyHash, EMAIL_RECOVERY_BYTECODE_SHA256, modulusFromDkimRecord, PROOF_TARGET, publicInputBytes, readPublicInputs, senderDkim } from "@euthyna/sdk/email-proof";
+import { circuitInputs, dkimKeyHash, EMAIL_RECOVERY_BYTECODE_SHA256, modulusFromDkimRecord, PROOF_TARGET, publicInputBytes, readPublicInputs, senderDkim } from "@euthyna/core/email-proof";
 import { Noir } from "@noir-lang/noir_js";
 
 import type { DkimKeySource } from "./email.js";
