@@ -114,7 +114,14 @@ export class OwnerTransactions {
           this.broadcast.add(key);
           this.log("owner_tx.bitcoin_broadcast", { vault, sequence: tx.sequence, txid: tx.txid });
         } catch (error) {
-          // A coin already spent, or the API out of reach: said, and tried again later while it may still be valid.
+          // The network already has it, or has spent its coins (this transaction, mined, or another one):
+          // sending it again cannot help. An API that answered "unknown" for a mined transaction got here.
+          if (/inputs-missingorspent|already in block chain|txn-already-known|txn-already-in-mempool|txn-mempool-conflict/i.test(String(error))) {
+            this.broadcast.add(key);
+            this.log("owner_tx.bitcoin_not_resent", { vault, sequence: tx.sequence, txid: tx.txid, message: String(error).slice(0, 200) });
+            continue;
+          }
+          // The API out of reach: said, and tried again later while it may still be valid.
           this.log("owner_tx.bitcoin_broadcast_failed", { vault, sequence: tx.sequence, txid: tx.txid, message: String(error).slice(0, 200) });
           if (now <= BigInt(tx.expires_at_ns)) nextDueNs.push(now + 6n * FOLLOW_NS);
           else this.broadcast.add(key);
