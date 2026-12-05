@@ -398,11 +398,9 @@ Object.assign(steps, {
       return `agent ${state.typedAgentAccount} in ${ROLE}`;
     });
     await step("the agent has a CoW order signed by the vault, within its role; another token and an over-budget order refused", async () => {
-      const { Connection, KeyPair: Pair, keyStores } = await import("near-api-js");
+      const { JsonRpcProvider, KeyPair: Pair } = await import("near-api-js");
       const { relayedCall } = await import("@euthyna/sdk");
-      const keyStore = new keyStores.InMemoryKeyStore();
-      const connection = Connection.fromConfig({ networkId: "testnet", provider: { type: "JsonRpcProvider", args: { url: NEAR_RPC } }, signer: { type: "InMemorySigner", keyStore } });
-      const provider = connection.provider as unknown as { sendJsonRpc<T>(method: string, params: unknown): Promise<T> };
+      const provider = new JsonRpcProvider({ url: NEAR_RPC }) as unknown as { sendJsonRpc<T>(method: string, params: unknown): Promise<T> };
       const account = await api<{ wallets: Array<{ network: string; address: string | null }> }>(`/accounts/${state.accountId}`);
       const evm = account.wallets.find((wallet) => wallet.network === BASE && wallet.address)!.address!;
       const validTo = Math.floor(Date.now() / 1000) + 1_800;
