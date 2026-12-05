@@ -3,7 +3,7 @@ import { sha256 } from "viem";
 import { builtTransactionText, type BitcoinBuiltTransaction } from "./psbt.js";
 import { canonicalSigner, eip712Approval, signerBorsh, solanaApprovalMessage, toBase64, toBase64Url, toHex, parseSigner, type SignRequest } from "./signers.js";
 
-/** An EIP-712 message of a known type, as the vault takes it (version 14, typed_roles.rs). */
+/** An EIP-712 message of a known type, as the vault takes it. */
 export type KnownTypedData =
   | { Permit2Single: { chain_id: number; token: number[]; amount: string; expiration: number; nonce: number; spender: number[]; sig_deadline: number } }
   | { CowOrder: { chain_id: number; sell_token: number[]; buy_token: number[]; sell_amount: string; buy_amount: string; valid_to: number; app_data: number[]; fee_amount: string; kind: "Sell" | "Buy"; partially_fillable: boolean } }
@@ -25,7 +25,7 @@ export function knownTypedDataText(message: KnownTypedData): string {
   return `Sign an EIP-2612 permit on chain ${m.chain_id}: ${hex0x(m.spender)} may spend ${BigInt(m.value)} of token ${hex0x(m.token)} (${m.name} version ${m.version}) until ${BigInt(m.deadline)}; nonce ${BigInt(m.nonce)}`;
 }
 
-/** A Bitcoin transaction as the vault takes it (version 17): the account's coins spent, where each amount goes. Amounts in satoshis, as text. */
+/** A Bitcoin transaction as the vault takes it: the account's coins spent, where each amount goes. Amounts in satoshis, as text. */
 export type BitcoinTransactionRequest = {
   /** The EVM wallet whose key signs. */
   chain_id: number;
@@ -47,7 +47,7 @@ export function bitcoinTransactionText(request: BitcoinTransactionRequest): stri
   ].join("\n");
 }
 
-/** A message for `personal_sign` (EIP-191), as the vault takes it (version 15): its bytes in base64. */
+/** A message for `personal_sign` (EIP-191), as the vault takes it: its bytes in base64. */
 export type PersonalMessage = { chain_id: number; message: string };
 
 /** A `personal_sign` message from its text, or from its bytes. */
@@ -59,7 +59,7 @@ export function personalMessage(chainId: number, message: string | Uint8Array): 
 /** What an owner reads for a personal message: exactly the vault's (`personal_message_text`), each line quoted. */
 export function personalMessageText(message: PersonalMessage, bitcoin = false): string {
   const bytes = fromBase64(message.message);
-  // Signed by the account's Bitcoin address (BIP-322, version 18) or by its EVM address (EIP-191).
+  // Signed by the account's Bitcoin address (BIP-322) or by its EVM address (EIP-191).
   const by = bitcoin ? "the account's Bitcoin address" : `the account's address (chain ${message.chain_id})`;
   let text: string | null;
   try {
@@ -258,13 +258,13 @@ export function ownerActionText(input: OwnerActionInClear): string {
       } catch {
         throw new Error(`${call.method}: its arguments are not text`);
       }
-      // A known EIP-712 message reads in words, one line each (vault version 14, audit F4).
+      // A known EIP-712 message reads in words, one line each.
       if (call.method === "submit_known_typed_data") {
         const known = JSON.parse(args) as { messages: KnownTypedData[] };
         for (const message of known.messages) lines.push(knownTypedDataText(message));
         continue;
       }
-      // A personal message reads as its text (version 15).
+      // A personal message reads as its text.
       if (call.method === "submit_bitcoin_built_transactions") {
         const built = JSON.parse(args) as { transactions: BitcoinBuiltTransaction[] };
         for (const transaction of built.transactions) lines.push(builtTransactionText(transaction));

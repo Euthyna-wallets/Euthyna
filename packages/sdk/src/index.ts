@@ -1,17 +1,19 @@
-import { relayedCall, type DelegateRelay, type RelayOutcome } from "./meta-tx.js";
+import { relayedCall, type DelegateKey, type DelegateRelay, type RelayOutcome } from "./meta-tx.js";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { KeyPair, Near, keyStores, type Account } from "near-api-js";
+import { Account, actions, KeyPair, type KeyPairString, type Signer } from "near-api-js";
 
-import type { AgentNearSigner, SignerSocket } from "./signer-socket.js";
+import type { SignerSocket } from "./signer-socket.js";
 
-export { SignerError, SignerSocket, SocketNearSigner, type AgentNearSigner } from "./signer-socket.js";
+export { SignerError, SignerSocket, SocketNearSigner } from "./signer-socket.js";
+/** A NEAR transaction signer, as `NearVaultGateway.connect` takes it (near-api-js's, the SDK's version). */
+export type { Signer as NearSigner } from "near-api-js";
 import { bytesToHex, encodeFunctionData, getAddress, hexToBytes, keccak256, stringToHex, type Hex } from "viem";
 
 /**
- * The vault methods an agent's NEAR key may call (vault version 22). Every chain but EVM goes
+ * The vault methods an agent's NEAR key may call. Every chain but EVM goes
  * through `execute` (and `check`, a view); EVM through `prepare` and `authorize`. Before version
  * 22 each chain had its own methods: an agent paired before it is paired again.
  */
@@ -30,38 +32,6 @@ export const AGENT_FUNCTION_CALL_METHODS = [
   "settle_solana",
   "start_owner_bitcoin_input",
 ] as const;
-
-/** An agent key's methods before vault version 22, when each chain had its own; such a key is outdated. */
-const PRE_V22_AGENT_METHODS = [
-  "prepare", "prepare_with_approval", "authorize", "cancel_nonce", "settle", "settle_cancellation",
-  "release_unconfirmed", "execute_queued_operation", "cancel_prepared", "renounce_role",
-  "execute_solana", "settle_solana", "release_solana_unconfirmed", "execute_near", "release_near_unconfirmed",
-  "request_bank_payout", "execute_near_call", "release_near_call_unconfirmed", "execute_solana_program",
-  "settle_solana_program", "release_solana_program_unconfirmed", "execute_hyperliquid", "sign_typed_data",
-  "execute_bitcoin", "start_owner_bitcoin_input",
-] as const;
-const pre22Without = (...methods: string[]) => PRE_V22_AGENT_METHODS.filter((method) => !methods.includes(method));
-const PRE_V18 = ["execute_bitcoin", "start_owner_bitcoin_input"];
-const PRE_V12 = [...PRE_V18, "sign_typed_data"];
-const PRE_PROTOCOLS = [...PRE_V12, "execute_near_call", "release_near_call_unconfirmed", "execute_solana_program", "settle_solana_program", "release_solana_program_unconfirmed", "execute_hyperliquid"];
-const PRE_BANK = [...PRE_PROTOCOLS, "request_bank_payout"];
-
-/**
- * Agent key method lists known on chain, newest first: an agent key holds exactly one. Every list
- * after the first is outdated: its methods do not exist from vault 22 on, the agent is paired again.
- */
-export const AGENT_METHOD_GENERATIONS: ReadonlyArray<readonly string[]> = [
-  AGENT_FUNCTION_CALL_METHODS,
-  PRE_V22_AGENT_METHODS,
-  pre22Without(...PRE_V18),
-  pre22Without(...PRE_V12),
-  pre22Without(...PRE_PROTOCOLS),
-  pre22Without(...PRE_BANK),
-  pre22Without(...PRE_BANK, "execute_near", "release_near_unconfirmed"),
-];
-
-/** The vault version from which agents use `execute` and `check`. */
-export const AGENT_EXECUTE_VERSION = 22;
 
 export const AGENT_GAS = {
   prepare: "30000000000000",
@@ -88,7 +58,6 @@ export function proposedAgentAccountId(name: string, parent: string, organizatio
   return accountId;
 }
 
-export { cardAccountIdOf } from "./roles.js";
 
 export interface PaymentIntent {
   token: number[];
@@ -104,7 +73,7 @@ export type PaymentRequest = Omit<
   "gas_limit" | "max_fee_per_gas" | "max_priority_fee_per_gas"
 > & Partial<Pick<PaymentIntent, "gas_limit" | "max_fee_per_gas" | "max_priority_fee_per_gas">>;
 
-export interface OmniRolesOperationRequest {
+export interface VaultOperationRequest {
   chain_id: number;
   target: number[];
   value: string;
@@ -154,7 +123,7 @@ export interface VaultGateway {
   /** `role`: the role to act under (Zodiac's execTransactionWithRole); default the gateway's. */
   prepare(intent: PaymentIntent, role?: string): Promise<PreparedOperation>;
   /** Any call the role allows (not only a token transfer). */
-  prepareRequest?(request: OmniRolesOperationRequest, approval?: TokenApproval, role?: string): Promise<PreparedOperation>;
+  prepareRequest?(request: VaultOperationRequest, approval?: TokenApproval, role?: string): Promise<PreparedOperation>;
   authorize(opId: number[]): Promise<string>;
   cancelNonce(opId: number[]): Promise<string>;
   /** Release a prepared operation `pay` refused, so the wallet is free again. */
@@ -162,7 +131,7 @@ export interface VaultGateway {
 }
 
 export interface AgentApiGateway {
-  preflightInvoice?(request: OmniRolesOperationRequest, invoice?: InvoiceContext): Promise<void>;
+  preflightInvoice?(request: VaultOperationRequest, invoice?: InvoiceContext): Promise<void>;
   gasQuote(input: Pick<PaymentIntent, "token" | "recipient" | "amount">, role?: string): Promise<AgentGasQuote>;
   /** The API's checks before a payment (invoice, reused reference, supplier). Advisory: the vault decides. */
   checkPayment(opId: number[], invoice?: InvoiceContext): Promise<{ status: number; body: Record<string, unknown> }>;
@@ -170,7 +139,7 @@ export interface AgentApiGateway {
   recordCancellation(opId: number[], nearTransactionHash: string): Promise<Record<string, unknown>>;
   status(opId: number[]): Promise<Record<string, unknown>>;
   /** Dry run: the vault's verdict, then the API's checks. Nothing is reserved. */
-  check?(request: OmniRolesOperationRequest, role?: string): Promise<OperationCheckResult>;
+  check?(request: VaultOperationRequest, role?: string): Promise<OperationCheckResult>;
   /** Tells the API about an operation signed on chain without it, so the relayer sends it now. */
   announce?(opId: number[]): Promise<void>;
   /** Tells the API this agent just acted on its vault without it, so the vault is read now. */
@@ -213,9 +182,9 @@ export interface OperationCheckResult {
   role?: string | null;
 }
 
-/** Which of its roles the agent acts under; none: the first one that allows the operation. */
-export interface RoleChoice {
-  role?: string;
+/** An operation id as the API writes it in a path: 64 lowercase hex characters. */
+function operationPathId(opId: number[]): string {
+  return operationIdHex(opId).slice(2).toLowerCase();
 }
 
 /** Any call from the company wallet; `allowanceAmount` is the budget it consumes. */
@@ -227,10 +196,6 @@ export interface CallRequest {
   reference: string;
   allowanceAmount?: string;
 }
-
-export type PayResult =
-  | { outcome: "authorized"; opId: Hex; nearTransactionHash: string }
-  | { outcome: "refused"; opId: Hex; error: string; message: string };
 
 function isNumberArray(value: unknown): value is number[] {
   return Array.isArray(value) && value.every((item) => typeof item === "number");
@@ -250,164 +215,7 @@ export function evmAddressBytes(address: Hex): number[] {
   if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new Error("EVM address must contain 20 bytes");
   return Array.from(hexToBytes(address));
 }
-export class MandateAgentClient {
-  constructor(
-    private readonly vault: VaultGateway,
-    private readonly api: AgentApiGateway,
-  ) {}
-
-
-  async pay(intent: PaymentRequest, invoice?: InvoiceContext, choice: RoleChoice = {}): Promise<PayResult> {
-    // The vault's verdict first (a dry run of the same on-chain rules): a payment the role forbids
-    // is refused for that reason, before any network fee is quoted from the company wallet. The
-    // answer names the role that allows it, among those the agent holds: it is prepared under it.
-    let role = choice.role;
-    if (this.api.check) {
-      const verdict = await this.check(intent, 84532, choice).catch(() => null);
-      if (verdict && !verdict.allowed && verdict.refusedBy === "vault") throw new Error(`Refused by the vault: ${verdict.reason}`);
-      role ??= verdict?.role ?? undefined;
-    }
-    let completeIntent: PaymentIntent;
-    if (intent.gas_limit && intent.max_fee_per_gas && intent.max_priority_fee_per_gas) {
-      completeIntent = {
-        ...intent,
-        gas_limit: intent.gas_limit,
-        max_fee_per_gas: intent.max_fee_per_gas,
-        max_priority_fee_per_gas: intent.max_priority_fee_per_gas,
-      };
-    } else {
-      const quote = await this.api.gasQuote(intent, role);
-      if (quote.warnings.length > 0 || !quote.gas.sufficientBalance) {
-        throw new Error(quote.warnings.join(" ") || "agent has insufficient Base gas balance");
-      }
-      completeIntent = {
-        ...intent,
-        gas_limit: quote.gas.gasLimit,
-        max_fee_per_gas: quote.gas.maxFeePerGas,
-        max_priority_fee_per_gas: quote.gas.maxPriorityFeePerGas,
-      };
-    }
-    await this.api.preflightInvoice?.(omniRolesPaymentRequest(completeIntent, 84532), invoice);
-    return this.submit(await this.vault.prepare(completeIntent, role), invoice);
-  }
-
-  /** Any call the role allows: prepare, the API's checks, authorize. */
-  async call(request: OmniRolesOperationRequest, approval?: TokenApproval, choice: RoleChoice = {}): Promise<PayResult> {
-    if (!this.vault.prepareRequest) throw new Error("this vault gateway only prepares token transfers");
-    let role = choice.role;
-    if (role === undefined && this.api.check) role = (await this.api.check(request).catch(() => null))?.role ?? undefined;
-    return this.submit(await this.vault.prepareRequest(request, approval, role));
-  }
-
-  /**
-   * Send `amountWei` of ETH from the company wallet to the shareholders. The
-   * API builds the bridge call; the vault signs it only if the role allows
-   * exactly this recipient and what is left of the budget.
-   */
-  async shareRevenue(amountWei: string, reference: string): Promise<PayResult & { recipient?: string; bridgeFee?: string }> {
-    if (!this.api.shareRevenue) throw new Error("this API does not support revenue sharing");
-    const operation = await this.api.shareRevenue(amountWei);
-    const result = await this.call({
-      chain_id: operation.chainId,
-      target: evmAddressBytes(operation.to),
-      value: operation.value,
-      calldata: Array.from(hexToBytes(operation.data)),
-      allowance_amount: operation.allowanceAmount,
-      reference,
-      gas_limit: operation.gasLimit,
-      max_fee_per_gas: operation.maxFeePerGas,
-      max_priority_fee_per_gas: operation.maxPriorityFeePerGas,
-    });
-    return { ...result, recipient: operation.recipient, bridgeFee: operation.bridgeFee };
-  }
-
-  private async submit(prepared: PreparedOperation, invoice?: InvoiceContext): Promise<PayResult> {
-    const opId = operationIdHex(prepared.op_id);
-    const checked = await this.api.checkPayment(prepared.op_id, invoice);
-    if (checked.status !== 200) {
-      // Refused: there is no human escalation. Free the wallet right away.
-      await this.vault.cancelPrepared?.(prepared.op_id).catch(() => undefined);
-      return {
-        outcome: "refused",
-        opId,
-        error: String(checked.body.error ?? "payment_refused"),
-        message: String(checked.body.message ?? "payment refused"),
-      };
-    }
-    const nearTransactionHash = await this.vault.authorize(prepared.op_id);
-    await this.api.recordAuthorization(prepared.op_id, nearTransactionHash);
-    return { outcome: "authorized", opId, nearTransactionHash };
-  }
-
-  status(opId: Hex | number[]): Promise<Record<string, unknown>> {
-    return this.api.status(Array.isArray(opId) ? opId : operationIdBytes(opId));
-  }
-
-  /**
-   * Would this be allowed? A token transfer (`PaymentRequest`) or any call
-   * (`CallRequest`). The dry run does not check network fees.
-   */
-  check(request: PaymentRequest | CallRequest, chainId = 84532, choice: RoleChoice = {}): Promise<OperationCheckResult> {
-    if (!this.api.check) throw new Error("this API does not support checks");
-    const noFees = { gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" };
-    const operation: OmniRolesOperationRequest = "token" in request
-      ? omniRolesPaymentRequest({ ...request, ...noFees }, chainId)
-      : {
-        chain_id: request.chainId,
-        target: evmAddressBytes(request.to),
-        value: request.value ?? "0",
-        calldata: Array.from(hexToBytes(request.data ?? "0x")),
-        allowance_amount: request.allowanceAmount ?? "0",
-        reference: request.reference,
-        ...noFees,
-      };
-    return this.api.check(operation, choice.role);
-  }
-
-  mandate(): Promise<Record<string, unknown>> {
-    if (!this.api.mandate) throw new Error("this API does not expose the mandate");
-    return this.api.mandate();
-  }
-
-
-  async cancel(opId: Hex | number[]): Promise<{
-    opId: Hex;
-    nearTransactionHash: string;
-  }> {
-    const bytes = Array.isArray(opId) ? opId : operationIdBytes(opId);
-    const nearTransactionHash = await this.vault.cancelNonce(bytes);
-    await this.api.recordCancellation(bytes, nearTransactionHash);
-    return { opId: operationIdHex(bytes), nearTransactionHash };
-  }
-
-  async waitForTerminal(
-    opId: Hex | number[],
-    options: { intervalMs?: number; timeoutMs?: number } = {},
-  ): Promise<Record<string, unknown>> {
-    const intervalMs = options.intervalMs ?? 2_000;
-    const timeoutMs = options.timeoutMs ?? 120_000;
-    const deadline = Date.now() + timeoutMs;
-    while (true) {
-      const current = await this.status(opId);
-      if (TERMINAL_STATUSES.has(String(current.status))) {
-        return current;
-      }
-      if (Date.now() >= deadline) throw new Error(`operation status timed out after ${timeoutMs}ms`);
-      await sleep(intervalMs);
-    }
-  }
-}
-
-/** Where an operation stops moving (api/openapi.yaml, `Operation.status`). */
-const TERMINAL_STATUSES = new Set(["confirmed", "cancelled", "expired", "refused", "reverted", "failed"]);
-
-/** An operation id as the API writes it in a path: 64 lowercase hex characters. */
-function operationPathId(opId: number[]): string {
-  return operationIdHex(opId).slice(2).toLowerCase();
-}
-
-/** A vault request as the API's `OperationRequest` of kind `call`. */
-export function callRequestBody(request: OmniRolesOperationRequest) {
+export function callRequestBody(request: VaultOperationRequest) {
   return {
     kind: "call" as const,
     network: `eip155:${request.chain_id}`,
@@ -439,7 +247,7 @@ export class HttpAgentApi implements AgentApiGateway {
     private readonly fetcher: typeof fetch = fetch,
   ) {}
 
-  async preflightInvoice(request: OmniRolesOperationRequest, invoice?: InvoiceContext): Promise<void> {
+  async preflightInvoice(request: VaultOperationRequest, invoice?: InvoiceContext): Promise<void> {
     let response: { status: number; body: Record<string, unknown> };
     try { response = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify({ ...callRequestBody(request), ...invoiceBody(invoice), advisory_only: true }), signal: AbortSignal.timeout(5_000) }); }
     catch { return; }
@@ -542,7 +350,7 @@ export class HttpAgentApi implements AgentApiGateway {
     return result.body;
   }
 
-  async check(request: OmniRolesOperationRequest, role?: string): Promise<OperationCheckResult> {
+  async check(request: VaultOperationRequest, role?: string): Promise<OperationCheckResult> {
     const result = await this.request("/v1/operations/check", { method: "POST", body: JSON.stringify({ ...callRequestBody(request), ...(role ? { role } : {}) }) });
     if (result.status !== 200) throw new Error(apiError(result.body, "check failed"));
     const body = result.body;
@@ -664,10 +472,10 @@ const erc20TransferAbi = [{
   outputs: [{ type: "bool" }],
 }] as const;
 
-export function omniRolesPaymentRequest(
+export function vaultPaymentRequest(
   intent: PaymentIntent,
   chainId: number,
-): OmniRolesOperationRequest {
+): VaultOperationRequest {
   const token = getAddress(bytesToHex(Uint8Array.from(intent.token)));
   const recipient = getAddress(bytesToHex(Uint8Array.from(intent.recipient)));
   const calldata = encodeFunctionData({
@@ -705,7 +513,7 @@ export class NearVaultGateway implements VaultGateway {
     private readonly role: string,
     private readonly chainId: number,
     /** With a key file and the agent API: calls relayed (NEP-366), Euthyna pays the gas. */
-    private readonly relayed?: { keyPair: KeyPair; rpcUrl: string; relay: DelegateRelay },
+    private readonly relayed?: { keyPair: DelegateKey; rpcUrl: string; relay: DelegateRelay },
   ) {}
 
   static async connect(input: {
@@ -716,36 +524,25 @@ export class NearVaultGateway implements VaultGateway {
     role: string;
     chainId: number;
     relay?: DelegateRelay | undefined;
-  } & ({ privateKey: string; signer?: undefined } | { signer: AgentNearSigner; privateKey?: undefined })): Promise<NearVaultGateway> {
-    let near: Near;
-    if (input.signer) {
-      // The key lives in euthyna-signer; this process only gets signatures.
-      near = new Near({ networkId: input.networkId, nodeUrl: input.rpcUrl, signer: input.signer as never });
-    } else {
-      const keyStore = new keyStores.InMemoryKeyStore();
-      await keyStore.setKey(
-        input.networkId,
-        input.accountId,
-        KeyPair.fromString(input.privateKey as `ed25519:${string}`),
-      );
-      near = new Near({ networkId: input.networkId, nodeUrl: input.rpcUrl, keyStore });
-    }
+  } & ({ privateKey: string; signer?: undefined } | { signer: Signer; privateKey?: undefined })): Promise<NearVaultGateway> {
+    // With a signer the key lives in euthyna-signer and this process only gets signatures.
+    const account = new Account(input.accountId, input.rpcUrl, input.signer ?? (input.privateKey as KeyPairString));
     return new NearVaultGateway(
-      await near.account(input.accountId),
+      account,
       input.vaultAccountId,
       input.role,
       input.chainId,
       input.relay && input.privateKey
-        ? { keyPair: KeyPair.fromString(input.privateKey as `ed25519:${string}`), rpcUrl: input.rpcUrl, relay: input.relay }
+        ? { keyPair: KeyPair.fromString(input.privateKey as KeyPairString), rpcUrl: input.rpcUrl, relay: input.relay }
         : undefined,
     );
   }
 
   async prepare(intent: PaymentIntent, role?: string): Promise<PreparedOperation> {
-    return this.prepareRequest(omniRolesPaymentRequest(intent, this.chainId), undefined, role);
+    return this.prepareRequest(vaultPaymentRequest(intent, this.chainId), undefined, role);
   }
 
-  async prepareRequest(request: OmniRolesOperationRequest, approval?: TokenApproval, role = this.role): Promise<PreparedOperation> {
+  async prepareRequest(request: VaultOperationRequest, approval?: TokenApproval, role = this.role): Promise<PreparedOperation> {
     const outcome = approval
       ? await this.call("prepare_with_approval", { role, request, approval }, AGENT_GAS.prepareWithApproval)
       : await this.call("prepare", { role, request }, AGENT_GAS.prepare);
@@ -758,7 +555,7 @@ export class NearVaultGateway implements VaultGateway {
       !("state" in operation) ||
       typeof operation.state !== "string"
     ) {
-      throw new Error("OmniRoles prepare did not return an operation");
+      throw new Error("the vault's prepare returned no operation");
     }
     return { ...operation, op_id: operation.op_id, state: operation.state };
   }
@@ -786,7 +583,7 @@ export class NearVaultGateway implements VaultGateway {
   }
 
   async view<T>(methodName: string, args: Record<string, unknown> = {}): Promise<T> {
-    return this.account.viewFunction({ contractId: this.vaultAccountId, methodName, args }) as Promise<T>;
+    return this.account.provider.callFunction({ contractId: this.vaultAccountId, method: methodName, args, blockQuery: { finality: "optimistic" } }) as Promise<T>;
   }
   async action(methodName: string, args: Record<string, unknown>, gas = "70000000000000"): Promise<string> {
     const result = await this.call(methodName, args, gas);
@@ -806,22 +603,20 @@ export class NearVaultGateway implements VaultGateway {
       const outcome = await relayedCall({
         ...this.relayed, senderId: this.account.accountId, receiverId: this.vaultAccountId, methodName, args, gas: BigInt(gas),
       });
-      if (outcome) return outcome as unknown as Awaited<ReturnType<Account["functionCall"]>>;
+      if (outcome) return outcome as unknown as Awaited<ReturnType<Account["signAndSendTransaction"]>>;
     }
-    return this.account.functionCall({
-      contractId: this.vaultAccountId,
-      methodName,
-      args,
-      gas: BigInt(gas),
-      attachedDeposit: 0n,
+    return this.account.signAndSendTransaction({
+      receiverId: this.vaultAccountId,
+      actions: [actions.functionCall(methodName, args, BigInt(gas), 0n)],
+      waitUntil: "FINAL",
     });
   }
 }
 
 
 export { OnchainAgentClient, publicRpc, heldStatus, type HeldStatus } from "./onchain.js";
-export { relayedCall, callOutcome, type DelegateRelay, type RelayOutcome } from "./meta-tx.js";
+export { relayedCall, callOutcome, type DelegateKey, type DelegateRelay, type RelayOutcome } from "./meta-tx.js";
 export * from "./solana.js";
 export * from "./bitcoin.js";
 export * from "./psbt.js";
-export * from "./sealed-orders.js";
+export * from "./vault-types.js";

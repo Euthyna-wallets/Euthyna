@@ -3,10 +3,12 @@
  * the gas. The agent's account then only needs its storage. When the API does not relay (off,
  * quota reached, no API key), the agent sends the call itself, as before.
  */
-import type { KeyPair } from "near-api-js";
 
 import { delegateSigningHash, encodeDelegateAction } from "./delegate.js";
 import { base58Decode } from "./solana.js";
+
+/** What signs a delegate: its public key (`ed25519:…`) and a signature of a 32-byte hash. */
+export type DelegateKey = { getPublicKey(): { toString(): string }; sign(message: Uint8Array): { signature: Uint8Array } };
 
 export type RelayOutcome = {
   transaction_outcome: { id: string };
@@ -55,7 +57,8 @@ export function callOutcome(outcome: RelayOutcome, senderId: string, receiverId:
 export async function relayedCall(input: {
   rpcUrl: string;
   senderId: string;
-  keyPair: KeyPair;
+  /** An ed25519 key: near-api-js's `KeyPair`, of any version, or anything that signs the same way. */
+  keyPair: DelegateKey;
   receiverId: string;
   methodName: string;
   args: Record<string, unknown>;

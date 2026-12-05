@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@euthyna/db";
-import { compileRole, euroPayoutBudgetKey, BASE_SEPOLIA, type RoleBlock, type RuleChange } from "@euthyna/sdk/roles";
+import { compileRole, euroPayoutBudgetKey, BASE_SEPOLIA, type RoleBlock, type RuleChange } from "@euthyna/core/roles";
 import { describe, expect, it } from "vitest";
 
 import { NoahError, type NoahClient } from "../bank/noah.js";

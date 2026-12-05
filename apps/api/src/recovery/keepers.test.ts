@@ -1,4 +1,4 @@
-import { dkimKeeperTypedData, type DkimKeeperRequest } from "@euthyna/sdk/email-proof";
+import { dkimKeeperTypedData, type DkimKeeperRequest } from "@euthyna/core/email-proof";
 import { privateKeyToAccount } from "viem/accounts";
 import { describe, expect, it } from "vitest";
 

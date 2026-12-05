@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 
 import { checkInvoice } from "./payments.js";
-import { emlFromBytes } from "@euthyna/sdk/email-proof";
+import { emlFromBytes } from "@euthyna/core/email-proof";
 import { OmniRolesError, type OmniRolesService } from "./omniroles.js";
 import { registerRobRoutes } from "./rob/routes.js";
 import { RobError, type RobService } from "./rob/service.js";

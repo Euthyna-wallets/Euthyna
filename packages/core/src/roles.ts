@@ -9,11 +9,13 @@
  *
  * Browser-safe: depends on viem only.
  */
+import { Encoding, NEAR_TESTNET_TOKENS, nearTokenOf, Operator, type BankConfig, type BankPayout, type BankPermission, type NearToken, type SealedBeneficiary } from "@euthyna/sdk/vault-types";
+export { Encoding, NEAR_TESTNET_TOKENS, nearTokenOf, Operator, type BankConfig, type BankPayout, type BankPayoutState, type BankPermission, type NearToken, type SealedBeneficiary } from "@euthyna/sdk/vault-types";
 import { returnsToAccount } from "./protocols.js";
-import { builtTransactionText, type BitcoinBuiltTransaction } from "./psbt.js";
-import { bitcoinTransactionText, knownTypedDataText, personalMessage, personalMessageText, type BitcoinTransactionRequest, type KnownTypedData, type PersonalMessage } from "./owner-actions.js";
+import { builtTransactionText, type BitcoinBuiltTransaction } from "@euthyna/sdk/psbt";
+import { bitcoinTransactionText, knownTypedDataText, personalMessage, personalMessageText, type BitcoinTransactionRequest, type KnownTypedData, type PersonalMessage } from "@euthyna/sdk/owner-actions";
 export { bitcoinTransactionText, knownTypedDataText, personalMessage, personalMessageText, type BitcoinTransactionRequest, type KnownTypedData, type PersonalMessage };
-import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "./solana.js";
+import { base58Encode, SOLANA_DEVNET, solanaAddress, solanaAsset, solanaTokenOf } from "@euthyna/sdk/solana";
 import { concatHex, decodeFunctionData, encodeAbiParameters, encodeFunctionData, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, parseUnits, sha256, toBytes, toFunctionSelector, toHex, type AbiFunction, type AbiParameter, type Hex } from "viem";
 
 // ---------------------------------------------------------------------------
@@ -120,50 +122,12 @@ export type RuleChange =
   | { RemoveStandingOrder: { id: number } }
   | { SetBankSignerSource: { project: string | null; follow: boolean } };
 
-export type BankConfig = {
-  outlayer_id: string;
-  signer_url: string;
-  signer_hash: string;
-  secrets_owner: string;
-  secrets_profile: string;
-  customer_id: string;
-  network: string;
-  crypto: string;
-  chain_id: number;
-  token: number[];
-  decimals: number;
-  gas_limit: string;
-  max_fee_per_gas: string;
-  max_priority_fee_per_gas: string;
-};
 /** The first version's beneficiary in clear: the vault refuses it now (an IBAN would stay public). */
 export type BankBeneficiary = { iban: string; name: string; holder_type: "Business" | "Individual" };
-export type SealedBeneficiary = { id: number; label: string; commitment: string; sealed_for_signer: string; sealed_for_members: string };
-/** Budget charged in the euro token's base units; the ceiling applies to one payout. */
-export type BankPermission = { allowance: number[]; max_per_payout: string };
 /** The budget a role gets for euro payouts when it has no EURC budget yet. */
 export const euroPayoutBudgetKey = (role: string): number[] => allowanceKey(role, "euro-payouts");
 /** EURC's decimals, on every chain the partner settles to: the unit of bank payout budgets. */
 export const EURO_DECIMALS = 6;
-export type BankPayoutState = "Requested" | "Transferring" | "Failed";
-export type BankPayout = {
-  op_id: number[];
-  member: string;
-  role: string;
-  beneficiary_id: number;
-  beneficiary_label: string;
-  commitment: string;
-  amount: string;
-  reference: string;
-  state: BankPayoutState;
-  created_at_ns: string;
-  expires_at_ns: string;
-  rule_id: string | null;
-  deposit_address: number[] | null;
-  fiat_amount: string | null;
-  transfer_op_id: number[] | null;
-  error: string | null;
-};
 /** IBANs compare without spaces, in upper case. */
 export function canonicalIban(iban: string): string {
   return iban.replace(/\s+/g, "").toUpperCase();
@@ -256,48 +220,19 @@ export type HyperliquidPermission = {
   transfer_allowance: number[] | null;
 };
 
-export type NearToken = { accountId: string; symbol: string; decimals: number };
-/** NEP-141 tokens on NEAR testnet a role may send. USDC is Circle's (faucet.circle.com). */
-export const NEAR_TESTNET_TOKENS: NearToken[] = [
-  { accountId: "3e2210e1184b45b64c8a434c0a7e7b23cc04ea7eb7a6c3c32520d03d4afcb8af", symbol: "USDC", decimals: 6 },
-  { accountId: "test-ft-v4.mandateos-root-20261021.testnet", symbol: "TestUSDC", decimals: 6 },
-];
 /**
  * Default floor per transfer, as a share of the budget: each transfer stores a
  * record the vault pays for, so by default a role makes at most 100 per period.
  */
 export const NEAR_DEFAULT_TRANSFERS_PER_PERIOD = 100n;
 
-export function nearTokenOf(token: string, tokens: NearToken[] = NEAR_TESTNET_TOKENS): NearToken {
-  const found = tokens.find((item) => item.accountId === token || item.symbol === token);
-  if (!found) throw new Error(`unknown NEAR token ${token}`);
-  return found;
-}
 
-/**
- * The agent's spending card on NEAR: a plain account next to the agent's,
- * `<slug>-card.<parent>` for `<slug>-agent.<parent>`. It holds small token
- * amounts the vault refills by role, so the agent can pay on its own.
- */
-export function cardAccountIdOf(agentAccountId: string): string {
-  const match = agentAccountId.match(/^(.+)-agent\.(.+)$/);
-  if (!match) throw new Error("not an agent account created by Euthyna");
-  return `${match[1]}-card.${match[2]}`;
-}
 
 /** NEAR account ids: named (`a.b.testnet`) or implicit (64 hex). */
 export function validNearAccountId(id: string): boolean {
   return id.length >= 2 && id.length <= 64 && /^(([a-z\d]+[-_])*[a-z\d]+\.)*([a-z\d]+[-_])*[a-z\d]+$/.test(id);
 }
 
-// Encodings and operators of the OmniRoles condition format.
-export const Encoding = { None: 0, Static: 1, Dynamic: 2, Tuple: 3, Array: 4, AbiEncoded: 5, EtherValue: 6 } as const;
-export const Operator = {
-  InAddressList: 40, Pass: 0, And: 1, Or: 2, Empty: 4, Matches: 5, ArraySome: 6, ArrayEvery: 7,
-  EqualToAvatar: 15, EqualTo: 16, GreaterThan: 17, LessThan: 18,
-  SignedIntGreaterThan: 19, SignedIntLessThan: 20, Bitmask: 21,
-  WithinAllowance: 28, CallWithinAllowance: 30,
-} as const;
 
 // ---------------------------------------------------------------------------
 // Known contracts

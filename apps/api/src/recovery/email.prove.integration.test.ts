@@ -6,7 +6,7 @@
  * ZK_EMAIL_PROVE=1 vitest run src/recovery/email.prove
  */
 import { Barretenberg, UltraHonkVerifierBackend } from "@aztec/bb.js";
-import { EMAIL_RECOVERY_VK_BASE64, newSalt, PROOF_TARGET, readPublicInputs, recoverySubject } from "@euthyna/sdk/email-proof";
+import { EMAIL_RECOVERY_VK_BASE64, newSalt, PROOF_TARGET, readPublicInputs, recoverySubject } from "@euthyna/core/email-proof";
 import { describe, expect, it } from "vitest";
 
 import { proveEmail, signedEmail, testMailDomain } from "./test-mail.js";
@@ -49,7 +49,7 @@ describe.skipIf(!prove)("ZK Email proofs, proved and verified for real", () => {
 describe.skipIf(!prove)("an email received at the recovery address, proved by the server", () => {
   it("proves with the vault's salt and the key the contract accepts, and nothing else", async () => {
     const { proveEmail: proveReceived } = await import("./prover.js");
-    const { guardianSalt, guardianSubject, dkimKeyHash, modulusFromDkimRecord } = await import("@euthyna/sdk/email-proof");
+    const { guardianSalt, guardianSubject, dkimKeyHash, modulusFromDkimRecord } = await import("@euthyna/core/email-proof");
     const mail = testMailDomain();
     const vault = "acme.euthyna-accounts.testnet";
     const eml = await signedEmail(mail, "guardian@mail.euthyna-test.dev", guardianSubject(vault));

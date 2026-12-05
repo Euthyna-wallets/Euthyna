@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { Operator } from "@euthyna/sdk/roles";
+import { Operator } from "@euthyna/core/roles";
 
 import { ApiError } from "./errors.js";
 import { kitChanges, listKits, profileRoles } from "./kits.js";

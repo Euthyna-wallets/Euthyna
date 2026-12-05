@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { dkimKeyHash, modulusFromDkimRecord, newSalt, publicInputBytes } from "@euthyna/sdk/email-proof";
+import { dkimKeyHash, modulusFromDkimRecord, newSalt, publicInputBytes } from "@euthyna/core/email-proof";
 
 import { dkimKeys } from "../src/recovery/email.js";
 

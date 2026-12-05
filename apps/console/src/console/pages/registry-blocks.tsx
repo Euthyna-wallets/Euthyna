@@ -1,5 +1,5 @@
-import { CHAINS, compileRegistryAction, type Chain, type RegistryEntry } from "@euthyna/sdk/protocols";
-import { evmFunction, type EvmArg } from "@euthyna/sdk/roles";
+import { CHAINS, compileRegistryAction, type Chain, type RegistryEntry } from "@euthyna/core/protocols";
+import { evmFunction, type EvmArg } from "@euthyna/core/roles";
 import { useState } from "react";
 
 import { Button, Field } from "../ui.js";

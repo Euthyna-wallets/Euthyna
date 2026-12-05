@@ -1,5 +1,5 @@
 /** Payees, and Owners & recovery: who an account may pay, who decides for it, and how it is recovered. */
-import { payeeVote, RAILS, readPayee, type ReadPayee, type RailId } from "@euthyna/sdk/bank-private";
+import { payeeVote, RAILS, readPayee, type ReadPayee, type RailId } from "@euthyna/core/bank-private";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";

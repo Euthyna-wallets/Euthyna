@@ -35,7 +35,7 @@ import { PaymentService } from "./payments.js";
 import { OmniRolesError, OmniRolesService } from "./omniroles.js";
 import { ownerTransactionView, typedDataView } from "./owner-transactions.js";
 import { ApiError } from "./public-api/errors.js";
-import { describeDaoTransactions } from "@euthyna/sdk/roles";
+import { describeDaoTransactions } from "@euthyna/core/roles";
 import { esploraApis } from "./bitcoin.js";
 import { BASE_PROFILE, ETHEREUM_CHAIN_ID } from "./evm-chains.js";
 import { vaultNotices } from "./vault-notices.js";

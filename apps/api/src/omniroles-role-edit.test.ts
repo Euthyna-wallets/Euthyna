@@ -1,4 +1,4 @@
-import { allowanceKey, BASE_SEPOLIA, hexOf, type RoleDraft } from "@euthyna/sdk/roles";
+import { allowanceKey, BASE_SEPOLIA, hexOf, type RoleDraft } from "@euthyna/core/roles";
 import { describe, expect, it } from "vitest";
 
 import { roleDraftSchema } from "./app.js";

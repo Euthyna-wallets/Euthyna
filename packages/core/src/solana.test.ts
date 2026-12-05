@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { BASE_SEPOLIA, budgetsOf, compileRole, describeChange, hexOf, type RuleChange } from "./roles.js";
-import { base58Decode, base58Encode, isSolanaAddress, solanaAddress, solanaShortfall } from "./solana.js";
+import { base58Decode, base58Encode, isSolanaAddress, solanaAddress, solanaShortfall } from "@euthyna/sdk/solana";
 
 const RECIPIENT = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM";
 
@@ -69,7 +69,7 @@ describe("the wallet can pay a Solana transfer before the vault signs it", () =>
 describe("systemTransferWire", () => {
   it("is one signature over a legacy SystemProgram transfer", async () => {
     const { ed25519 } = await import("@noble/curves/ed25519.js");
-    const { systemTransferWire, solanaAddressOfSeed } = await import("./solana.js");
+    const { systemTransferWire, solanaAddressOfSeed } = await import("@euthyna/sdk/solana");
     const seed = new Uint8Array(32).fill(7);
     const to = "Aeo7Nbs7U4trXo49Uf1bxVw5D1JWc9hFihv1xSsJkvZr";
     const wire = systemTransferWire(seed, to, 1_234_567n, new Array<number>(32).fill(9));
@@ -89,7 +89,7 @@ describe("systemTransferWire", () => {
 
 describe("token2022Decimals", () => {
   it("reads a Token-2022 mint's decimals; null for a classic mint", async () => {
-    const { token2022Decimals, TOKEN_2022_PROGRAM } = await import("./solana.js");
+    const { token2022Decimals, TOKEN_2022_PROGRAM } = await import("@euthyna/sdk/solana");
     const rpc = (owner: string) => (async () => ({ value: { owner, data: { parsed: { info: { decimals: 6 } } } } })) as never;
     await expect(token2022Decimals(rpc(TOKEN_2022_PROGRAM), "mint")).resolves.toBe(6);
     await expect(token2022Decimals(rpc("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"), "mint")).resolves.toBeNull();

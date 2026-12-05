@@ -6,7 +6,7 @@
  * checked here as the contract will before anything is sent. An added key waits 7 days on chain
  * before a proof may use it.
  */
-import { dkimKeeperTypedData, dkimKeyHash, modulusFromDkimRecord, type DkimKeeperChange, type DkimKeeperRequest } from "@euthyna/sdk/email-proof";
+import { dkimKeeperTypedData, dkimKeyHash, modulusFromDkimRecord, type DkimKeeperChange, type DkimKeeperRequest } from "@euthyna/core/email-proof";
 import { recoverTypedDataAddress } from "viem";
 
 import type { DkimKeySource } from "./email.js";

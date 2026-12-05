@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { resolve } from "node:path";
 
-import { FileAgentKeyStore, proposedAgentAccountId } from "./index.js";
+import { FileAgentKeyStore, proposedAgentAccountId } from "@euthyna/sdk";
 
 function option(name: string): string | undefined {
   const index = process.argv.indexOf(name);

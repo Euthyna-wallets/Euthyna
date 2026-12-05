@@ -1,5 +1,5 @@
 /**
- * Bitcoin transactions built elsewhere (vault version 19): reading a PSBT (BIP-174) into what
+ * Bitcoin transactions built elsewhere: reading a PSBT (BIP-174) into what
  * the vault signs, the text the owners read for it, and the PSBT with the account's signatures.
  *
  * The vault signs the account's own inputs (native SegWit, SIGHASH_ALL) of a transaction whose

@@ -22,7 +22,7 @@ with euros. The bank signer enclave (below) holds the only key that signs payout
 | Agents paying | a role's **Pay bank payees** block (`bank-payout`): a euro budget per period (required, A-05) and a ceiling per payout; the agent names the payee by its number, never an address |
 | Rails, fees, delays | read from Noah (`GET /channels/sell`, with `FiatAmount=100`): minimum, maximum, processing time, rate and Noah's fee on 100, shown in Payees |
 | Keys | the Noah API key that opens IBANs stays on the server (`NOAH_API_KEY`); the payout key is the enclave's own |
-| Code | `apps/api/src/public-api/bank.ts` (routes `/v1/accounts/{id}/bank…`, `api/openapi.yaml`), `apps/api/src/bank/noah.ts`, `packages/sdk/src/roles.ts` (`bank-payout`), `packages/sdk/src/bank-private.ts`, `apps/console/src/console/pages/BankCard.tsx`, `bank-signer/` |
+| Code | `apps/api/src/public-api/bank.ts` (routes `/v1/accounts/{id}/bank…`, `api/openapi.yaml`), `apps/api/src/bank/noah.ts`, `packages/core/src/roles.ts` (`bank-payout`), `packages/core/src/bank-private.ts`, `apps/console/src/console/pages/BankCard.tsx`, `bank-signer/` |
 | End to end | `NOAH_API_KEY=… VAULT=… WALLET=… HOLDER=business pnpm --filter @euthyna/api exec tsx scripts/bank-v2-sandbox-e2e.ts` (onboarding, IBAN, simulated transfer, rails); payouts from the enclave's code: `node bank-signer/scripts/sandbox-twice.mjs` |
 
 The sandbox business must run Noah's Standard model (`POST /sandbox/verification-model`,
@@ -83,7 +83,7 @@ agent ──execute (Bank)──▶ vault (NEAR) ──request_execution──�
 
 Nothing on chain names the IBAN or its holder: not the vault's state, the DAO proposal, the agent's
 transaction, the OutLayer input or output, nor the payout records. A member's browser seals the
-beneficiary (`packages/sdk/src/bank-private.ts`) and our server never receives the IBAN either:
+beneficiary (`packages/core/src/bank-private.ts`) and our server never receives the IBAN either:
 
 | On chain | What it is |
 | --- | --- |

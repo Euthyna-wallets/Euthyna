@@ -4,8 +4,8 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { commitmentOf } from "@euthyna/sdk/sealed-prover";
-import { parseOrder } from "@euthyna/sdk/sealed-orders";
+import { commitmentOf } from "@euthyna/core/sealed-prover";
+import { parseOrder } from "@euthyna/core/sealed-orders";
 
 import { SealedOrdersMcp, type SealedAgentLike } from "./sealed.js";
 

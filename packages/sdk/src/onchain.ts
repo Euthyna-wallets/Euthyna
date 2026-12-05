@@ -1,8 +1,8 @@
 import { base58Encode, broadcast, latestBlockhash, SOLANA_DEVNET, signatureStatus, solanaAddress, solanaAsset, solanaHoldings, solanaRpc, solanaShortfall, solanaTokenOf, type SolanaProfile, token2022Decimals } from "./solana.js";
 import { BitcoinFundsError, layOut, type BitcoinApi } from "./bitcoin.js";
 import { bytesToHex, encodeFunctionData, erc20Abi, getAddress, hexToBytes, type Hex } from "viem";
-import { NEAR_TESTNET_TOKENS, Operator, type BankConfig, type BankPayout, type BankPermission, type SealedBeneficiary } from "./roles.js";
-import { omniRolesPaymentRequest, operationIdBytes, operationIdHex, type NearVaultGateway, type PaymentRequest, type InvoiceContext, type CallRequest, type OperationCheckResult } from "./index.js";
+import { NEAR_TESTNET_TOKENS, Operator, type BankConfig, type BankPayout, type BankPermission, type SealedBeneficiary } from "./vault-types.js";
+import { vaultPaymentRequest, operationIdBytes, operationIdHex, type NearVaultGateway, type PaymentRequest, type InvoiceContext, type CallRequest, type OperationCheckResult } from "./index.js";
 
 export interface DirectVault {
   identity(): { member: string; role: string; chain_id: number };
@@ -29,7 +29,7 @@ const BANK_PAYOUT_GAS = "200000000000000";
 type BitcoinOperationView = { op_id: number[]; sequence: number; dropped: boolean };
 type BitcoinTransactionView = { state: string; inputs: unknown[]; fee: string; signatures: Array<string | null>; asked_at_ns: string[]; signed_transaction: string | null; txid: string | null };
 type SolanaOperationView = { op_id: number[]; state: string; signature: number[] | null; signed_transaction: number[] | null };
-/** An operation its role holds (vault version 13): waiting for a co-signer and/or a delay. */
+/** An operation its role holds: waiting for a co-signer and/or a delay. */
 type HeldView = { needs_cosign: boolean; cosigned_by: string | null; release_after_ns: string; expires_at_ns: string };
 /** What an agent is told of a held operation: nothing is signed until the role lets it start. */
 export type HeldStatus = { state: "held"; waitingFor: Array<"co-signature" | "delay">; releaseAfter: string; expiresAt: string; cosignedBy: string | null };
@@ -74,7 +74,7 @@ function payeesOf(config: unknown) {
 export type AgentOperationKind = "Evm" | "Near" | "NearCall" | "Solana" | "SolanaProgram" | "Hyperliquid" | "TypedData" | "Bitcoin" | "Bank";
 
 export class OnchainAgentClient {
-  /** The hold on an operation, if its role holds it (vault version 13); null otherwise or before. */
+  /** The hold on an operation, if its role holds it; null otherwise. */
   async held(opId: number[]): Promise<HeldStatus | null> {
     const hold = await this.vault.view<HeldView | null>("get_held_operation", { op_id: opId }).catch((error: unknown) => {
       if (/MethodNotFound|MethodResolveError/.test(String(error))) return null;
@@ -106,7 +106,7 @@ export class OnchainAgentClient {
 
   /**
    * An agent's operation of one kind, by its id or by the role and reference it was started with
-   * (vault version 23: one view for every chain, its answer tagged by kind).
+   * (one view for every chain, its answer tagged by kind).
    */
   private async agentOperation<T>(kind: AgentOperationKind, args: { op_id: number[] } | { role: string; reference: string }): Promise<T | null> {
     const found = await this.vault.view<Partial<Record<AgentOperationKind, T>> | null>("op_id" in args ? "get_agent_operation" : "get_agent_operation_by_reference", args);
@@ -125,7 +125,7 @@ export class OnchainAgentClient {
 
   /**
    * An EIP-712 message for a dApp (a Permit2 \`PermitSingle\` or a CoW \`Order\`), signed by the
-   * account's EVM address under the role (vault version 12). Held when above its role's thresholds.
+   * account's EVM address under the role. Held when above its role's thresholds.
    */
   async signTypedData(raw: unknown, reference: string) {
     const { role, member } = this.vault.identity();
@@ -222,15 +222,15 @@ export class OnchainAgentClient {
     return { state: "signed", action: op.action, signature: { r: bytesToHex(Uint8Array.from(op.signature.r)), s: bytesToHex(Uint8Array.from(op.signature.s)), v: op.signature.v } };
   }
 
-  constructor(private readonly vault: DirectVault, private readonly rpc: Rpc, private readonly advisory?: { preflightInvoice: (request: import("./index.js").OmniRolesOperationRequest, invoice?: InvoiceContext) => Promise<void>; check?: (request: import("./index.js").OmniRolesOperationRequest) => Promise<OperationCheckResult>; shareRevenue?: (amountWei: string) => Promise<import("./index.js").ShareRevenueOperation>; announce?: (opId: number[]) => Promise<void>; wake?: () => Promise<void>; solanaFuel?: () => Promise<{ status: string; signature?: string }> }) {}
+  constructor(private readonly vault: DirectVault, private readonly rpc: Rpc, private readonly advisory?: { preflightInvoice: (request: import("./index.js").VaultOperationRequest, invoice?: InvoiceContext) => Promise<void>; check?: (request: import("./index.js").VaultOperationRequest) => Promise<OperationCheckResult>; shareRevenue?: (amountWei: string) => Promise<import("./index.js").ShareRevenueOperation>; announce?: (opId: number[]) => Promise<void>; wake?: () => Promise<void>; solanaFuel?: () => Promise<{ status: string; signature?: string }> }) {}
 
   /**
-   * The vault's `check` (version 22): what it would answer `execute`, without changing anything.
+   * The vault's `check`: what it would answer `execute`, without changing anything.
    * A vault before 22 has no `check`: its role refuses, with the reason.
    */
   private async agentCheck(args: { role: string; member: string; request: Record<string, unknown> }): Promise<{ allowed: boolean; reason: string | null }> {
     return this.vault.view<{ allowed: boolean; reason: string | null }>("check", args).catch((error: unknown) => {
-      if (/MethodNotFound|MethodResolveError/.test(String(error))) return { allowed: false, reason: "the vault predates version 22 (upgrade by vote)" };
+      if (/MethodNotFound|MethodResolveError/.test(String(error))) return { allowed: false, reason: "the account's vault is older than this SDK: its owners upgrade it" };
       throw error;
     });
   }
@@ -374,14 +374,14 @@ export class OnchainAgentClient {
     if (!wallet.address) throw new Error("Wallet not derived");
     // The vault's rules first (the same check prepare runs): a forbidden payment is refused for that
     // reason, before any fee is estimated from the company wallet (which may hold nothing yet).
-    const early = await this.refusal(omniRolesPaymentRequest({ ...intent, gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" }, chain_id));
+    const early = await this.refusal(vaultPaymentRequest({ ...intent, gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" }, chain_id));
     if (early) return early;
     const to = bytesToHex(Uint8Array.from(intent.token));
     const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [bytesToHex(Uint8Array.from(intent.recipient)), BigInt(intent.amount)] });
     const gas = intent.gas_limit ?? BigInt(await this.rpc<Hex>("eth_estimateGas", [{ from: bytesToHex(Uint8Array.from(wallet.address)), to, data }])).toString();
     const fee = intent.max_fee_per_gas ?? (2n * BigInt(await this.rpc<Hex>("eth_gasPrice", []))).toString();
     const tip = intent.max_priority_fee_per_gas ?? BigInt(await this.rpc<Hex>("eth_maxPriorityFeePerGas", [])).toString();
-    const request = omniRolesPaymentRequest({ ...intent, gas_limit: gas, max_fee_per_gas: fee, max_priority_fee_per_gas: tip }, chain_id);
+    const request = vaultPaymentRequest({ ...intent, gas_limit: gas, max_fee_per_gas: fee, max_priority_fee_per_gas: tip }, chain_id);
     await this.advisory?.preflightInvoice(request, _invoice);
     const refused = await this.refusal(request);
     if (refused) return refused;
@@ -395,7 +395,7 @@ export class OnchainAgentClient {
   }
   async check(input: PaymentRequest | CallRequest, chainId = this.vault.identity().chain_id): Promise<OperationCheckResult> {
     const { role, member } = this.vault.identity();
-    const request = "token" in input ? omniRolesPaymentRequest({ ...input, gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" }, chainId)
+    const request = "token" in input ? vaultPaymentRequest({ ...input, gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" }, chainId)
       : { chain_id: input.chainId, target: Array.from(hexToBytes(input.to)), value: input.value ?? "0", calldata: Array.from(hexToBytes(input.data ?? "0x")), allowance_amount: input.allowanceAmount ?? "0", reference: input.reference, gas_limit: "0", max_fee_per_gas: "0", max_priority_fee_per_gas: "0" };
     const result = await this.vault.view<OperationCheckResult>("check_operation", { role, member, request });
     if (!result.allowed) await this.reportRefusal(request);
@@ -406,11 +406,11 @@ export class OnchainAgentClient {
    * API key, the API's own check runs the same vault check and logs the refusal,
    * so the members see it in Activity. Best effort: a refusal stays a refusal.
    */
-  private async reportRefusal(request: import("./index.js").OmniRolesOperationRequest): Promise<void> {
+  private async reportRefusal(request: import("./index.js").VaultOperationRequest): Promise<void> {
     try { await this.advisory?.check?.(request); } catch { /* the API is optional here */ }
   }
   /** Refused before anything is reserved: the vault's verdict, reported to the API. */
-  private async refusal(request: import("./index.js").OmniRolesOperationRequest) {
+  private async refusal(request: import("./index.js").VaultOperationRequest) {
     const { role, member } = this.vault.identity();
     const result = await this.vault.view<OperationCheckResult>("check_operation", { role, member, request });
     if (result.allowed) return null;
@@ -479,7 +479,7 @@ export class OnchainAgentClient {
     this.wake();
     return this.status(id);
   }
-  async call(request: import("./index.js").OmniRolesOperationRequest, approval?: import("./index.js").TokenApproval) {
+  async call(request: import("./index.js").VaultOperationRequest, approval?: import("./index.js").TokenApproval) {
     if (request.chain_id !== this.vault.identity().chain_id || Number(BigInt(await this.rpc<Hex>("eth_chainId", []))) !== request.chain_id) throw new Error("RPC chain does not match the vault wallet");
     const refused = await this.refusal(request);
     if (refused) return refused;
@@ -569,7 +569,7 @@ export class OnchainAgentClient {
   }
 
   /**
-   * Pay a listed Bitcoin address from the account's native SegWit address (vault version 18). The
+   * Pay a listed Bitcoin address from the account's native SegWit address. The
    * vault checks the role, charges the amount and the fee to its budget, and signs the coins one
    * by one; this picks the coins (confirmed ones, read from `api`), has each signed, and
    * broadcasts. Amount in satoshis. `chainId` names the EVM wallet whose key is the address's.
@@ -586,7 +586,7 @@ export class OnchainAgentClient {
       if (/MethodNotFound|MethodResolveError/.test(String(error))) return null;
       throw error;
     });
-    if (!address) return { outcome: "refused" as const, reason: "the account has no Bitcoin address: it needs vault version 18 and an EVM wallet", refusedBy: "vault" as const };
+    if (!address) return { outcome: "refused" as const, reason: "the account has no Bitcoin address: its vault needs an upgrade and an EVM wallet", refusedBy: "vault" as const };
     let inputs = input.inputs;
     let change = input.change ?? "0";
     if (!inputs) {
@@ -669,9 +669,9 @@ export class OnchainAgentClient {
     try {
       nearTransactionHash = await this.vault.action("execute", { role, request: { Near: request } }, NEAR_TRANSFER_GAS);
     } catch (error) {
-      // Agent keys paired before vault 22 cannot call `execute`.
+      // An agent key paired before `execute` existed cannot call it.
       if (/MethodNameMismatch|method_name/i.test(String(error))) {
-        return { outcome: "refused" as const, reason: "this agent's NEAR key predates vault 22: pair the agent again", refusedBy: "key" as const };
+        return { outcome: "refused" as const, reason: "this agent's NEAR key is outdated: pair the agent again", refusedBy: "key" as const };
       }
       throw error;
     }

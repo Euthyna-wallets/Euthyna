@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { OnchainAgentClient } from "@euthyna/sdk";
-import { MandateMcpTools } from "./index.js";
+import { EuthynaMcpTools } from "./index.js";
 type Hex = `0x${string}`;
 
 const id = Array<number>(32).fill(1);
@@ -41,7 +41,7 @@ function fixture(options: { cancellation?: boolean; timeout?: boolean; refused?:
     : options.api ? { preflightInvoice: async () => {}, check: async (request: unknown) => { reported.push(request); return { allowed: false } as never; } }
     : options.announce ? { preflightInvoice: async () => {}, announce: async (opId: number[]) => { calls.push({ method: "announce", args: { opId } }); if (options.announce === "down") throw new Error("api down"); } }
     : undefined;
-  return { tools: new MandateMcpTools(new OnchainAgentClient(vault, rpc, advisory)), calls, reported };
+  return { tools: new EuthynaMcpTools(new OnchainAgentClient(vault, rpc, advisory)), calls, reported };
 }
 describe("direct MCP without an API", () => {
   it("leaves a sponsored call to Euthyna's relayer: nothing broadcast by the agent", async () => {

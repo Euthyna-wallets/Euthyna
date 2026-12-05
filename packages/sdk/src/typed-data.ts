@@ -195,7 +195,7 @@ const EIP2612_TYPES = {
 const U128_MAX = (1n << 128n) - 1n;
 
 /**
- * The message as a known type the vault writes itself (vault version 14, audit F4): a Permit2
+ * The message as a known type the vault writes itself: a Permit2
  * `PermitSingle`, a CoW `Order` paid to the account, or an EIP-2612 `Permit` by the account with a
  * (name, version, chainId, verifyingContract) domain. Null when it is none of them, or when the
  * dApp's own digest differs from the standard one (its signature would not be what it expects):
