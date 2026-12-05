@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PrismaClient } from "@euthyna/db";
 
 import { serializeNep413 } from "@near-wallet-selector/core";
-import { KeyPair, transactions, utils } from "near-api-js";
+import { actions, baseEncode, createTransaction, decodeSignedTransaction, encodeTransaction, KeyPair, Signature, SignedTransaction, type Action } from "near-api-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { RobConfig } from "./cards.js";
@@ -229,12 +229,12 @@ describe("RobService hooks for the Hall", () => {
     ruggyAccountId: "ruggy.testnet", vaultAccountId: "rob.nomos.testnet", daoAccountId: "rob.sputnik.testnet", token: "usdc.testnet",
     suppliers: ["supplier-a.testnet", "supplier-b.testnet"], role: "payments", seedReference: "rob-seed-1",
   };
-  const BLOCK = utils.serialize.base_encode(new Uint8Array(32).fill(7));
+  const BLOCK = baseEncode(new Uint8Array(32).fill(7));
 
   function service() {
     const plays: Array<Record<string, unknown>> = [];
     const updates: Array<{ id: string; gasBurnt: bigint }> = [];
-    const sent: transactions.SignedTransaction[] = [];
+    const sent: SignedTransaction[] = [];
     const reads: Array<Record<string, unknown>> = [];
     const store = {
       robKey: { findUnique: async () => null, count: async () => 0, create: async () => undefined, findMany: async () => [], updateMany: async () => undefined },
@@ -252,7 +252,7 @@ describe("RobService hooks for the Hall", () => {
       finalBlockHash: async () => BLOCK,
       view: async () => "20000000",
       send: async (signedBase64: string) => {
-        const signed = transactions.SignedTransaction.decode(Buffer.from(signedBase64, "base64"));
+        const signed = decodeSignedTransaction(Buffer.from(signedBase64, "base64"));
         sent.push(signed);
         if (signed.transaction.actions[0]!.addKey) return { kind: "succeeded", tx: "KEY", value: null };
         return { kind: "failed", tx: "TXF", error: "ERR_PERMISSION_DENIED:ERR_MAX_PER_TRANSFER" };
@@ -299,7 +299,7 @@ describe("RobService hooks for the Hall", () => {
     expect(sent).toHaveLength(1);
     const tx = sent[0]!.transaction;
     expect([tx.signerId, tx.receiverId]).toEqual(["ruggy.testnet", "leash.rob.testnet"]);
-    expect(tx.actions.map((action: transactions.Action) => action.functionCall!.methodName)).toEqual(["storage_deposit", "mint"]);
+    expect(tx.actions.map((action: Action) => action.functionCall!.methodName)).toEqual(["storage_deposit", "mint"]);
     expect(BigInt(tx.actions[0]!.functionCall!.deposit.toString())).toBe(1_250_000_000_000_000_000_000n);
     await expect(rob.mintTrophy({ token: "usdc.testnet", accountId: "x.testnet", amount: "1", storageDepositYocto: "0" })).rejects.toMatchObject({ code: "not_configured" });
   });

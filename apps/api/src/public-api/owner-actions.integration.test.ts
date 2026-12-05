@@ -14,7 +14,9 @@ import { resolve } from "node:path";
 
 import type { PrismaClient } from "@euthyna/db";
 import { serializeNep413 } from "@near-wallet-selector/core";
-import { KeyPair, keyStores, Near, transactions } from "near-api-js";
+import { actions as nearActions, KeyPair } from "near-api-js";
+
+import { sandboxNear } from "../test/sandbox-near.js";
 import { describe, expect, it } from "vitest";
 
 import { nearReads } from "../near-reads.js";
@@ -93,10 +95,9 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     const ids = { vault: `vault-${tag}.${root}`, mpc: `mpc-${tag}.${root}`, alice: `alice-${tag}.${root}`, bob: `bob-${tag}.${root}`, carol: `carol-${tag}.${root}`, relayer: `relayer-${tag}.${root}` };
     const keys = { alice: KeyPair.fromRandom("ed25519"), bob: KeyPair.fromRandom("ed25519"), carol: KeyPair.fromRandom("ed25519"), outsider: KeyPair.fromRandom("ed25519"), relayer: KeyPair.fromRandom("ed25519") };
     const pk = (key: KeyPair) => key.getPublicKey().toString();
-    const keyStore = new keyStores.InMemoryKeyStore();
-    for (const id of [root, ids.vault, ids.mpc]) await keyStore.setKey("sandbox", id, rootKey);
-    await keyStore.setKey("sandbox", ids.relayer, keys.relayer);
-    const near = new Near({ networkId: "sandbox", nodeUrl: rpcUrl!, keyStore });
+    const near = sandboxNear(rpcUrl!);
+    for (const id of [root, ids.vault, ids.mpc]) near.setKey(id, rootKey);
+    near.setKey(ids.relayer, keys.relayer);
     const admin = await near.account(root);
     await admin.createAccount(ids.relayer, keys.relayer.getPublicKey(), 10n * NEAR);
     await admin.createAccount(ids.carol, keys.carol.getPublicKey(), NEAR);
@@ -135,7 +136,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       accessKey: (account, key) => reads.accessKey(account, key),
       blockHeight: () => reads.blockHeight(),
       async act(vault, args) {
-        const outcome = await relayer.signAndSendTransaction({ receiverId: vault, actions: [transactions.functionCall("owner_act", args, 300_000_000_000_000n, 0n)] }).catch((error: unknown) => ({ error }));
+        const outcome = await relayer.signAndSendTransaction({ receiverId: vault, actions: [nearActions.functionCall("owner_act", args, 300_000_000_000_000n, 0n)] }).catch((error: unknown) => ({ error }));
         if ("error" in outcome) return { hash: "failed", failure: String(outcome.error).match(/ERR_[A-Z_]+/)?.[0] ?? "failed" };
         const failed = [outcome.status, ...outcome.receipts_outcome.map((receipt: { outcome: { status: unknown } }) => receipt.outcome.status)]
           .find((status) => status && typeof status === "object" && "Failure" in (status as object));
@@ -262,10 +263,9 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     const tag = `w${Date.now().toString(36)}`;
     const ids = { vault: `vault-${tag}.${root}`, mpc: `mpc-${tag}.${root}`, relayer: `relayer-${tag}.${root}`, council: `council-${tag}.${root}` };
     const relayerKey = KeyPair.fromRandom("ed25519");
-    const keyStore = new keyStores.InMemoryKeyStore();
-    for (const id of [root, ids.vault, ids.mpc]) await keyStore.setKey("sandbox", id, rootKey);
-    await keyStore.setKey("sandbox", ids.relayer, relayerKey);
-    const near = new Near({ networkId: "sandbox", nodeUrl: rpcUrl!, keyStore });
+    const near = sandboxNear(rpcUrl!);
+    for (const id of [root, ids.vault, ids.mpc]) near.setKey(id, rootKey);
+    near.setKey(ids.relayer, relayerKey);
     const admin = await near.account(root);
     await admin.createAccount(ids.relayer, relayerKey.getPublicKey(), 10n * NEAR);
     for (const [id, wasm] of [[ids.vault, "vault.wasm"], [ids.mpc, "mock_mpc.wasm"]] as const) {
@@ -346,7 +346,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
     };
     /** owner_act straight to the vault, as anyone may relay it. */
     const ownerAct = async (args: Record<string, unknown>) => {
-      const outcome = await relayer.signAndSendTransaction({ receiverId: ids.vault, actions: [transactions.functionCall("owner_act", args, 300_000_000_000_000n, 0n)] }).catch((error: unknown) => ({ error }));
+      const outcome = await relayer.signAndSendTransaction({ receiverId: ids.vault, actions: [nearActions.functionCall("owner_act", args, 300_000_000_000_000n, 0n)] }).catch((error: unknown) => ({ error }));
       if ("error" in outcome) return { hash: "failed", failure: String(outcome.error).match(/ERR_[A-Z_]+/)?.[0] ?? "failed", gas: 0 };
       return { hash: outcome.transaction.hash, failure: failureOf(outcome as unknown as Outcome), gas: gasOf(outcome as unknown as Outcome) };
     };
@@ -360,7 +360,7 @@ describe.skipIf(!rpcUrl || !keyFile)("owner actions on a NEAR sandbox", () => {
       blockHeight: () => reads.blockHeight(),
       act: (vault, args) => ownerAct(args),
       async call(receiver, method, args) {
-        const outcome = await relayer.signAndSendTransaction({ receiverId: receiver, actions: [transactions.functionCall(method, args, 300_000_000_000_000n, 0n)] }) as unknown as Outcome;
+        const outcome = await relayer.signAndSendTransaction({ receiverId: receiver, actions: [nearActions.functionCall(method, args, 300_000_000_000_000n, 0n)] }) as unknown as Outcome;
         return { hash: outcome.transaction.hash, failure: failureOf(outcome) };
       },
       emailRecovery: null,

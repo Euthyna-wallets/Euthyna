@@ -10,7 +10,7 @@
 import { rpcUsage } from "./rpc-usage.js";
 import { createHash } from "node:crypto";
 
-import { KeyPair, keyStores, Near, providers, transactions, utils, type Account } from "near-api-js";
+import { Account, baseEncode, decodeSignedTransaction, encodeTransaction, JsonRpcProvider, type KeyPairString } from "near-api-js";
 
 const RATE_REST_FIRST_MS = 30_000;
 /**
@@ -111,17 +111,17 @@ export class RpcPool {
  * through `sendJsonRpc`, so a signed transaction refused for its rate is resent, as the same bytes,
  * to the next endpoint. A timeout is not resent: the transaction may have been accepted.
  */
-export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
-  private readonly byUrl = new Map<string, providers.JsonRpcProvider>();
+export class PooledJsonRpcProvider extends JsonRpcProvider {
+  private readonly byUrl = new Map<string, JsonRpcProvider>();
 
   constructor(private readonly pool: RpcPool, private readonly timeouts: { read: number; send: number; follow: number } = { read: READ_TIMEOUT_MS, send: SEND_TIMEOUT_MS, follow: 60_000 }) {
     super({ url: pool.urls[0]! });
   }
 
-  private on(url: string): providers.JsonRpcProvider {
+  private on(url: string): JsonRpcProvider {
     let provider = this.byUrl.get(url);
     if (!provider) {
-      provider = new providers.JsonRpcProvider({ url });
+      provider = new JsonRpcProvider({ url });
       this.byUrl.set(url, provider);
     }
     return provider;
@@ -137,17 +137,23 @@ export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
     const until = Date.now() + this.timeouts.follow;
     for (;;) {
       try {
-        return await this.sendJsonRpc<T>("tx", { tx_hash: sent.hash, sender_account_id: sent.signerId, wait_until: sent.waitUntil });
+        return await this.pooled<T>("tx", { tx_hash: sent.hash, sender_account_id: sent.signerId, wait_until: sent.waitUntil });
       } catch (error) {
-        const text = `${String((error as Error).message ?? error)} ${JSON.stringify((error as { cause?: unknown }).cause ?? "")}`;
+        const text = `${(error as Error).name ?? ""} ${String((error as Error).message ?? error)} ${JSON.stringify((error as { cause?: unknown }).cause ?? "")}`;
         // Not there yet (or still running, for the endpoint's own timeout): asked again.
-        if (Date.now() >= until || !/UNKNOWN_TRANSACTION|TIMEOUT_ERROR|Timeout|doesn't exist|gave no answer|every endpoint refused/i.test(text)) return null;
+        if (Date.now() >= until || !/UNKNOWN_TRANSACTION|UnknownTransaction|Unknown transaction|TIMEOUT_ERROR|Timeout|doesn't exist|gave no answer|every endpoint refused/i.test(text)) return null;
         await new Promise((resolve) => setTimeout(resolve, Math.min(3_000, this.timeouts.follow / 4)));
       }
     }
   }
 
-  async sendJsonRpc<T>(method: string, params: object): Promise<T> {
+  /** Every request near-api-js makes comes here: its typed signature, the pool's untyped one. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  override async sendJsonRpc(method: any, params: any): Promise<any> {
+    return this.pooled(String(method), params as object);
+  }
+
+  private async pooled<T>(method: string, params: object): Promise<T> {
     const tried = new Set<string>();
     for (;;) {
       const url = this.pool.pick(tried);
@@ -156,7 +162,7 @@ export class PooledJsonRpcProvider extends providers.JsonRpcProvider {
       rpcUsage.record(this.pool.urls.indexOf(url), method, params);
       try {
         const ms = isSend(method) ? this.timeouts.send : this.timeouts.read;
-        const result = await withTimeout(this.on(url).sendJsonRpc<T>(method, params), ms, () => new RpcTimeout(method, ms));
+        const result = await withTimeout(this.on(url).sendJsonRpc(method as never, params as never) as Promise<T>, ms, () => new RpcTimeout(method, ms));
         this.pool.ok(url);
         return result;
       } catch (error) {
@@ -183,8 +189,8 @@ export function sentTransaction(method: string, params: object): { hash: string;
   const base64 = method === "send_tx" ? (params as { signed_tx_base64?: unknown }).signed_tx_base64 : (params as unknown[])[0];
   if (typeof base64 !== "string") return null;
   try {
-    const signed = transactions.SignedTransaction.decode(Buffer.from(base64, "base64"));
-    const hash = utils.serialize.base_encode(createHash("sha256").update(transactions.encodeTransaction(signed.transaction)).digest());
+    const signed = decodeSignedTransaction(Buffer.from(base64, "base64"));
+    const hash = baseEncode(createHash("sha256").update(encodeTransaction(signed.transaction)).digest());
     const waitUntil = method === "send_tx" ? String((params as { wait_until?: unknown }).wait_until ?? "EXECUTED_OPTIMISTIC") : "EXECUTED_OPTIMISTIC";
     return { hash, signerId: signed.transaction.signerId, waitUntil };
   } catch {
@@ -193,9 +199,6 @@ export function sentTransaction(method: string, params: object): { hash: string;
 }
 
 /** An account whose calls and transactions go through the pool. */
-export async function pooledAccount(pool: RpcPool, networkId: string, accountId: string, privateKey: string): Promise<Account> {
-  const keyStore = new keyStores.InMemoryKeyStore();
-  await keyStore.setKey(networkId, accountId, KeyPair.fromString(privateKey as `ed25519:${string}`));
-  const near = new Near({ networkId, nodeUrl: pool.urls[0]!, keyStore, provider: new PooledJsonRpcProvider(pool) } as ConstructorParameters<typeof Near>[0]);
-  return near.account(accountId);
+export async function pooledAccount(pool: RpcPool, _networkId: string, accountId: string, privateKey: string): Promise<Account> {
+  return new Account(accountId, new PooledJsonRpcProvider(pool), privateKey as KeyPairString);
 }

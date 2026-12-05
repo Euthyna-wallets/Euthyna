@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { KeyPair, transactions, utils } from "near-api-js";
+import { actions, baseEncode, createTransaction, decodeSignedTransaction, encodeTransaction, KeyPair, Signature, SignedTransaction, type Action } from "near-api-js";
 import { describe, expect, it } from "vitest";
 
 import { CARDS, cardById, cardCall, type RobConfig } from "./cards.js";
@@ -21,14 +21,14 @@ const ruggy = KeyPair.fromRandom("ed25519");
 const owners = ["owner1.testnet", "owner2.testnet", "owner3.testnet"].map((accountId) => ({ accountId, secretKey: KeyPair.fromRandom("ed25519").toString() }));
 const QUEUE = "ab".repeat(32);
 /** Method name of a transaction's first call, and its JSON args. */
-function callOf(signed: transactions.SignedTransaction) {
+function callOf(signed: SignedTransaction) {
   const call = signed.transaction.actions[0]!.functionCall;
   return { method: call?.methodName ?? "", args: call ? JSON.parse(Buffer.from(call.args).toString("utf8")) as Record<string, unknown> : {}, signer: signed.transaction.signerId };
 }
-const BLOCK = utils.serialize.base_encode(new Uint8Array(32).fill(7));
+const BLOCK = baseEncode(new Uint8Array(32).fill(7));
 
-function fakes(answer: (signed: transactions.SignedTransaction) => Outcome = () => ({ kind: "failed", tx: "TX", error: "ERR_PERMISSION_DENIED:FunctionNotAllowed" })) {
-  const sent: transactions.SignedTransaction[] = [];
+function fakes(answer: (signed: SignedTransaction) => Outcome = () => ({ kind: "failed", tx: "TX", error: "ERR_PERMISSION_DENIED:FunctionNotAllowed" })) {
+  const sent: SignedTransaction[] = [];
   const keys = new Map<string, { publicKey: string; kind: string; clientHash: string; createdAt: Date; deletedAt: Date | null }>();
   const plays: Array<Record<string, unknown>> = [];
   const views: Record<string, unknown> = {
@@ -43,7 +43,7 @@ function fakes(answer: (signed: transactions.SignedTransaction) => Outcome = () 
     finalBlockHash: async () => BLOCK,
     view: async (_account: string, method: string) => views[method] ?? "20000000",
     send: async (signedBase64: string) => {
-      const signed = transactions.SignedTransaction.decode(Buffer.from(signedBase64, "base64"));
+      const signed = decodeSignedTransaction(Buffer.from(signedBase64, "base64"));
       sent.push(signed);
       const action = signed.transaction.actions[0]!;
       if (action.addKey && action.addKey.accessKey.permission.functionCall) return { kind: "succeeded", tx: "KEY", value: null };

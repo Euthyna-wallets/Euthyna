@@ -27,7 +27,7 @@ const message = (fee = payer, signers = 1) => Uint8Array.from([
 const wire = (bytes: Uint8Array) => toBase64(Uint8Array.from([1, ...new Uint8Array(64), ...bytes]));
 
 /** What a NEAR dApp sends: near-api-js's own encoding (Reown: `transactions.Transaction.encode()`). */
-function nearTx(signer: string, actions: transactions.Action[]) {
+function nearTx(signer: string, actions: InstanceType<typeof transactions.Action>[]) {
   const publicKey = utils.PublicKey.fromString(`ed25519:${base58(key)}`);
   return transactions.createTransaction(signer, publicKey, "wrap.testnet", 77, actions, new Uint8Array(32).fill(3)).encode();
 }
