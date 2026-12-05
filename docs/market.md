@@ -277,7 +277,7 @@ cheque (x402 + NEP-366) path. A buyer may have at most 3 unpaid orders open; unp
   within the agent's rate limit. The args bytes must be canonical (no duplicate keys, fixed order), and the
   cheque must expire within 200 000 blocks of the chain height, which the signer reads itself before signing
   (fails closed). The AI cannot create the card: the signer's `api` op does not expose `POST /v1/agent/card`.
-  Existing agents get `execute_near` by pairing again (new default methods).
+  Existing agents get `execute` by pairing again (new default methods, vault 22).
 - **Stopping a card**: no revoke command yet. Stop refilling it and move its balance back from the vault;
   cheques already signed then have nothing to pay with and expire within the bound.
 - **MCP**: `list_market_agents(query?)`, `hire_agent(handle, task, max_price)` (reads the 402, refuses above

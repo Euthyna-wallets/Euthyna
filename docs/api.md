@@ -255,16 +255,6 @@ change after the delay on older versions.
 
 - `POST /v1/console/omniroles/refresh`: clears the API's cached reads.
 
-### Suppliers
-
-- `GET /v1/console/registry`
-- `POST /v1/console/suppliers` (`{ name, contact?, chainId, address }`)
-- `POST /v1/console/suppliers/:id/wallets` (`{ chainId, address }`)
-- `POST /v1/console/registry-changes/:id/decision` (`approve|reject`)
-
-Every change needs a second member: the author cannot approve their own
-request.
-
 ### Agents
 
 - `GET|POST /v1/console/agents`, `GET /v1/console/agents/:id`
@@ -273,27 +263,7 @@ request.
   vault's agent methods.
 - `POST /v1/console/agents/:id/revoke`
 - Any council member may hire; only the member who hired an agent, or an admin,
-  provisions or revokes it. A member may hold 5 agents without a voted role,
-  open pairing codes included.
-
-### Pairing with euthyna-signer
-
-- `POST /v1/console/agents/pairings` `{ name, role, vaultAccountId }` → a
-  one-time `code` (128 bits, valid 10 minutes, shown once; only its hash is
-  stored) and the account the agent will get.
-- `GET /v1/console/agents/pairings/:id` → `waiting | paired | expired`, with
-  the signer's public key and hostname once paired. The console then
-  provisions the agent as above.
-- `POST /v1/agents/pair` `{ code, publicKey, hostname }` (called by
-  `euthyna-signer pair`, no session): hires the agent with that public key and
-  returns `{ agentId, accountId, vaultAccountId, networkId, role, apiKey }`
-  to the signer only. A code works once.
-
-### Emergency
-
-`POST /v1/emergency/cancel` (`{ vaultAccountId, opId }`) replaces a signed but unconfirmed operation with a
-0-value transaction at the same nonce. This works only in state
-`PossiblySigned`.
+  provisions or revokes it. A member may hold 5 agents without a voted role.
 
 ## Worker
 
