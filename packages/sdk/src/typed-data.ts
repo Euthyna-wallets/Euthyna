@@ -140,7 +140,7 @@ const small = (value: unknown, what: string): number => {
 };
 
 /**
- * What an agent sends `sign_typed_data` for a dApp's message: a Permit2 `PermitSingle` or a CoW
+ * What an agent sends `execute` (as `TypedData`) for a dApp's message: a Permit2 `PermitSingle` or a CoW
  * `Order`, read from `eth_signTypedData_v4`'s JSON. The vault writes the message again from these
  * fields, so a field the dApp set differently than the vault would (a CoW receiver, the balances)
  * is refused here rather than signed into a different message.

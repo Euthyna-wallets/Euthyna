@@ -120,12 +120,14 @@ fn fixture() -> Vault {
 }
 
 fn refused(v: &Vault, iban: u32, amount: u128, reference: &str) -> Option<String> {
-    v.check_bank_payout(
+    v.check(
         "payments".into(),
         "agent.testnet".parse().unwrap(),
-        iban,
-        U128(amount),
-        reference.into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: iban,
+            amount: U128(amount),
+            reference: reference.into(),
+        },
     )
     .reason
 }
@@ -151,24 +153,28 @@ fn only_voted_ibans_within_budget() {
         Some("ERR_BANK_REFERENCE")
     );
     assert_eq!(
-        v.check_bank_payout(
+        v.check(
             "payments".into(),
             "stranger.testnet".parse().unwrap(),
-            IBAN,
-            U128(1),
-            "x".into()
+            crate::agent::AgentRequest::Bank {
+                beneficiary: IBAN,
+                amount: U128(1),
+                reference: "x".into()
+            }
         )
         .reason
         .as_deref(),
         Some("ERR_MEMBERSHIP_NOT_FOUND")
     );
     assert_eq!(
-        v.check_bank_payout(
+        v.check(
             "dao".into(),
             "agent.testnet".parse().unwrap(),
-            IBAN,
-            U128(1),
-            "x".into()
+            crate::agent::AgentRequest::Bank {
+                beneficiary: IBAN,
+                amount: U128(1),
+                reference: "x".into()
+            }
         )
         .reason
         .as_deref(),
@@ -261,7 +267,14 @@ fn the_first_version_clear_ibans_are_erased_from_state() {
 #[test]
 fn the_enclave_gets_the_sealed_envelope_and_the_commitment_never_the_iban() {
     let mut v = fixture();
-    let _ = v.request_bank_payout("payments".into(), IBAN, U128(1_000_000), "inv-1".into());
+    let _ = v.execute(
+        "payments".into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: IBAN,
+            amount: U128(1_000_000),
+            reference: "inv-1".into(),
+        },
+    );
     let receipts = near_sdk::test_utils::get_created_receipts();
     let call: String = receipts
         .iter()
@@ -301,7 +314,14 @@ fn the_enclave_gets_the_sealed_envelope_and_the_commitment_never_the_iban() {
 #[test]
 fn request_reserves_and_callback_queues_the_euro_transfer() {
     let mut v = fixture();
-    let _ = v.request_bank_payout("payments".into(), IBAN, U128(1_234_500), "inv-1".into());
+    let _ = v.execute(
+        "payments".into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: IBAN,
+            amount: U128(1_234_500),
+            reference: "inv-1".into(),
+        },
+    );
     let payout = v
         .get_bank_payout_by_reference("payments".into(), "inv-1".into())
         .expect("payout stored");
@@ -392,7 +412,14 @@ fn request_reserves_and_callback_queues_the_euro_transfer() {
 #[test]
 fn signer_failure_gives_everything_back() {
     let mut v = fixture();
-    let _ = v.request_bank_payout("payments".into(), IBAN, U128(1_000_000), "inv-1".into());
+    let _ = v.execute(
+        "payments".into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: IBAN,
+            amount: U128(1_000_000),
+            reference: "inv-1".into(),
+        },
+    );
     let payout = v
         .get_bank_payout_by_reference("payments".into(), "inv-1".into())
         .unwrap();
@@ -424,7 +451,14 @@ fn signer_failure_gives_everything_back() {
 #[test]
 fn signer_cannot_change_the_amount() {
     let mut v = fixture();
-    let _ = v.request_bank_payout("payments".into(), IBAN, U128(1_000_000), "inv-1".into());
+    let _ = v.execute(
+        "payments".into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: IBAN,
+            amount: U128(1_000_000),
+            reference: "inv-1".into(),
+        },
+    );
     let payout = v
         .get_bank_payout_by_reference("payments".into(), "inv-1".into())
         .unwrap();
@@ -437,7 +471,14 @@ fn signer_cannot_change_the_amount() {
     assert_eq!(v.allowances[&[5; 32]].reserved.0, 0);
     let refused_answer = json!({"ok": false, "error": "rule rejected"});
     context("agent.testnet", 4);
-    let _ = v.request_bank_payout("payments".into(), IBAN, U128(1_000_000), "inv-2".into());
+    let _ = v.execute(
+        "payments".into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: IBAN,
+            amount: U128(1_000_000),
+            reference: "inv-2".into(),
+        },
+    );
     let payout = v
         .get_bank_payout_by_reference("payments".into(), "inv-2".into())
         .unwrap();
@@ -456,7 +497,14 @@ fn signer_cannot_change_the_amount() {
 #[should_panic(expected = "BeneficiaryNotAllowed")]
 fn request_to_unknown_iban_panics() {
     let mut v = fixture();
-    let _ = v.request_bank_payout("payments".into(), OTHER_IBAN, U128(1), "inv-1".into());
+    let _ = v.execute(
+        "payments".into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: OTHER_IBAN,
+            amount: U128(1),
+            reference: "inv-1".into(),
+        },
+    );
 }
 
 fn standing_order(count: Option<u32>) -> RuleChange {
@@ -615,7 +663,14 @@ fn from_a_project_the_vault_still_runs_exactly_its_voted_hash() {
         signer_source(Some("ops.testnet/bank-signer"), false),
     );
     context("agent.testnet", 3);
-    let _ = v.request_bank_payout("payments".into(), IBAN, U128(1_000_000), "inv-1".into());
+    let _ = v.execute(
+        "payments".into(),
+        crate::agent::AgentRequest::Bank {
+            beneficiary: IBAN,
+            amount: U128(1_000_000),
+            reference: "inv-1".into(),
+        },
+    );
     let call = receipts_text();
     assert!(call.contains(&format!(
         r#""source":{{"Project":{{"project_id":"ops.testnet/bank-signer","version_key":"{}"}}}}"#,

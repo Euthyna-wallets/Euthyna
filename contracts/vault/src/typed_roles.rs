@@ -745,7 +745,7 @@ impl Vault {
     }
 
     /// Dry run: would `sign_typed_data` accept this from `member`?
-    pub fn check_typed_data(
+    pub(crate) fn check_typed_data(
         &self,
         role: String,
         member: AccountId,
@@ -958,7 +958,7 @@ impl Vault {
     }
 
     /// Agent: the vault writes the EIP-712 message, checks and charges the role, then MPC signs it.
-    pub fn sign_typed_data(
+    pub(crate) fn sign_typed_data(
         &mut self,
         role: String,
         request: TypedDataAgentRequest,
@@ -1357,24 +1357,38 @@ mod tests {
             let mut v = vault();
             context("stranger.testnet");
             assert!(
-                !v.check_typed_data(
+                !v.check(
                     "swaps".into(),
                     "stranger.testnet".parse().unwrap(),
-                    request("a")
+                    crate::agent::AgentRequest::TypedData(request("a"))
                 )
                 .allowed
             );
             context(AGENT);
             assert!(
-                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("a"))
-                    .allowed
+                v.check(
+                    "swaps".into(),
+                    AGENT.parse().unwrap(),
+                    crate::agent::AgentRequest::TypedData(request("a"))
+                )
+                .allowed
             );
-            let _ = v.sign_typed_data("swaps".into(), request("a"));
+            let _ = v.execute(
+                "swaps".into(),
+                crate::agent::AgentRequest::TypedData(request("a")),
+            );
             // 1,000,000 of 1,500,000 spent: a second order of 1,000,000 is over budget.
-            let second = v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("b"));
+            let second = v.check(
+                "swaps".into(),
+                AGENT.parse().unwrap(),
+                crate::agent::AgentRequest::TypedData(request("b")),
+            );
             assert_eq!(second.reason.as_deref(), Some("ERR_ALLOWANCE_EXCEEDED"));
             let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = v.sign_typed_data("swaps".into(), request("a"));
+                let _ = v.execute(
+                    "swaps".into(),
+                    crate::agent::AgentRequest::TypedData(request("a")),
+                );
             }));
             assert!(again.is_err(), "a reference is used once");
             // Without the role's permission, nothing is signed.
@@ -1388,9 +1402,13 @@ mod tests {
             );
             context(AGENT);
             assert_eq!(
-                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("c"))
-                    .reason
-                    .as_deref(),
+                v.check(
+                    "swaps".into(),
+                    AGENT.parse().unwrap(),
+                    crate::agent::AgentRequest::TypedData(request("c"))
+                )
+                .reason
+                .as_deref(),
                 Some("TargetAddressNotAllowed")
             );
         }
@@ -1464,7 +1482,10 @@ mod tests {
             gated(&mut v, true, 0, None);
             context(AGENT);
             assert!(matches!(
-                v.sign_typed_data("swaps".into(), request("h")),
+                v.execute(
+                    "swaps".into(),
+                    crate::agent::AgentRequest::TypedData(request("h"))
+                ),
                 PromiseOrValue::Value(())
             ));
             let op = last_op(&v);
@@ -1491,7 +1512,10 @@ mod tests {
             let mut v = vault();
             gated(&mut v, false, 600 * 1_000_000_000, None);
             context(AGENT);
-            let _ = v.sign_typed_data("swaps".into(), request("d"));
+            let _ = v.execute(
+                "swaps".into(),
+                crate::agent::AgentRequest::TypedData(request("d")),
+            );
             let op = last_op(&v);
             context("anyone.testnet");
             let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1521,7 +1545,10 @@ mod tests {
         fn one_owner_revokes_an_agents_orders_with_a_cancellation_signed_by_the_vault() {
             let mut v = vault();
             context(AGENT);
-            let _ = v.sign_typed_data("swaps".into(), request("r1"));
+            let _ = v.execute(
+                "swaps".into(),
+                crate::agent::AgentRequest::TypedData(request("r1")),
+            );
             let first = last_op(&v);
             assert_eq!(v.get_live_typed_data(AGENT.parse().unwrap()).len(), 1);
             let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1573,14 +1600,20 @@ mod tests {
             // A vault that is its own multisig: the owners act as the vault itself (owner_act).
             v.owner_id = "vault.testnet".parse().unwrap();
             context(AGENT);
-            let _ = v.sign_typed_data("swaps".into(), request("o1"));
+            let _ = v.execute(
+                "swaps".into(),
+                crate::agent::AgentRequest::TypedData(request("o1")),
+            );
             let first = last_op(&v);
             context("vault.testnet");
             v.co_sign_held(first);
             assert!(crate::holds::held(&first).is_some_and(|h| h.cosigned_by.is_some()));
             // A second one is never co-signed: past its day it is dropped and its 1,000,000 return.
             context(AGENT);
-            let _ = v.sign_typed_data("swaps".into(), request("o2"));
+            let _ = v.execute(
+                "swaps".into(),
+                crate::agent::AgentRequest::TypedData(request("o2")),
+            );
             let second = last_op(&v);
             let before = v.allowances.get(&BUDGET).unwrap().balance.0;
             testing_env!(
@@ -1615,7 +1648,11 @@ mod tests {
                 1,
             );
             context(AGENT);
-            let check = v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("x"));
+            let check = v.check(
+                "swaps".into(),
+                AGENT.parse().unwrap(),
+                crate::agent::AgentRequest::TypedData(request("x")),
+            );
             assert_eq!(check.reason.as_deref(), Some("ERR_TYPED_APP_DATA"));
             context("owner.testnet");
             v.apply_rule_change(
@@ -1627,8 +1664,12 @@ mod tests {
             );
             context(AGENT);
             assert!(
-                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("x"))
-                    .allowed
+                v.check(
+                    "swaps".into(),
+                    AGENT.parse().unwrap(),
+                    crate::agent::AgentRequest::TypedData(request("x"))
+                )
+                .allowed
             );
         }
 
@@ -1669,7 +1710,11 @@ mod tests {
                 1,
             );
             context(AGENT);
-            let check = v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("p"));
+            let check = v.check(
+                "swaps".into(),
+                AGENT.parse().unwrap(),
+                crate::agent::AgentRequest::TypedData(request("p")),
+            );
             assert_eq!(check.reason.as_deref(), Some("ERR_TYPED_PRICE"));
             context("owner.testnet");
             v.apply_rule_change(
@@ -1681,8 +1726,12 @@ mod tests {
             );
             context(AGENT);
             assert!(
-                v.check_typed_data("swaps".into(), AGENT.parse().unwrap(), request("p"))
-                    .allowed
+                v.check(
+                    "swaps".into(),
+                    AGENT.parse().unwrap(),
+                    crate::agent::AgentRequest::TypedData(request("p"))
+                )
+                .allowed
             );
         }
 
@@ -1690,7 +1739,10 @@ mod tests {
         fn an_ended_operation_is_forgotten_after_thirty_days_and_its_reference_stays_used() {
             let mut v = vault();
             context(AGENT);
-            let _ = v.sign_typed_data("swaps".into(), request("old"));
+            let _ = v.execute(
+                "swaps".into(),
+                crate::agent::AgentRequest::TypedData(request("old")),
+            );
             let op = last_op(&v);
             let mut stored = operation(&op);
             stored.signature = Some(TypedSignature {
@@ -1716,7 +1768,10 @@ mod tests {
             assert_eq!(v.purge(crate::purge::PurgeKind::TypedData, vec![op]), 1);
             assert!(v.get_typed_data_operation(op).is_none());
             let again = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = v.sign_typed_data("swaps".into(), request("old"));
+                let _ = v.execute(
+                    "swaps".into(),
+                    crate::agent::AgentRequest::TypedData(request("old")),
+                );
             }));
             assert!(again.is_err(), "the reference stays used");
         }
@@ -1726,9 +1781,15 @@ mod tests {
             let mut v = vault();
             gated(&mut v, false, 0, Some(1_500_000));
             context(AGENT);
-            let _ = v.sign_typed_data("swaps".into(), request("v1"));
+            let _ = v.execute(
+                "swaps".into(),
+                crate::agent::AgentRequest::TypedData(request("v1")),
+            );
             let over = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = v.sign_typed_data("swaps".into(), request("v2"));
+                let _ = v.execute(
+                    "swaps".into(),
+                    crate::agent::AgentRequest::TypedData(request("v2")),
+                );
             }));
             assert!(
                 over.is_err(),

@@ -429,6 +429,11 @@ pub(crate) fn build_message(
 fn operation(op_id: &OperationId) -> SolanaProgramOperation {
     read(&key(KEY_OPERATION, op_id)).unwrap_or_else(|| env::panic_str("ERR_OPERATION_NOT_FOUND"))
 }
+/// Whether `op_id` is one of this module's operations.
+pub(crate) fn has_operation(op_id: &OperationId) -> bool {
+    env::storage_has_key(&key(KEY_OPERATION, op_id))
+}
+
 fn store(op: &SolanaProgramOperation) {
     write(&key(KEY_OPERATION, &op.op_id), op);
 }
@@ -456,7 +461,7 @@ impl Vault {
     }
 
     /// Dry run: would `execute_solana_program` accept this from `member`?
-    pub fn check_solana_program(
+    pub(crate) fn check_solana_program(
         &self,
         role: String,
         member: AccountId,
@@ -475,7 +480,7 @@ impl Vault {
     }
 
     /// Agent: checked, charged and signed in one call, like Solana transfers.
-    pub fn execute_solana_program(
+    pub(crate) fn execute_solana_program(
         &mut self,
         role: String,
         request: SolanaProgramRequest,
@@ -558,7 +563,7 @@ impl Vault {
     }
 
     /// Anyone: ask MPC to attest the transaction succeeded at `Finalized`.
-    pub fn settle_solana_program(&mut self, op_id: OperationId) -> Promise {
+    pub(crate) fn settle_solana_program(&mut self, op_id: OperationId) -> Promise {
         let op = operation(&op_id);
         require!(
             op.state == OperationState::PossiblySigned,
@@ -596,7 +601,7 @@ impl Vault {
     }
 
     /// Anyone, once the transaction can no longer land: the budgets stay spent.
-    pub fn release_solana_program_unconfirmed(&mut self, op_id: OperationId) {
+    pub(crate) fn release_solana_program_unconfirmed(&mut self, op_id: OperationId) {
         // A held operation has not started: nothing to release (holds.rs).
         require!(crate::holds::held(&op_id).is_none(), "ERR_OPERATION_HELD");
         let op = operation(&op_id);
@@ -876,8 +881,12 @@ mod tests {
     }
 
     fn reason(v: &Vault, req: SolanaProgramRequest) -> Option<String> {
-        v.check_solana_program("sol".into(), AGENT.parse().unwrap(), req)
-            .reason
+        v.check(
+            "sol".into(),
+            AGENT.parse().unwrap(),
+            crate::agent::AgentRequest::SolanaProgram(req),
+        )
+        .reason
     }
 
     #[test]
@@ -979,15 +988,24 @@ mod tests {
     fn a_replayed_reference_is_refused() {
         let mut v = vault();
         context(AGENT, 2);
-        let _ = v.execute_solana_program("sol".into(), request(vec![transfer(1)], "r"));
-        let _ = v.execute_solana_program("sol".into(), request(vec![transfer(1)], "r"));
+        let _ = v.execute(
+            "sol".into(),
+            crate::agent::AgentRequest::SolanaProgram(request(vec![transfer(1)], "r")),
+        );
+        let _ = v.execute(
+            "sol".into(),
+            crate::agent::AgentRequest::SolanaProgram(request(vec![transfer(1)], "r")),
+        );
     }
 
     #[test]
     fn execution_reserves_the_budget_and_keeps_the_message() {
         let mut v = vault();
         context(AGENT, 2);
-        let _ = v.execute_solana_program("sol".into(), request(vec![transfer(3_000_000)], "r"));
+        let _ = v.execute(
+            "sol".into(),
+            crate::agent::AgentRequest::SolanaProgram(request(vec![transfer(3_000_000)], "r")),
+        );
         assert_eq!(v.allowances.get(&BUDGET).unwrap().reserved.0, 3_000_000);
     }
 }

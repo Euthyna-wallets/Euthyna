@@ -22,7 +22,7 @@ function harness(input: { status?: { confirmationStatus: string; err: unknown } 
       } as T;
     },
     callFunction: async (_vault: string, method: string) => {
-      if (method === "release_solana_unconfirmed" && input.tooEarly && now < SIGNED_AT + 6 * 3_600_000) throw new Error("Smart contract panicked: ERR_UNCONFIRMED_TOO_EARLY");
+      if (method === "release_unconfirmed" && input.tooEarly && now < SIGNED_AT + 6 * 3_600_000) throw new Error("Smart contract panicked: ERR_UNCONFIRMED_TOO_EARLY");
       calls.push(method);
       state = method === "settle_solana" ? "Confirmed" : "Unconfirmed";
       return "tx";
@@ -60,7 +60,7 @@ describe("SolanaFollower", () => {
     expect(h.calls).toEqual([]);
     h.at(SOLANA_EXPIRED_AFTER_MS);
     await h.follower.tick();
-    expect(h.calls).toEqual(["release_solana_unconfirmed"]);
+    expect(h.calls).toEqual(["release_unconfirmed"]);
   });
 
   it("an older vault: retried at its settlement timeout", async () => {
@@ -74,7 +74,7 @@ describe("SolanaFollower", () => {
     expect(h.calls).toEqual([]);
     h.at(6 * 3_600_000 + 10_000);
     await h.follower.tick();
-    expect(h.calls).toEqual(["release_solana_unconfirmed"]);
+    expect(h.calls).toEqual(["release_unconfirmed"]);
   });
 
   it("never signed by MPC: freed once expired; finished operations are not followed", async () => {
@@ -82,7 +82,7 @@ describe("SolanaFollower", () => {
     h.at(SOLANA_EXPIRED_AFTER_MS + 1);
     await h.follower.scan(VAULT);
     await h.follower.tick();
-    expect(h.calls).toEqual(["release_solana_unconfirmed"]);
+    expect(h.calls).toEqual(["release_unconfirmed"]);
     const done = harness({ status: null });
     await done.follower.tick();
     expect(done.follower.size).toBe(0);

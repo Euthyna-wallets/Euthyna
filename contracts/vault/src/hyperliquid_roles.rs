@@ -317,7 +317,7 @@ impl Vault {
     }
 
     /// Dry run: would `execute_hyperliquid` accept this from `member`?
-    pub fn check_hyperliquid(
+    pub(crate) fn check_hyperliquid(
         &self,
         role: String,
         member: AccountId,
@@ -336,7 +336,7 @@ impl Vault {
     }
 
     /// Agent: checked, charged, then signed by MPC with the company's EVM key.
-    pub fn execute_hyperliquid(
+    pub(crate) fn execute_hyperliquid(
         &mut self,
         role: String,
         request: HyperliquidRequest,
@@ -674,8 +674,12 @@ mod tests {
     }
 
     fn reason(v: &Vault, req: HyperliquidRequest) -> Option<String> {
-        v.check_hyperliquid("perps".into(), AGENT.parse().unwrap(), req)
-            .reason
+        v.check(
+            "perps".into(),
+            AGENT.parse().unwrap(),
+            crate::agent::AgentRequest::Hyperliquid(req),
+        )
+        .reason
     }
 
     #[test]
@@ -820,9 +824,13 @@ mod tests {
             .as_deref(),
             Some("ERR_HL_NONCE")
         );
-        let _ = v.execute_hyperliquid(
+        let _ = v.execute(
             "perps".into(),
-            request(order(0, true, "1", "1", false), NOW_MS, "a"),
+            crate::agent::AgentRequest::Hyperliquid(request(
+                order(0, true, "1", "1", false),
+                NOW_MS,
+                "a",
+            )),
         );
         assert_eq!(
             reason(&v, request(order(0, true, "1", "1", false), NOW_MS, "b")).as_deref(),
@@ -842,13 +850,21 @@ mod tests {
     fn a_replayed_reference_is_refused() {
         let mut v = vault();
         context(AGENT);
-        let _ = v.execute_hyperliquid(
+        let _ = v.execute(
             "perps".into(),
-            request(order(0, true, "1", "1", false), NOW_MS, "a"),
+            crate::agent::AgentRequest::Hyperliquid(request(
+                order(0, true, "1", "1", false),
+                NOW_MS,
+                "a",
+            )),
         );
-        let _ = v.execute_hyperliquid(
+        let _ = v.execute(
             "perps".into(),
-            request(order(0, true, "1", "1", false), NOW_MS + 1, "a"),
+            crate::agent::AgentRequest::Hyperliquid(request(
+                order(0, true, "1", "1", false),
+                NOW_MS + 1,
+                "a",
+            )),
         );
     }
 
@@ -857,7 +873,10 @@ mod tests {
         let mut v = vault();
         context(AGENT);
         let action = order(0, true, "60000", "0.05", false);
-        let _ = v.execute_hyperliquid("perps".into(), request(action.clone(), NOW_MS, "a"));
+        let _ = v.execute(
+            "perps".into(),
+            crate::agent::AgentRequest::Hyperliquid(request(action.clone(), NOW_MS, "a")),
+        );
         assert_eq!(
             v.allowances.get(&NOTIONAL).unwrap().balance.0,
             5_000 * 100_000_000

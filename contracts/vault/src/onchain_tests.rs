@@ -1043,10 +1043,12 @@ mod solana_flow {
     fn signs_settles_and_spends_the_budget() {
         let (mut v, key) = setup();
         context(AGENT, 3);
-        drop(v.execute_solana(
+        drop(v.execute(
             "payments".into(),
-            request(OK_TO, 400_000_000, "pay-1"),
-            None,
+            crate::agent::AgentRequest::Solana {
+                request: request(OK_TO, 400_000_000, "pay-1"),
+                token_2022_decimals: None,
+            },
         ));
         let op = last_op(&v, "pay-1");
         assert_eq!(
@@ -1108,8 +1110,15 @@ mod solana_flow {
         let (v, key) = setup();
         let agent: AccountId = AGENT.parse().unwrap();
         let check = |request| {
-            v.check_solana("payments".into(), agent.clone(), request)
-                .reason
+            v.check(
+                "payments".into(),
+                agent.clone(),
+                crate::agent::AgentRequest::Solana {
+                    request: request,
+                    token_2022_decimals: None,
+                },
+            )
+            .reason
         };
         assert_eq!(check(request(OK_TO, 1, "a")), None);
         assert_eq!(
@@ -1130,10 +1139,13 @@ mod solana_flow {
         };
         assert_eq!(check(spl).as_deref(), Some("FunctionNotAllowed"));
         assert_eq!(
-            v.check_solana(
+            v.check(
                 "payments".into(),
                 "stranger.testnet".parse().unwrap(),
-                request(OK_TO, 1, "a")
+                crate::agent::AgentRequest::Solana {
+                    request: request(OK_TO, 1, "a"),
+                    token_2022_decimals: None
+                }
             )
             .reason
             .as_deref(),
@@ -1146,14 +1158,32 @@ mod solana_flow {
     fn a_reference_is_used_once() {
         let (mut v, _) = setup();
         context(AGENT, 3);
-        drop(v.execute_solana("payments".into(), request(OK_TO, 1, "same"), None));
-        drop(v.execute_solana("payments".into(), request(OK_TO, 1, "same"), None));
+        drop(v.execute(
+            "payments".into(),
+            crate::agent::AgentRequest::Solana {
+                request: request(OK_TO, 1, "same"),
+                token_2022_decimals: None,
+            },
+        ));
+        drop(v.execute(
+            "payments".into(),
+            crate::agent::AgentRequest::Solana {
+                request: request(OK_TO, 1, "same"),
+                token_2022_decimals: None,
+            },
+        ));
     }
 
     /// A transfer signed at t=3 that never lands: its op id, from the vault's log.
     fn unlanded(v: &mut Vault) -> [u8; 32] {
         context(AGENT, 3);
-        drop(v.execute_solana("payments".into(), request(OK_TO, 1, "lost"), None));
+        drop(v.execute(
+            "payments".into(),
+            crate::agent::AgentRequest::Solana {
+                request: request(OK_TO, 1, "lost"),
+                token_2022_decimals: None,
+            },
+        ));
         let log = near_sdk::test_utils::get_logs()
             .into_iter()
             .find_map(|line| {
@@ -1174,7 +1204,7 @@ mod solana_flow {
         );
         let op_id = unlanded(&mut v);
         context("anyone.testnet", 3 + crate::solana::SOLANA_EXPIRED_AFTER_NS);
-        v.release_solana_unconfirmed(op_id);
+        v.release_unconfirmed(op_id);
     }
 
     #[test]
@@ -1183,7 +1213,7 @@ mod solana_flow {
         let (mut v, _) = setup();
         let op_id = unlanded(&mut v);
         context("anyone.testnet", 2 + crate::solana::SOLANA_EXPIRED_AFTER_NS);
-        v.release_solana_unconfirmed(op_id);
+        v.release_unconfirmed(op_id);
     }
 
     #[test]

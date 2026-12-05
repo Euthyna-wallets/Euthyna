@@ -225,8 +225,8 @@ an older vault answers `vault_outdated` until its owners move it to that version
 
 From vault version 12 (`contracts/vault/src/typed_roles.rs`), a role's `evm-signatures` block
 lets its agents have Permit2 approvals and CoW Protocol orders signed by the account's EVM address,
-without the owners: the agent calls `sign_typed_data(role, { intent, reference })` on the vault
-(`check_typed_data` dry-runs it). The intent carries the message's fields (`vaultTypedIntent` in
+without the owners: the agent calls `execute(role, { TypedData: { intent, reference } })` on the vault
+(`check` dry-runs it). The intent carries the message's fields (`vaultTypedIntent` in
 `@euthyna/sdk/typed-data` reads them from a dApp's `eth_signTypedData_v4` JSON); the vault writes
 the EIP-712 message itself from the published type strings, so it can only sign what it checked:
 
@@ -238,8 +238,8 @@ the EIP-712 message itself from the published type strings, so it can only sign 
   vault signs: nothing on NEAR sees an order filled or an approval used.
 
 The signature is `r ‖ s ‖ v` with `s` in the lower half (`get_typed_data_operation`). The
-digests are checked against viem's `hashTypedData`. Agent keys made before version 12 lack
-`sign_typed_data`: they are valid and flagged `outdated`.
+digests are checked against viem's `hashTypedData`. Agent keys made before version 22 name the
+per-chain methods it replaced: they are flagged `outdated`, the agent is paired again.
 
 ### Suspending an agent at once
 

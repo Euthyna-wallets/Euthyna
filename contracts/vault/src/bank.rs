@@ -617,7 +617,7 @@ impl Vault {
     }
 
     /// Dry run: would `request_bank_payout` accept this from `member`?
-    pub fn check_bank_payout(
+    pub(crate) fn check_bank_payout(
         &self,
         role: String,
         member: AccountId,
@@ -646,8 +646,7 @@ impl Vault {
 
     /// Agent: checked and charged to the budget, then the bank signer is asked for the
     /// partner's rule. Returns the payout id; the transfer follows in the callback.
-    #[payable]
-    pub fn request_bank_payout(
+    pub(crate) fn request_bank_payout(
         &mut self,
         role: String,
         beneficiary: u32,
@@ -675,23 +674,7 @@ impl Vault {
 
         // Same accounting as the other agent operations: budget, membership use, role in use, reference.
         self.reserve_budget(&allowance, amount.0, now);
-        self.reserve_membership_use(&MembershipKey {
-            role: role.clone(),
-            member: member.clone(),
-        });
-        let reservations = self.role_reservations.entry(role.clone()).or_insert(0);
-        *reservations = reservations.saturating_add(1);
-        let reference_key = ReferenceKey {
-            role: role.clone(),
-            reference: reference.clone(),
-        };
-        require!(
-            !self.references.contains_key(&reference_key),
-            "ERR_REFERENCE_ALREADY_USED"
-        );
-
-        let op_id = self.next_agent_operation_id(&member, config.chain_id);
-        self.references.insert(reference_key, op_id);
+        let op_id = self.open_agent_operation_on(&role, &member, &reference, config.chain_id);
         let expires_at_ns = now.saturating_add(PAYOUT_TTL_NS);
         store(&BankPayout {
             op_id,

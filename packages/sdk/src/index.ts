@@ -10,6 +10,11 @@ import type { AgentNearSigner, SignerSocket } from "./signer-socket.js";
 export { SignerError, SignerSocket, SocketNearSigner, type AgentNearSigner } from "./signer-socket.js";
 import { bytesToHex, encodeFunctionData, getAddress, hexToBytes, keccak256, stringToHex, type Hex } from "viem";
 
+/**
+ * The vault methods an agent's NEAR key may call (vault version 22). Every chain but EVM goes
+ * through `execute` (and `check`, a view); EVM through `prepare` and `authorize`. Before version
+ * 22 each chain had its own methods: an agent paired before it is paired again.
+ */
 export const AGENT_FUNCTION_CALL_METHODS = [
   "prepare",
   "prepare_with_approval",
@@ -21,54 +26,42 @@ export const AGENT_FUNCTION_CALL_METHODS = [
   "execute_queued_operation",
   "cancel_prepared",
   "renounce_role",
-  "execute_solana",
+  "execute",
   "settle_solana",
-  "release_solana_unconfirmed",
-  "execute_near",
-  "release_near_unconfirmed",
-  "request_bank_payout",
-  "execute_near_call",
-  "release_near_call_unconfirmed",
-  "execute_solana_program",
-  "settle_solana_program",
-  "release_solana_program_unconfirmed",
-  "execute_hyperliquid",
-  "sign_typed_data",
-  "execute_bitcoin",
   "start_owner_bitcoin_input",
 ] as const;
 
-/** Methods Bitcoin-payment roles add (vault version 18): the payment, and the signature of each of its coins (open to anyone). */
-export const BITCOIN_AGENT_METHODS = ["execute_bitcoin", "start_owner_bitcoin_input"] as const;
-
-/** Method EVM-signature roles add (Permit2 approvals, CoW orders: vault version 12). */
-export const TYPED_AGENT_METHODS = ["sign_typed_data"] as const;
-
-/** Methods protocol roles add (NEAR contracts, Solana programs, Hyperliquid). */
-export const PROTOCOL_AGENT_METHODS = [
-  "execute_near_call",
-  "release_near_call_unconfirmed",
-  "execute_solana_program",
-  "settle_solana_program",
-  "release_solana_program_unconfirmed",
-  "execute_hyperliquid",
+/** An agent key's methods before vault version 22, when each chain had its own; such a key is outdated. */
+const PRE_V22_AGENT_METHODS = [
+  "prepare", "prepare_with_approval", "authorize", "cancel_nonce", "settle", "settle_cancellation",
+  "release_unconfirmed", "execute_queued_operation", "cancel_prepared", "renounce_role",
+  "execute_solana", "settle_solana", "release_solana_unconfirmed", "execute_near", "release_near_unconfirmed",
+  "request_bank_payout", "execute_near_call", "release_near_call_unconfirmed", "execute_solana_program",
+  "settle_solana_program", "release_solana_program_unconfirmed", "execute_hyperliquid", "sign_typed_data",
+  "execute_bitcoin", "start_owner_bitcoin_input",
 ] as const;
+const pre22Without = (...methods: string[]) => PRE_V22_AGENT_METHODS.filter((method) => !methods.includes(method));
+const PRE_V18 = ["execute_bitcoin", "start_owner_bitcoin_input"];
+const PRE_V12 = [...PRE_V18, "sign_typed_data"];
+const PRE_PROTOCOLS = [...PRE_V12, "execute_near_call", "release_near_call_unconfirmed", "execute_solana_program", "settle_solana_program", "release_solana_program_unconfirmed", "execute_hyperliquid"];
+const PRE_BANK = [...PRE_PROTOCOLS, "request_bank_payout"];
 
-/** Methods NEAR-transfer agents add; keys made before them still work for everything else. */
-export const NEAR_AGENT_METHODS = ["execute_near", "release_near_unconfirmed"] as const;
-/** Method euro-payout agents add (bank payouts to voted IBANs). */
-export const BANK_AGENT_METHODS = ["request_bank_payout"] as const;
-/** Agent key method lists accepted on chain, newest first. */
-const without = (...groups: ReadonlyArray<readonly string[]>) =>
-  AGENT_FUNCTION_CALL_METHODS.filter((method) => !groups.some((group) => group.includes(method)));
+/**
+ * Agent key method lists known on chain, newest first: an agent key holds exactly one. Every list
+ * after the first is outdated: its methods do not exist from vault 22 on, the agent is paired again.
+ */
 export const AGENT_METHOD_GENERATIONS: ReadonlyArray<readonly string[]> = [
   AGENT_FUNCTION_CALL_METHODS,
-  without(BITCOIN_AGENT_METHODS),
-  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS),
-  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS),
-  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS),
-  without(BITCOIN_AGENT_METHODS, TYPED_AGENT_METHODS, PROTOCOL_AGENT_METHODS, BANK_AGENT_METHODS, NEAR_AGENT_METHODS),
+  PRE_V22_AGENT_METHODS,
+  pre22Without(...PRE_V18),
+  pre22Without(...PRE_V12),
+  pre22Without(...PRE_PROTOCOLS),
+  pre22Without(...PRE_BANK),
+  pre22Without(...PRE_BANK, "execute_near", "release_near_unconfirmed"),
 ];
+
+/** The vault version from which agents use `execute` and `check`. */
+export const AGENT_EXECUTE_VERSION = 22;
 
 export const AGENT_GAS = {
   prepare: "30000000000000",

@@ -59,6 +59,17 @@ impl Vault {
         member: &AccountId,
         reference: &str,
     ) -> OperationId {
+        self.open_agent_operation_on(role, member, reference, 0)
+    }
+
+    /// `open_agent_operation` for an operation whose id names its EVM chain (a bank payout).
+    pub(crate) fn open_agent_operation_on(
+        &mut self,
+        role: &str,
+        member: &AccountId,
+        reference: &str,
+        chain_id: u64,
+    ) -> OperationId {
         self.reserve_membership_use(&MembershipKey {
             role: role.to_owned(),
             member: member.clone(),
@@ -73,7 +84,7 @@ impl Vault {
             !self.references.contains_key(&reference_key),
             "ERR_REFERENCE_ALREADY_USED"
         );
-        let op_id = self.next_agent_operation_id(member, 0);
+        let op_id = self.next_agent_operation_id(member, chain_id);
         self.references.insert(reference_key, op_id);
         op_id
     }

@@ -58,7 +58,7 @@ partner is tied to an IBAN by whoever holds the partner API key; the vault canno
 So the partner's API key must answer to the vault, and to nothing else:
 
 ```
-agent ──request_bank_payout──▶ vault (NEAR) ──request_execution──▶ OutLayer (Intel TDX)
+agent ──execute (Bank)──▶ vault (NEAR) ──request_execution──▶ OutLayer (Intel TDX)
                                    │  IBAN in the voted list?            │ bank-signer wasm
                                    │  amount ≤ ceiling, ≤ budget?        │ holds Noah's key
                                    │  reference unused?                  │ answers only a vault
@@ -71,7 +71,7 @@ agent ──request_bank_payout──▶ vault (NEAR) ──request_execution─
 | | |
 | --- | --- |
 | The rule | `RuleChange::AddBankBeneficiary` (IBAN, holder name, checksum verified), `SetBankPermission` (role, EURC budget, ceiling per payout), `SetBankConfig` (which signer code, which secrets); all voted by the DAO, queued and vetoable like any rule |
-| The check | `request_bank_payout(role, iban, amount, reference)` in `contracts/vault/src/bank.rs`: paused, role enabled, membership active, beneficiary listed, amount within ceiling and budget, reference unused, one payout at a time; the budget is reserved before anything leaves |
+| The check | `execute(role, { Bank: { beneficiary, amount, reference } })` in `contracts/vault/src/bank.rs`: paused, role enabled, membership active, beneficiary listed, amount within ceiling and budget, reference unused, one payout at a time; the budget is reserved before anything leaves |
 | The signer | `bank-signer/`: a WASI component run by [OutLayer](https://outlayer.fastnear.com) in an Intel TDX enclave. Its manifest denies direct, HTTPS and meta-transaction callers; its secret row (profile `noah`) is readable only by that exact WASM hash **and** only when the predecessor is a vault (`*.euthyna-nomos.testnet`, `*.nomos.euthyna.testnet`); the code itself refuses unless `OUTLAYER_EXECUTION_TYPE=NEAR` and the caller is the vault named in its input. Noah's request-signing key (P-256) is derived in the enclave from a `PROTECTED_` seed generated there; the API key attached to that public key refuses unsigned requests (HTTP 401) |
 | Whose account | the partner customer is derived from the vault: `eut-` + 38 hex of sha256(vault account). The enclave refuses any other id, so a vault cannot pay out under another company's KYB by voting its customer id; the API opens accounts under the same id (`customerIdOf`) |
 | What the signer does | `POST /transactions/sell/prepare` (the IBAN, the name, the reference, EURC → EUR) and `POST /workflows/onchain-deposit-to-payment-method` with a **single-use trigger**: this source address, exactly this amount, before this expiry (24 h), nonce = the payout id. It answers the deposit address and the rule id; it cannot widen anything the vault decided |

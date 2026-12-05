@@ -418,7 +418,7 @@ Object.assign(steps, {
         const r = await provider.sendJsonRpc<{ result: number[] }>("query", { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") });
         return JSON.parse(Buffer.from(r.result).toString()) as T;
       };
-      const ask = (request: unknown) => view<{ allowed: boolean; reason: string | null }>("check_typed_data", { role: ROLE, member: state.typedAgentAccount, request });
+      const ask = (request: unknown) => view<{ allowed: boolean; reason: string | null }>("check", { role: ROLE, member: state.typedAgentAccount, request: { TypedData: request } });
       const other = await ask({ intent: vaultTypedIntent({ ...typed, message: { ...message, buyToken: "0x000000000000000000000000000000000000dEaD" } }), reference: "other" });
       check(!other.allowed, "another token allowed");
       const over = await ask({ intent: vaultTypedIntent({ ...typed, message: { ...message, sellAmount: "6000000" } }), reference: "over" });
@@ -432,8 +432,8 @@ Object.assign(steps, {
         senderId: String(state.typedAgentAccount),
         keyPair: Pair.fromString(String(state.typedAgentKey) as never),
         receiverId: String(state.vault),
-        methodName: "sign_typed_data",
-        args: { role: ROLE, request: { intent, reference } },
+        methodName: "execute",
+        args: { role: ROLE, request: { TypedData: { intent, reference } } },
         gas: 150n * 10n ** 12n,
         relay: async (signedDelegate) => (await request<{ outcome: import("@euthyna/sdk").RelayOutcome }>(`${API}/v1/agent/relay`, { method: "POST", headers: { "x-api-key": String(state.typedAgentApiKey), "content-type": "application/json" }, body: JSON.stringify({ signedDelegate }) })).outcome,
       });
@@ -536,8 +536,8 @@ Object.assign(steps, {
         senderId: String(state.typedAgentAccount),
         keyPair: KeyPair.fromString(String(state.typedAgentKey) as never),
         receiverId: String(state.vault),
-        methodName: "sign_typed_data",
-        args: { role: ROLE, request: { intent: vaultTypedIntent(typed), reference: `e2e-held-${Date.now()}` } },
+        methodName: "execute",
+        args: { role: ROLE, request: { TypedData: { intent: vaultTypedIntent(typed), reference: `e2e-held-${Date.now()}` } } },
         gas: 150n * 10n ** 12n,
         relay: async (signedDelegate) => (await request<{ outcome: import("@euthyna/sdk").RelayOutcome }>(`${API}/v1/agent/relay`, { method: "POST", headers: { "x-api-key": String(state.typedAgentApiKey), "content-type": "application/json" }, body: JSON.stringify({ signedDelegate }) })).outcome,
       });
@@ -877,7 +877,7 @@ Object.assign(steps, {
         primaryType: "Order",
         message: { sellToken: USDC, buyToken: WETH, receiver: "0x0000000000000000000000000000000000000000", sellAmount: "1000", buyAmount, validTo: Math.floor(Date.now() / 1000) + 600, appData: `0x${"00".repeat(32)}`, feeAmount: "0", kind: "sell", partiallyFillable: false, sellTokenBalance: "erc20", buyTokenBalance: "erc20" },
       });
-      const ask = (buyAmount: string) => rpcView<{ allowed: boolean; reason: string | null }>("check_typed_data", { role: ROLE, member: state.typedAgentAccount, request: { intent: order(buyAmount), reference: `floor-${buyAmount}` } });
+      const ask = (buyAmount: string) => rpcView<{ allowed: boolean; reason: string | null }>("check", { role: ROLE, member: state.typedAgentAccount, request: { TypedData: { intent: order(buyAmount), reference: `floor-${buyAmount}` } } });
       const below = await ask("9");
       const at = await ask("10");
       await put([]);
@@ -1161,7 +1161,7 @@ Object.assign(steps, {
         check(done.status === "executed", `role ${done.status} ${done.failure ?? ""}`);
         await until("role", () => api<{ bitcoin?: unknown[] }>(`/accounts/${state.accountId}/roles/${ROLE}`).catch(() => ({ bitcoin: [] })), (now) => Boolean(now.bitcoin?.length), 300);
       }
-      // An agent made after this release: its NEAR key may call execute_bitcoin.
+      // An agent made after this release: its NEAR key may call `execute`.
       if (!state.btcAgentId) {
         const key = KeyPair.fromRandom("ed25519");
         const created = await api<{ id: string; agent_key: string }>(`/accounts/${state.accountId}/agents`, { method: "POST", json: { name: `e2e-btc-${Date.now() % 100_000}`, public_key: key.getPublicKey().toString(), role: ROLE } });
