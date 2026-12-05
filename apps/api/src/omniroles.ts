@@ -23,7 +23,7 @@ import { erc20Abi, formatUnits, getAddress, parseAbi, type Hex, type PublicClien
 import { chainClient, estimateCalls, GasEstimateError, rpcUrls, type GasCall } from "./evm-gas.js";
 import type { NearClient } from "./near.js";
 import { BASE_CHAIN_ID, BASE_PROFILE, ETHEREUM_CHAIN_ID, servedEvmChains, SERVER_NET } from "./evm-chains.js";
-import { esploraApi } from "./bitcoin.js";
+import { esploraApis } from "./bitcoin.js";
 import { inBackground } from "./rpc-limiter.js";
 import { withTimeout } from "./rpc-pool.js";
 import type { NoticeReason } from "./vault-notices.js";
@@ -452,7 +452,7 @@ export class OmniRolesService {
     private readonly config: OmniRolesConfig,
     private readonly chain: OmniRolesChain = new RpcOmniRolesChain(config.baseRpcUrl, config.extraRpcUrls),
   ) {
-    this.ownerTransactions = new OwnerTransactions(near, solanaRpc(config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl), undefined, undefined, undefined, config.bitcoinApiUrl ? esploraApi(config.bitcoinApiUrl) : null);
+    this.ownerTransactions = new OwnerTransactions(near, solanaRpc(config.solanaRpcUrl ?? SOLANA_DEVNET.rpcUrl), undefined, undefined, undefined, config.bitcoinApiUrl ? esploraApis(config.bitcoinApiUrl.split(",").map((url) => url.trim())) : null);
   }
 
   // -------------------------------------------------------------------------

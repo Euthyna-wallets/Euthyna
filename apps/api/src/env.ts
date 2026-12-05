@@ -135,8 +135,12 @@ const schema = z.object({
   /** Solana RPC for the company's Solana wallet (devnet on testnet). */
   /** Comma separated, best first; on testnet the public devnet endpoints follow. */
   SOLANA_RPC_URL: z.string().min(1).default("https://api.devnet.solana.com"),
-  /** An Esplora API (mempool.space, Blockstream) for the owners' Bitcoin sends: testnet4 unless told otherwise; named explicitly on mainnet. */
-  BITCOIN_API_URL: z.string().url().default("https://mempool.space/testnet4/api"),
+  /**
+   * Esplora APIs (mempool.space, Blockstream) for Bitcoin, comma separated, tried in order: testnet4
+   * unless told otherwise; named explicitly on mainnet.
+   */
+  BITCOIN_API_URL: z.string().default("https://mempool.space/testnet4/api,https://blockstream.info/testnet4/api")
+    .refine((value) => value.split(",").every((url) => z.string().url().safeParse(url.trim()).success), "BITCOIN_API_URL: https URLs, comma separated"),
   /**
    * Euthyna pays Solana fees: its tank tops a company wallet up before an agent's transfer.
    * The tank key is this secret (base58), else derived from NEAR_RELAYER_PRIVATE_KEY.

@@ -4,7 +4,7 @@ import { hexToBytes, toHex, type Hex } from "viem";
 
 import { ownerActionText } from "./owner-actions.js";
 import { BASE_SEPOLIA, budgetsOf, compileRole, describeChange, describeVaultCall, hexOf, personalMessage, personalMessageText, type RuleChange } from "./roles.js";
-import { bip322Digest, bip322Simple, BitcoinFundsError, esploraApi, layOut, virtualSize, type Utxo } from "./bitcoin.js";
+import { bip322Digest, bip322Simple, BitcoinFundsError, esploraApi, esploraApis, layOut, virtualSize, type Utxo } from "./bitcoin.js";
 
 const P2WPKH = `0014${"11".repeat(20)}`;
 const P2TR = `5120${"22".repeat(32)}`;
@@ -171,5 +171,22 @@ describe("a message the owners have the Bitcoin address sign", () => {
     expect(evm.details[1]).toBe("Sign this message with the account's address (chain 84532):\n| second");
     const btc = describeVaultCall({ method: "submit_bitcoin_messages", messages: [message] }, { profile: BASE_SEPOLIA });
     expect(btc.title).toBe("Sign a message with the account's Bitcoin address");
+  });
+});
+
+describe("several Esplora APIs", () => {
+  it("go to the next only when one cannot be read", async () => {
+    const asked: string[] = [];
+    const fetcher = (async (url: string) => {
+      asked.push(url);
+      if (url.startsWith("https://down.example")) throw new TypeError("fetch failed");
+      if (url.startsWith("https://busy.example")) return new Response("busy", { status: 503 });
+      return Response.json([{ txid: "aa", vout: 0, value: 1000, status: { confirmed: true } }]);
+    }) as typeof fetch;
+    const api = esploraApis(["https://down.example/api", "https://busy.example/api", "https://up.example/api"], fetcher);
+    expect(await api.utxos("tb1q")).toEqual([{ txid: "aa", vout: 0, value: 1000, confirmed: true }]);
+    expect(asked.map((url) => new URL(url).host)).toEqual(["down.example", "busy.example", "up.example"]);
+    await expect(esploraApis(["https://down.example/api"], fetcher).utxos("tb1q")).rejects.toThrow("fetch failed");
+    expect(() => esploraApis([])).toThrow("no Bitcoin API");
   });
 });
