@@ -1,6 +1,6 @@
 /**
  * Fill proofs for sealed orders, in Node or in a browser: the caller passes the compiled circuit
- * (packages/sdk/circuits/sealed_order.json). No Node API here; `sealed-prover` wraps it for Node.
+ * (packages/core/circuits/sealed_order.json). No Node API here; `sealed-prover` wraps it for Node.
  */
 import { Barretenberg, UltraHonkBackend } from "@aztec/bb.js";
 import { Noir } from "@noir-lang/noir_js";

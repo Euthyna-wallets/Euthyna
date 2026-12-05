@@ -4,6 +4,9 @@ packages:
 
 # Dependencies whose install scripts may run (pnpm 10+ blocks them by default).
 allowBuilds:
+  # The SDK, from its own repository until it is on npm: its `prepare` compiles it. The commit is the
+  # one the packages name (github:Euthyna-wallets/euthyna-sdk#…): change both together.
+  "@euthyna/sdk@https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5": true
   "@prisma/client": true
   "@prisma/engines": true
   prisma: true

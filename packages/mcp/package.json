@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@euthyna/core": "workspace:^",
-    "@euthyna/sdk": "workspace:^",
+    "@euthyna/sdk": "github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "viem": "^2.57.7",
     "zod": "^4.6.7"

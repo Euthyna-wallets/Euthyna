@@ -346,7 +346,8 @@ pnpm attack:all
 | `contracts/tests` | sandbox tests and the on-chain attack suite |
 | `apps/api` | sign-in, payment checks, supplier registry, proposals, worker |
 | `apps/console` | the console and the public pages (`/`, `/c/<dao>`) |
-| `packages/sdk`, `packages/mcp` | the agent side: SDK and MCP server |
+| [`euthyna-sdk`](https://github.com/Euthyna-wallets/euthyna-sdk), `packages/mcp` | the agent side: SDK (its own repository) and MCP server |
+| `packages/core` | Euthyna's own shared code: role compiler, protocols, email proofs, bank, sealed orders |
 | `signer` | `euthyna-signer` (Rust): keeps an agent's NEAR key away from the AI and signs only requests to its vault. The code is here; the release binaries its installer downloads are on [Euthyna-wallets/euthyna-signer](https://github.com/Euthyna-wallets/euthyna-signer/releases) ([signer/README.md](./signer/README.md)) |
 | `apps/demo-agent` | a small agent that pays invoices |
 

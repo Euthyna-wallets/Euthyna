@@ -1,9 +1,9 @@
 name: Protocol registry
 
-# Every week, and on each change to the registry: every address of packages/sdk/src/protocols.ts
+# Every week, and on each change to the registry: every address of packages/core/src/protocols.ts
 # still holds the code pinned in protocols-pinned.ts (an upgradeable contract's implementation and
 # code hash, a NEAR account's code hash, a Solana program's last deployment). A failure means a
-# protocol changed what runs at an address: review it, then `pnpm --filter @euthyna/sdk registry:pin`.
+# protocol changed what runs at an address: review it, then `pnpm --filter @euthyna/core registry:pin`.
 
 on:
   schedule:
@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
-      - packages/sdk/src/protocols.ts
-      - packages/sdk/src/protocols-pinned.ts
-      - packages/sdk/scripts/verify-registry.ts
+      - packages/core/src/protocols.ts
+      - packages/core/src/protocols-pinned.ts
+      - packages/core/scripts/verify-registry.ts
       - .github/workflows/registry.yml
 
 permissions:
@@ -35,4 +35,4 @@ jobs:
           npm install --global pnpm@12.15.0
           pnpm install --frozen-lockfile
       - name: Every registry address checks out on chain
-        run: pnpm --filter @euthyna/sdk registry:check
+        run: pnpm --filter @euthyna/core registry:check

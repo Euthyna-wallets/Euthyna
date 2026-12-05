@@ -17,7 +17,7 @@
     "registry:pin": "tsx scripts/verify-registry.ts --write"
   },
   "dependencies": {
-    "@euthyna/sdk": "workspace:*",
+    "@euthyna/sdk": "github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5",
     "@aztec/bb.js": "5.3.0",
     "@noble/curves": "2.4.0",
     "@noir-lang/noir_js": "1.0.0-beta.26",

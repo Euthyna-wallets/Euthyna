@@ -298,7 +298,7 @@ let builtRefusal = "";
 let keptBuilt: unknown = null;
 let builtSighashes: string[] = [];
 let builtSignatures: Array<string | null> = [];
-// Built and signed by @scure/btc-signer 2.4.1 (packages/sdk/src/psbt.test.ts): the account's key is 32 bytes of 7.
+// Built and signed by @scure/btc-signer 2.4.1 (euthyna-sdk src/psbt.test.ts): the account's key is 32 bytes of 7.
 const PSBT_ACCOUNT = "tb1q50rtrmj2f8vl9tem8qpfw36ylw5jg9j20l03x8";
 const PSBT = {
   "unsigned": "cHNidP8BALwCAAAAAgGqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqAAAAAAD+////Aru7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7sDAAAAAP3///8DwNQBAAAAAAAiUSCaCfdxiS8b4ud6wwL/iNU6/clOOtefZqYGW880M3ihTQAAAAAAAAAADWoLaGVsbG8gd29ybGSYNAEAAAAAABYAFKPGse5KSdnyrzs4ApdHRPupJBZK9AEAAAABAR/wSQIAAAAAABYAFKPGse5KSdnyrzs4ApdHRPupJBZKAAEBH1DDAAAAAAAAFgAUo8ax7kpJ2fKvOzgCl0dE+6kkFkoAAAAA",
