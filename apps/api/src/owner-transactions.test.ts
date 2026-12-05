@@ -192,6 +192,15 @@ describe("owners' Solana and NEAR transactions", () => {
     const again = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW, undefined, bitcoin);
     await again.follow("v.testnet");
     expect(sent).toHaveLength(1);
+    // An API that does not know a mined transaction: the network refuses its spent coins once, and
+    // nothing is sent again.
+    known = false;
+    let refused = 0;
+    const spent = { ...bitcoin, broadcast: async () => { refused += 1; throw new Error("Bitcoin API: 400 sendrawtransaction RPC error -25: bad-txns-inputs-missingorspent"); } };
+    const lost = new OwnerTransactions(near as never, (async () => undefined) as never, () => undefined, () => NOW, undefined, spent);
+    await lost.follow("v.testnet");
+    await lost.follow("v.testnet");
+    expect(refused).toBe(1);
   });
 
   it("does not hide an RPC failure as an old version", async () => {
