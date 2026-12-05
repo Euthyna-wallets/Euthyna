@@ -210,8 +210,8 @@ importers:
         specifier: workspace:^
         version: link:../../packages/db
       '@euthyna/sdk':
-        specifier: workspace:^
-        version: link:../../packages/sdk
+        specifier: github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5
+        version: https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
       '@hono/node-server':
         specifier: ^2.1.3
         version: 2.1.6(hono@4.13.13)
@@ -256,8 +256,8 @@ importers:
         specifier: workspace:^
         version: link:../../packages/core
       '@euthyna/sdk':
-        specifier: workspace:^
-        version: link:../../packages/sdk
+        specifier: github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5
+        version: https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
       '@near-wallet-selector/core':
         specifier: 10.1.4
         version: 10.1.4(@near-js/keystores@2.5.1(@near-js/crypto@2.5.1(@near-js/types@2.5.1)(@near-js/utils@2.5.1(@near-js/types@2.5.1)))(@near-js/types@2.5.1))(@near-js/utils@2.5.1(@near-js/types@2.5.1))
@@ -350,8 +350,8 @@ importers:
   apps/demo-agent:
     dependencies:
       '@euthyna/sdk':
-        specifier: workspace:^
-        version: link:../../packages/sdk
+        specifier: github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5
+        version: https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -369,8 +369,8 @@ importers:
   apps/sign:
     dependencies:
       '@euthyna/sdk':
-        specifier: workspace:^
-        version: link:../../packages/sdk
+        specifier: github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5
+        version: https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
     devDependencies:
       '@noble/curves':
         specifier: 2.4.0
@@ -391,8 +391,8 @@ importers:
         specifier: 5.3.0
         version: 5.3.0
       '@euthyna/sdk':
-        specifier: workspace:*
-        version: link:../sdk
+        specifier: github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5
+        version: https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
       '@noble/curves':
         specifier: 2.4.0
         version: 2.4.0
@@ -429,8 +429,8 @@ importers:
         specifier: workspace:^
         version: link:../core
       '@euthyna/sdk':
-        specifier: workspace:^
-        version: link:../sdk
+        specifier: github:Euthyna-wallets/euthyna-sdk#1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5
+        version: https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
       '@modelcontextprotocol/sdk':
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -444,25 +444,6 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
-      tsx:
-        specifier: ^4.19.4
-        version: 4.23.15
-      vitest:
-        specifier: ^4.1.12
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@22.20.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@6.4.5(@types/node@22.20.5)(jiti@2.7.0)(tsx@4.23.15))
-
-  packages/sdk:
-    dependencies:
-      '@noble/curves':
-        specifier: 2.4.0
-        version: 2.4.0
-      near-api-js:
-        specifier: 7.5.3
-        version: 7.5.3
-      viem:
-        specifier: 2.58.10
-        version: 2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
-    devDependencies:
       tsx:
         specifier: ^4.19.4
         version: 4.23.15
@@ -1022,6 +1003,11 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@euthyna/sdk@https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5':
+    resolution: {gitHosted: true, integrity: sha512-GQX002GA8936IXKK41D4xKRphxvKQdE2rSZp+07YSYwoguwHpK/jT02gZ4IRzsG2OLFicjcwtkxi5eZWzUJZLQ==, tarball: https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5}
+    version: 0.5.0
+    engines: {node: '>=22'}
 
   '@exodus/bytes@1.16.0':
     resolution: {integrity: sha512-IcpW84uEn3N7ETtNZMlxKhfl6Pec8rUNGOTBtWbK1FKhJxIFAptZyVrvVRVBimAJxJCgc3PxepxkdWWG4DVzfA==}
@@ -4374,6 +4360,18 @@ snapshots:
 
   '@esbuild/win32-x64@0.28.2':
     optional: true
+
+  '@euthyna/sdk@https://codeload.github.com/Euthyna-wallets/euthyna-sdk/tar.gz/1b925fe96c4a4ed5dac66e2e200b13e939d9d0c5(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)':
+    dependencies:
+      '@noble/curves': 2.4.0
+      near-api-js: 7.5.3
+      viem: 2.58.10(bufferutil@4.2.0)(typescript@5.9.3)(utf-8-validate@6.1.0)(zod@4.6.7)
+    transitivePeerDependencies:
+      - bufferutil
+      - mppx
+      - typescript
+      - utf-8-validate
+      - zod
 
   '@exodus/bytes@1.16.0(@noble/hashes@2.4.0)':
     optionalDependencies:

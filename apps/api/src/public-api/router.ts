@@ -962,7 +962,7 @@ export function publicApi(deps: PublicApiDependencies, options: PublicApiOptions
     const versions = deps.vaultVersions ? await deps.vaultVersions() : [];
     return context.json({ data: versions.map((version, index) => ({ number: index + 1, ...version })).reverse() });
   });
-  // The protocol registry (packages/sdk/src/protocols.ts): this server's network, or "all".
+  // The protocol registry (packages/core/src/protocols.ts): this server's network, or "all".
   app.get("/protocols", right("read"), (context) => {
     const asked = context.req.query("network");
     if (asked !== undefined && asked !== "all") throw new ApiError(400, "invalid_request", "network: all, or leave it out");

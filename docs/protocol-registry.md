@@ -3,7 +3,7 @@
 `packages/core/src/protocols.ts` lists well-known protocols a role can be given without writing its
 permissions by hand. It is data: each address was read from the protocol's own deployment page or
 repository (`source`, pinned to a commit when it is a repository) and checked on chain
-(`packages/sdk/scripts/verify-registry.ts`): code present; for an upgradeable contract, the
+(`packages/core/scripts/verify-registry.ts`): code present; for an upgradeable contract, the
 implementation and its code hash, pinned in `protocols-pinned.ts`; a NEAR account's code hash; a
 Solana program's last deployment slot; each token's decimals. `.github/workflows/registry.yml` runs
 the check every Monday and on each change: when a protocol upgrades a contract, the job fails until

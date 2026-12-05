@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { AGENT_FUNCTION_CALL_METHODS } from "./index.js";
+import { AGENT_FUNCTION_CALL_METHODS } from "@euthyna/sdk";
 
 // The signer (signer/, Rust) signs only these vault methods for an agent: the same list as the
 // function-call keys the console creates, or an agent paired through the signer loses a method.
