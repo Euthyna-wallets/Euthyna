@@ -260,6 +260,14 @@ if (mailboxRecovery) ownerActions.mailboxes = mailboxRecovery.inbound;
 ownerActions.evmFees = (chainId) => omniroles.evmFees(chainId);
 
 const publicApiNetwork = env.NEAR_ACCOUNT_PARENT.endsWith(".testnet") ? "testnet" : "mainnet";
+const publicWebhooks = new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork);
+// Owner actions' webhooks: their status is the vault's, read here where the owner actions are.
+if (env.WEBHOOK_SIGNING_SEED) {
+  setInterval(() => void publicWebhooks.announceActions(async (organizationId, id) => {
+    const action = await ownerActions.get(organizationId, id);
+    return action && { id: action.id, account_id: action.account_id, kind: action.kind, status: action.status, transactions: action.transactions, failure: action.failure };
+  }).catch((error: unknown) => console.warn(`action webhooks: ${String(error)}`)), 30_000).unref();
+}
 const publicView = <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args);
 const publicAccounts = new PrismaAccounts(
   prisma,
@@ -300,7 +308,7 @@ const app = createApp({
       },
     }, env.NEAR_ACCOUNT_PARENT),
     roles: new ChainRoles(prisma, <T,>(account: string, method: string, args: Record<string, unknown>) => near.viewFunction<T>(account, method, args)),
-    webhooks: new WebhookService(prisma, env.WEBHOOK_SIGNING_SEED ? new WebhookKeys(env.WEBHOOK_SIGNING_SEED) : null, publicApiNetwork),
+    webhooks: publicWebhooks,
     ...(noah ? { bank: new AccountBank({
         db: prisma,
         noah,

@@ -18,7 +18,12 @@ import type { ServerNetwork } from "./networks.js";
 
 /** The events this server sends today. Another type is refused at subscription. */
 export const EVENT_TYPES = [
+  "action.created",
+  "action.executed",
+  "action.expired",
+  "action.failed",
   "operation.prepared",
+  "operation.queued",
   "operation.signed",
   "operation.sent",
   "operation.confirmed",
@@ -29,6 +34,19 @@ export const EVENT_TYPES = [
   "operation.failed",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
+
+/** The owner actions' events, by the action's status. */
+const ACTION_EVENTS: Record<string, EventType> = {
+  awaiting_signatures: "action.created",
+  executed: "action.executed",
+  expired: "action.expired",
+  failed: "action.failed",
+};
+const ACTION_FINAL = new Set(["executed", "expired", "failed"]);
+const ACTION_LATE_MS = 10 * 60_000;
+
+/** What an owner action's event carries: no summary (it may name a payee), no payload. */
+export type ActionEventData = { id: string; account_id: string; kind: string; status: string; transactions: string[]; failure: string | null };
 
 /** After the first try: 10 s, 1 min, 5 min, 15 min, 30 min; then the delivery fails. */
 export const RETRY_DELAYS_MS = [10_000, 60_000, 300_000, 900_000, 1_800_000];
@@ -163,6 +181,49 @@ export class WebhookService {
       if (!(EVENT_TYPES as readonly string[]).includes(type)) continue;
       const data: OperationView = operationView(row, row.vaultAccountId ? (treasuries.get(row.vaultAccountId) ?? null) : null, this.network);
       queued += await this.emit(row.organizationId, type as EventType, data, row.updatedAt);
+    }
+    return queued;
+  }
+
+  /**
+   * Each owner action whose status changed since it was last told is told once, for the
+   * organizations with an endpoint asking for `action.*`. The status is the vault's (`view`):
+   * an action is read until it is executed, expired or failed, for `windowMs` at most. Of two
+   * servers telling the same change, the one that records it first sends it.
+   */
+  async announceActions(view: (organizationId: string, id: string) => Promise<ActionEventData | null>, windowMs = 7 * 24 * 3_600_000): Promise<number> {
+    const types = [...new Set(Object.values(ACTION_EVENTS))];
+    const organizations = [...new Set((await this.db.webhookEndpoint.findMany({ where: { disabledAt: null, events: { hasSome: types } }, select: { organizationId: true } })).map((endpoint) => endpoint.organizationId))];
+    if (!organizations.length) return 0;
+    const rows = await this.db.ownerAction.findMany({
+      where: { organizationId: { in: organizations }, createdAt: { gte: new Date(this.now().getTime() - windowMs) } },
+      orderBy: { createdAt: "desc" },
+      take: 200,
+      select: { id: true, organizationId: true, createdAt: true },
+    });
+    if (!rows.length) return 0;
+    const told = new Map(
+      (await this.db.webhookOperationState.findMany({ where: { OR: rows.map((row) => ({ organizationId: row.organizationId, opId: `action:${row.id}` })) } }))
+        .map((state) => [state.opId, state.status]),
+    );
+    let queued = 0;
+    for (const row of rows) {
+      const key = `action:${row.id}`;
+      const before = told.get(key);
+      if (before && ACTION_FINAL.has(before)) continue;
+      const action = await view(row.organizationId, row.id).catch(() => null);
+      if (!action || action.status === before) continue;
+      const type = ACTION_EVENTS[action.status];
+      // The claim: only the server that moves the recorded status sends the event.
+      const claimed = before === undefined
+        ? await this.db.webhookOperationState.create({ data: { organizationId: row.organizationId, opId: key, status: action.status } }).then(() => true, () => false)
+        : (await this.db.webhookOperationState.updateMany({ where: { organizationId: row.organizationId, opId: key, status: before }, data: { status: action.status } })).count === 1;
+      if (!claimed || !type) continue;
+      // First seen long after it was made (this pass was off): recorded, not told late.
+      if (before === undefined && this.now().getTime() - row.createdAt.getTime() > ACTION_LATE_MS) continue;
+      const data: ActionEventData = { id: action.id, account_id: action.account_id, kind: action.kind, status: action.status, transactions: action.transactions, failure: action.failure };
+      // To the endpoints that existed when the action was made, or when it changed.
+      queued += await this.emit(row.organizationId, type, data, type === "action.created" ? row.createdAt : this.now());
     }
     return queued;
   }
