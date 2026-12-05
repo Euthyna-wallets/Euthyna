@@ -23,7 +23,6 @@ import { People } from "./people.js";
 import { AgentProvisioningService } from "./agent-provisioning.js";
 import { BaseGasEstimator } from "./base-gas.js";
 import { createApp } from "./app.js";
-import { PrismaPairingStore } from "./pairings.js";
 import { createAuth } from "./auth.js";
 import { cloudflareMail, noMail } from "./email.js";
 import { Invitations } from "./invitations.js";
@@ -355,11 +354,9 @@ const app = createApp({
   auth,
   treasuries: omniroles,
   agentProvisioning,
-  registry: registryService,
   payments,
   consoleOrigin: env.CONSOLE_ORIGIN,
   nearParentAccount: env.NEAR_ACCOUNT_PARENT,
-  pairings: new PrismaPairingStore(prisma),
   omniroles,
   market,
   rob,

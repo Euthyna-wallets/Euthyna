@@ -120,24 +120,17 @@ prevents replay on chain.
 
 ## Hire an agent
 
-In the Euthyna console, give the agent a name and a role, and click **Hire
-agent**. It shows a one-time command for the machine that runs the agent:
+An agent's NEAR account comes from its name and the organization:
+`proposedAgentAccountId(name, parent, organizationId)` in `@euthyna/sdk`. Make its key here:
 
 ```bash
-sudo euthyna-signer pair EUT-7K4Q-… --api-url https://api.euthyna.ai
+sudo euthyna-signer add-agent <account> --vault <vault> --api-url https://api.euthyna.io
 ```
 
-The signer makes the key there, sends the API only the **public** key, and
-receives the agent's account, vault, role and API key. Nothing is copied by
-hand; the API key is never shown. The code works once, for 10 minutes. The
-console then creates the agent's NEAR account and checks its key on chain.
-
-Not installed on that machine yet? The console's second command installs, then
-pairs:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/joindefi/euthyna-signer/main/install.sh | sudo sh -s -- pair EUT-… --api-url https://…
-```
+It prints the **public** key. Hire the agent with it (`POST /v1/accounts/{account_id}/agents`,
+`{ "name", "role", "public_key" }`) and paste the `agent_key` the API answers when the signer
+asks for it (or later: `sudo euthyna-signer set-api <account> --api-url …`). The private key
+never leaves this machine.
 
 Then plug the agent into the AI. The config holds no secret: the MCP server
 finds the socket and reads the vault, role and network from the signer.

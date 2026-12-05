@@ -27,11 +27,9 @@ import { AgentRelayError, type AgentRelay } from "./agent-relay.js";
 import { OperationNotFoundError, type NearClient } from "./near.js";
 import { MemoryQuota, type Quota } from "./quota.js";
 import { QuotaRateLimiter, type RateLimiter } from "./rate-limit.js";
-import { RegistryError, type RegistryService } from "./registry-db.js";
 import { PaymentError, type PaymentService } from "./payments.js";
 import { routeLabel, rpcUsage, withOrigin } from "./rpc-usage.js";
 import type { AgentGasKeeper } from "./agent-gas.js";
-import { PAIRING_TTL_MS, newPairingCode, pairingCodeHash, type PairingRecord, type PairingStore } from "./pairings.js";
 import { agentCallSchema, nearTransactionSchema, operationIdBytes, submitSchema, vaultRequest } from "./public-api/agent-call.js";
 import { fromCloudflare } from "./cloudflare.js";
 import { PeopleError, type People } from "./people.js";
@@ -39,13 +37,6 @@ import type { Invitations } from "./invitations.js";
 import { ApiError, errorResponse } from "./public-api/errors.js";
 import { operationStatus } from "./public-api/operations.js";
 import { body as contractBody, createKeySchema, keyView, publicApi, type PublicApiDependencies } from "./public-api/router.js";
-
-const requestSchema = z.object({
-  vaultAccountId: z.string().min(2),
-  opId: z.array(z.number().int().min(0).max(255)).length(32),
-});
-
-const cancellationSchema = requestSchema;
 
 const createAgentSchema = z.object({
   name: z.string().min(1).max(80),
@@ -59,35 +50,10 @@ const createAgentSchema = z.object({
 
 const agentIdSchema = z.object({ id: z.string().uuid() });
 
-const agentRoleSchema = z.string().regex(/^[a-z0-9_-]{1,32}$/, "role: lowercase letters, digits, - or _, up to 32 characters");
-const createPairingSchema = z.object({
-  name: z.string().min(1).max(80),
-  role: agentRoleSchema,
-  vaultAccountId: z.string().min(2).max(64),
-});
-const redeemPairingSchema = z.object({
-  code: z.string().min(10).max(64),
-  publicKey: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{43,44}$/),
-  sealedPublicKey: z.string().regex(/^ed25519:[1-9A-HJ-NP-Za-km-z]{43,44}$/).optional(),
-  hostname: z.string().max(64).transform((value) => value.replace(/[^\w.-]/g, "").slice(0, 64)).default(""),
-});
-
 const addressSchema = z
   .string()
   .regex(/^0x[0-9a-fA-F]{40}$/)
   .transform((value) => value as `0x${string}`);
-
-const supplierSchema = z.object({
-  name: z.string().min(1).max(120),
-  contact: z.string().max(200).optional(),
-  chainId: z.number().int().positive().default(BASE_CHAIN_ID),
-  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
-});
-
-const walletSchema = z.object({
-  chainId: z.number().int().positive().default(BASE_CHAIN_ID),
-  address: z.string().regex(/^0x[0-9a-fA-F]{40}$/),
-});
 
 const paymentGasQuoteSchema = z.object({
   token: addressSchema,
@@ -121,11 +87,9 @@ export interface AppDependencies {
   auth: AuthGateway;
   agentProvisioning: AgentProvisioningService;
   treasuries: TreasuryLookup;
-  registry: RegistryService;
   payments: PaymentService;
   consoleOrigin: string;
   nearParentAccount: string;
-  pairings: PairingStore;
   /** The people of an organization, added by wallet (Settings). */
   people?: Pick<People, "list" | "add" | "setRole" | "remove"> | undefined;
   /** Invitations by email to the organization's console (Members). */
@@ -335,11 +299,9 @@ export function createApp({
   auth,
   agentProvisioning,
   treasuries,
-  registry: registryService,
   payments,
   consoleOrigin,
   nearParentAccount,
-  pairings,
   people,
   invitations,
   omniroles,
@@ -376,7 +338,6 @@ export function createApp({
   const agentLimiter = limiter("agent", 120, 60_000);
   const consoleLimiter = limiter("console", 600, 60_000);
   const agentProvisionLimiter = limiter("agent-provision", 10, 60 * 60_000);
-  const pairingLimiter = limiter("pairing", 20, 60_000);
   const networkId = nearParentAccount.endsWith(".testnet") ? "testnet" : "mainnet";
 
   /** Active agents this member hired that hold no voted role yet; null when the vault cannot be read. */
@@ -404,13 +365,12 @@ export function createApp({
     if (pending === null) {
       return { status: 503, body: { error: "roles_unavailable", message: "Could not read the vault's roles; try again." } };
     }
-    const open = await pairings.countOpen(identity.organizationId, identity.userId, new Date());
-    if (pending + open >= MAX_PENDING_HIRES_PER_MEMBER) {
+    if (pending >= MAX_PENDING_HIRES_PER_MEMBER) {
       return {
         status: 409,
         body: {
           error: "too_many_pending_hires",
-          message: `You already have ${pending + open} hired agents without a voted role (limit ${MAX_PENDING_HIRES_PER_MEMBER}). Give them a role or revoke some first.`,
+          message: `You already have ${pending} hired agents without a voted role (limit ${MAX_PENDING_HIRES_PER_MEMBER}). Give them a role or revoke some first.`,
           limit: MAX_PENDING_HIRES_PER_MEMBER,
         },
       };
@@ -418,21 +378,6 @@ export function createApp({
     return null;
   }
 
-  function pairingView(pairing: PairingRecord) {
-    const status = pairing.agentId ? "paired" : pairing.redeemedAt ? "pairing" : pairing.expiresAt <= new Date() ? "expired" : "waiting";
-    return {
-      pairingId: pairing.id,
-      status,
-      name: pairing.name,
-      role: pairing.role,
-      accountId: pairing.nearAccountId,
-      vaultAccountId: pairing.vaultAccountId,
-      expiresAt: pairing.expiresAt.toISOString(),
-      agentId: pairing.agentId,
-      publicKey: pairing.publicKey,
-      hostname: pairing.hostname,
-    };
-  }
   // The market is public: any origin, no cookies. Everything else: the console only.
   const publicCors = cors({ origin: "*", allowHeaders: ["content-type", "x-payment", "authorization"], allowMethods: ["GET", "POST", "OPTIONS"], exposeHeaders: ["x-payment-response"] });
   const consoleCors = cors({
@@ -481,47 +426,6 @@ export function createApp({
     }
   });
 
-  app.post("/v1/emergency/cancel", requireConsole(auth, consoleLimiter), async (context) => {
-    const consoleIdentity = context.get("console");
-    const input = await parseJson(context, cancellationSchema);
-    const opIdHex = Buffer.from(input.opId).toString("hex");
-    await auth.recordAudit({
-      organizationId: consoleIdentity.organizationId,
-      actorType: "console",
-      actorId: consoleIdentity.userId,
-      action: "emergency.cancel.requested",
-      targetType: "operation",
-      targetId: opIdHex,
-      metadata: { vaultAccountId: input.vaultAccountId },
-    });
-    const operation = await near.getOperation(input.vaultAccountId, input.opId);
-    if (operation.state !== "PossiblySigned") {
-      await auth.recordAudit({
-        organizationId: consoleIdentity.organizationId,
-        actorType: "console",
-        actorId: consoleIdentity.userId,
-        action: "emergency.cancel.rejected",
-        targetType: "operation",
-        targetId: opIdHex,
-        metadata: { state: operation.state },
-      });
-      return context.json({ error: "not_possibly_signed", state: operation.state }, 409);
-    }
-    const nearTransactionHash = await near.cancelNonce(
-      input.vaultAccountId,
-      input.opId,
-    );
-    await auth.recordAudit({
-      organizationId: consoleIdentity.organizationId,
-      actorType: "console",
-      actorId: consoleIdentity.userId,
-      action: "emergency.cancel.submitted",
-      targetType: "operation",
-      targetId: opIdHex,
-      metadata: { nearTransactionHash },
-    });
-    return context.json({ nearTransactionHash, opId: input.opId });
-  });
 
   // `/v1/operations` serves agents (x-api-key, the SDK) and integrators (Bearer, the public API):
   // an integrator's request goes to the public API before any agent route sees it.
@@ -708,57 +612,9 @@ export function createApp({
     return context.json(await agentOperation(agent.organizationId, agent, context.req.param("operation_id") ?? ""));
   });
 
-  app.get("/v1/console/registry", requireConsole(auth, consoleLimiter), async (context) => {
-    const consoleIdentity = context.get("console");
-    return context.json(await registryService.list(consoleIdentity.organizationId));
-  });
 
-  app.post("/v1/console/suppliers", requireConsole(auth, consoleLimiter), async (context) => {
-    const consoleIdentity = context.get("console");
-    const input = await parseJson(context, supplierSchema);
-    const change = await registryService.requestSupplier(consoleIdentity.organizationId, consoleIdentity.userId, input);
-    await auth.recordAudit({
-      organizationId: consoleIdentity.organizationId,
-      actorType: "console",
-      actorId: consoleIdentity.userId,
-      action: "registry.supplier.requested",
-      targetType: "registry_change",
-      targetId: change.id,
-    });
-    return context.json(change, 202);
-  });
 
-  app.post("/v1/console/suppliers/:id/wallets", requireConsole(auth, consoleLimiter), async (context) => {
-    const consoleIdentity = context.get("console");
-    const id = z.string().uuid().parse(context.req.param("id"));
-    const input = await parseJson(context, walletSchema);
-    const change = await registryService.requestWallet(consoleIdentity.organizationId, consoleIdentity.userId, {
-      supplierId: id,
-      ...input,
-    });
-    return context.json(change, 202);
-  });
 
-  app.post("/v1/console/registry-changes/:id/decision", requireConsole(auth, consoleLimiter), async (context) => {
-    const consoleIdentity = context.get("console");
-    const id = z.string().uuid().parse(context.req.param("id"));
-    const input = await parseJson(context, z.object({ decision: z.enum(["approve", "reject"]) }));
-    const result = await registryService.decideChange(
-      consoleIdentity.organizationId,
-      consoleIdentity.userId,
-      id,
-      input.decision,
-    );
-    await auth.recordAudit({
-      organizationId: consoleIdentity.organizationId,
-      actorType: "console",
-      actorId: consoleIdentity.userId,
-      action: `registry.${input.decision}`,
-      targetType: "registry_change",
-      targetId: id,
-    });
-    return context.json(result);
-  });
 
   /** The NEAR account an agent of this name will get: euthyna-signer creates its key for it before hiring. */
   /** The agent if this console user may manage it, else an HTTP error. */
@@ -770,111 +626,8 @@ export function createApp({
     return agent;
   }
 
-  // Pairing: the console makes a one-time code, `euthyna-signer pair <code>` redeems it
-  // with the agent's public key and receives the API key. Nothing is copied by hand.
-  app.post("/v1/console/agents/pairings", requireConsole(auth, consoleLimiter), async (context) => {
-    const consoleIdentity = context.get("console");
-    const input = await parseJson(context, createPairingSchema);
-    const refusal = await hiringRefusal(consoleIdentity);
-    if (refusal) return context.json(refusal.body, refusal.status);
-    let nearAccountId: string;
-    try {
-      nearAccountId = proposedAgentAccountId(input.name, nearParentAccount, consoleIdentity.organizationId);
-    } catch (error) {
-      return context.json({ error: "invalid_agent_name", message: error instanceof Error ? error.message : String(error) }, 422);
-    }
-    const taken = (await auth.listAgents(consoleIdentity.organizationId)).some((agent) => agent.nearAccountId === nearAccountId);
-    if (taken) {
-      return context.json({ error: "agent_name_taken", message: `An agent already uses ${nearAccountId}: pick another name.` }, 409);
-    }
-    const code = newPairingCode();
-    const pairing = await pairings.create({
-      organizationId: consoleIdentity.organizationId,
-      createdByUserId: consoleIdentity.userId,
-      name: input.name,
-      role: input.role,
-      nearAccountId,
-      vaultAccountId: input.vaultAccountId,
-      mpcPath: `agents/${input.role}/base`,
-      codeHash: pairingCodeHash(code),
-      expiresAt: new Date(Date.now() + PAIRING_TTL_MS),
-    });
-    await auth.recordAudit({
-      organizationId: consoleIdentity.organizationId,
-      actorType: "console",
-      actorId: consoleIdentity.userId,
-      action: "agent.pairing_created",
-      targetType: "agent_pairing",
-      targetId: pairing.id,
-      metadata: { nearAccountId, role: input.role },
-    });
-    // The code is shown once, here; only its hash is kept.
-    return context.json({ ...pairingView(pairing), code }, 201);
-  });
 
-  app.get("/v1/console/agents/pairings/:id", requireConsole(auth, consoleLimiter), async (context) => {
-    const consoleIdentity = context.get("console");
-    const id = z.string().uuid().safeParse(context.req.param("id"));
-    if (!id.success) return context.json({ error: "pairing_not_found" }, 404);
-    const pairing = await pairings.get(consoleIdentity.organizationId, id.data);
-    if (!pairing) return context.json({ error: "pairing_not_found" }, 404);
-    if (!isAdmin(consoleIdentity) && pairing.createdByUserId !== consoleIdentity.userId) {
-      return context.json({ error: "pairing_not_found" }, 404);
-    }
-    return context.json(pairingView(pairing));
-  });
 
-  app.post("/v1/agents/pair", async (context) => {
-    const caller = context.req.header("x-forwarded-for")?.split(",")[0]?.trim() || "direct";
-    if (!(await pairingLimiter.allow(`pair:${caller}`)) || !(await pairingLimiter.allow("pair:all"))) {
-      return context.json({ error: "rate_limited" }, 429);
-    }
-    const input = await parseJson(context, redeemPairingSchema);
-    const unusable = { error: "pairing_invalid", message: "This pairing code is unknown, already used or expired. Get a new one in the console." };
-    const now = new Date();
-    const pairing = await pairings.findOpen(pairingCodeHash(input.code), now);
-    if (!pairing) return context.json(unusable, 404);
-    const currentTreasury = await treasuries.activeTreasury(pairing.organizationId);
-    if (!currentTreasury || currentTreasury.status !== "active") {
-      return context.json({ error: "treasury_not_active", message: "The company treasury is not active yet." }, 409);
-    }
-    // Single use: of two signers racing with the same code, only one gets past this.
-    if (!(await pairings.claim(pairing.id, input.publicKey, input.hostname, now))) return context.json(unusable, 404);
-    let created;
-    try {
-      created = await auth.createAgent({
-        organizationId: pairing.organizationId,
-        name: pairing.name,
-        role: pairing.role,
-        nearAccountId: pairing.nearAccountId,
-        nearPublicKey: input.publicKey,
-        nearSealedPublicKey: input.sealedPublicKey && input.sealedPublicKey !== input.publicKey ? input.sealedPublicKey : null,
-        vaultAccountId: pairing.vaultAccountId,
-        mpcPath: pairing.mpcPath,
-        createdByUserId: pairing.createdByUserId,
-      });
-    } catch {
-      return context.json({ error: "agent_not_created", message: `Could not hire ${pairing.nearAccountId}; is the name already used? Get a new code with another name.` }, 409);
-    }
-    await pairings.attachAgent(pairing.id, created.agent.id);
-    await auth.recordAudit({
-      organizationId: pairing.organizationId,
-      actorType: "console",
-      actorId: pairing.createdByUserId,
-      action: "agent.created",
-      targetType: "agent",
-      targetId: created.agent.id,
-      metadata: { nearAccountId: created.agent.nearAccountId, role: created.agent.role, via: "pairing", hostname: input.hostname },
-    });
-    return context.json({
-      agentId: created.agent.id,
-      accountId: created.agent.nearAccountId,
-      vaultAccountId: created.agent.vaultAccountId,
-      networkId,
-      role: created.agent.role,
-      apiKey: created.apiKey,
-    }, 201);
-  });
 
   app.get("/v1/console/agents/proposed-account", requireConsole(auth, consoleLimiter), async (context) => {
     const consoleIdentity = context.get("console");
@@ -1248,9 +1001,6 @@ export function createApp({
       return context.json({ error: error.code, message: error.message }, error.status);
     }
     if (error instanceof AgentProvisioningError) {
-      return context.json({ error: error.code, message: error.message }, error.status);
-    }
-    if (error instanceof RegistryError) {
       return context.json({ error: error.code, message: error.message }, error.status);
     }
     if (error instanceof PaymentError) {

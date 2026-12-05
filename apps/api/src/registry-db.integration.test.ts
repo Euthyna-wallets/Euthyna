@@ -31,36 +31,17 @@ describe.skipIf(!databaseUrl)("RegistryService against PostgreSQL", () => {
     await prisma.$disconnect();
   });
 
-  it("stage chaque écriture, refuse l'auto-approbation et ne versionne qu'à l'accord", async () => {
-    const supplierChange = await service.requestSupplier(organizationId, "author", {
-      name: "Data Provider",
-      chainId: 84532,
-      address: "0x1111111111111111111111111111111111111111",
+  it("reads the active supplier wallets of one organization only", async () => {
+    const supplier = await prisma.supplier.create({ data: { organizationId, name: "ACME Supplies" } });
+    await prisma.supplierWallet.createMany({
+      data: [
+        { organizationId, supplierId: supplier.id, chainId: 84532, address: "0x1111111111111111111111111111111111111111" },
+        { organizationId, supplierId: supplier.id, chainId: 84532, address: "0x2222222222222222222222222222222222222222", active: false },
+      ],
     });
-    await expect(
-      service.decideChange(organizationId, "author", supplierChange.id, "approve"),
-    ).rejects.toMatchObject({ code: "four_eyes_self_approval" });
-    expect(await service.version(organizationId)).toBe(0);
-    await service.decideChange(organizationId, "reviewer", supplierChange.id, "approve");
-    expect(await service.version(organizationId)).toBe(1);
-    const supplier = await prisma.supplier.findFirstOrThrow({ where: { organizationId } });
-
-    const walletChange = await service.requestWallet(organizationId, "author", {
-      supplierId: supplier.id,
-      chainId: 84532,
-      address: "0x2222222222222222222222222222222222222222",
-    });
-    await expect(
-      service.decideChange(organizationId, "author", walletChange.id, "approve"),
-    ).rejects.toMatchObject({ code: "four_eyes_self_approval" });
-    await service.decideChange(organizationId, "reviewer", walletChange.id, "approve");
-    expect(await service.version(organizationId)).toBe(2);
-
-    const wallets = await service.activeSupplierWallets(organizationId, 84532);
-    expect(wallets).toHaveLength(2);
-
-    const other = await service.list(otherOrganizationId);
-    expect(other.suppliers).toEqual([]);
-    expect(other.version).toBe(0);
+    expect(await service.activeSupplierWallets(organizationId, 84532)).toEqual([
+      { id: supplier.id, name: "ACME Supplies", address: "0x1111111111111111111111111111111111111111" },
+    ]);
+    expect(await service.activeSupplierWallets(otherOrganizationId, 84532)).toEqual([]);
   });
 });
