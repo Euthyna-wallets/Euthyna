@@ -36,7 +36,7 @@ import { OmniRolesError, OmniRolesService } from "./omniroles.js";
 import { ownerTransactionView, typedDataView } from "./owner-transactions.js";
 import { ApiError } from "./public-api/errors.js";
 import { describeDaoTransactions } from "@euthyna/sdk/roles";
-import { esploraApi } from "./bitcoin.js";
+import { esploraApis } from "./bitcoin.js";
 import { BASE_PROFILE, ETHEREUM_CHAIN_ID } from "./evm-chains.js";
 import { vaultNotices } from "./vault-notices.js";
 import { chequeChain, finalTransaction, NearChequeRelayer, storageRegistered } from "./market/near-market.js";
@@ -342,7 +342,7 @@ const app = createApp({
       });
       return chain === "typed-data" ? await Promise.all(list.map(typedDataView)) : list.map((item) => ownerTransactionView(chain, item));
     },
-    bitcoin: esploraApi(env.BITCOIN_API_URL),
+    bitcoin: esploraApis(env.BITCOIN_API_URL.split(",").map((url) => url.trim())),
     async vaultView<T>(vault: string, method: string, args: Record<string, unknown>) {
       return await near.viewFunction<T>(vault, method, args).catch((error: unknown) => {
         if (/MethodNotFound|MethodResolveError/.test(String(error))) return null;

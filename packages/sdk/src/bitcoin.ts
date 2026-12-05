@@ -63,6 +63,33 @@ export function esploraApi(base: string, fetcher: typeof fetch = fetch): Bitcoin
   };
 }
 
+/**
+ * Several Esplora APIs of one network, in order: each call goes to the first, and to the next
+ * only when one cannot be read (out of reach, a timeout, an answer it cannot give). A transaction
+ * is the same whichever node relays it.
+ */
+export function esploraApis(bases: string[], fetcher: typeof fetch = fetch): BitcoinApi {
+  if (!bases.length) throw new Error("no Bitcoin API");
+  const apis = bases.map((base) => esploraApi(base, fetcher));
+  const first = async <T>(call: (api: BitcoinApi) => Promise<T>): Promise<T> => {
+    let failure: unknown;
+    for (const api of apis) {
+      try {
+        return await call(api);
+      } catch (error) {
+        failure = error;
+      }
+    }
+    throw failure;
+  };
+  return {
+    utxos: (address) => first((api) => api.utxos(address)),
+    feeRate: () => first((api) => api.feeRate()),
+    broadcast: (rawHex) => first((api) => api.broadcast(rawHex)),
+    status: (txid) => first((api) => api.status(txid)),
+  };
+}
+
 /** Virtual size of a transaction spending `inputs` native SegWit coins to these output scripts (hex). */
 export function virtualSize(inputs: number, outputScripts: string[]): number {
   // 10.5 for the envelope, 68 for each P2WPKH input with its witness, 9 plus its script for each output.
