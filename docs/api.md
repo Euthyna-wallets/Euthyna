@@ -237,7 +237,7 @@ the EIP-712 message itself from the published type strings, so it can only sign 
 - the amount (a CoW order's sell amount plus its fee) is charged to the token's budget when the
   vault signs: nothing on NEAR sees an order filled or an approval used.
 
-The signature is `r ‖ s ‖ v` with `s` in the lower half (`get_typed_data_operation`). The
+The signature is `r ‖ s ‖ v` with `s` in the lower half (`get_agent_operation`, tagged `TypedData`). The
 digests are checked against viem's `hashTypedData`. Agent keys made before version 22 name the
 per-chain methods it replaced: they are flagged `outdated`, the agent is paired again.
 

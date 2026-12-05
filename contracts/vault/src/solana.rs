@@ -371,19 +371,8 @@ impl Vault {
         permissions_of(&role)
     }
 
-    pub fn get_solana_operation(&self, op_id: OperationId) -> Option<SolanaOperation> {
+    pub(crate) fn get_solana_operation(&self, op_id: OperationId) -> Option<SolanaOperation> {
         read(&key(KEY_OPERATION, &op_id))
-    }
-
-    /// The Solana operation an agent started with this reference, if any.
-    pub fn get_solana_operation_by_reference(
-        &self,
-        role: String,
-        reference: String,
-    ) -> Option<SolanaOperation> {
-        self.references
-            .get(&ReferenceKey { role, reference })
-            .and_then(|op_id| read(&key(KEY_OPERATION, op_id)))
     }
 
     /// DAO only: derive the company's Solana address (MPC ed25519 domain).

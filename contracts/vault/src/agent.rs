@@ -44,6 +44,31 @@ pub struct AgentCheck {
     pub reason: Option<String>,
 }
 
+/// An agent's operation, by chain: what `execute` (or `prepare`, for EVM) started.
+// A view's answer, made once and serialized: its size does not matter.
+#[allow(clippy::large_enum_variant)]
+#[near(serializers = [json])]
+#[derive(Clone)]
+pub enum AgentOperation {
+    Evm(Operation),
+    #[cfg(feature = "near")]
+    Near(near_tokens::NearOperation),
+    #[cfg(feature = "near")]
+    NearCall(near_calls::NearCallOperation),
+    #[cfg(feature = "solana")]
+    Solana(solana::SolanaOperation),
+    #[cfg(feature = "solana")]
+    SolanaProgram(solana_programs::SolanaProgramOperation),
+    #[cfg(feature = "hyperliquid")]
+    Hyperliquid(hyperliquid_roles::HyperliquidOperation),
+    #[cfg(feature = "typed")]
+    TypedData(typed_roles::TypedDataOperation),
+    #[cfg(feature = "bitcoin")]
+    Bitcoin(bitcoin_roles::BitcoinOperation),
+    #[cfg(feature = "bank")]
+    Bank(bank::BankPayout),
+}
+
 impl AgentCheck {
     fn of(allowed: bool, reason: Option<String>) -> Self {
         Self { allowed, reason }
@@ -52,6 +77,61 @@ impl AgentCheck {
 
 #[near]
 impl Vault {
+    /// An agent's operation, whatever its chain.
+    pub fn get_agent_operation(&self, op_id: OperationId) -> Option<AgentOperation> {
+        if let Some(operation) = self.operations.get(&op_id) {
+            return Some(AgentOperation::Evm(operation.clone()));
+        }
+        #[cfg(feature = "near")]
+        if let Some(operation) = self.get_near_operation(op_id) {
+            return Some(AgentOperation::Near(operation));
+        }
+        #[cfg(feature = "near")]
+        if let Some(operation) = self.get_near_call(op_id) {
+            return Some(AgentOperation::NearCall(operation));
+        }
+        #[cfg(feature = "solana")]
+        if let Some(operation) = self.get_solana_operation(op_id) {
+            return Some(AgentOperation::Solana(operation));
+        }
+        #[cfg(feature = "solana")]
+        if let Some(operation) = self.get_solana_program_operation(op_id) {
+            return Some(AgentOperation::SolanaProgram(operation));
+        }
+        #[cfg(feature = "hyperliquid")]
+        if let Some(operation) = self.get_hyperliquid_operation(op_id) {
+            return Some(AgentOperation::Hyperliquid(operation));
+        }
+        #[cfg(feature = "typed")]
+        if let Some(operation) = self.get_typed_data_operation(op_id) {
+            return Some(AgentOperation::TypedData(operation));
+        }
+        #[cfg(feature = "bitcoin")]
+        if let Some(operation) = self.get_bitcoin_operation(op_id) {
+            return Some(AgentOperation::Bitcoin(operation));
+        }
+        #[cfg(feature = "bank")]
+        if let Some(payout) = self.get_bank_payout(op_id) {
+            return Some(AgentOperation::Bank(payout));
+        }
+        None
+    }
+
+    /// The operation an agent started in `role` with this reference. A euro payout whose transfer
+    /// is queued is the payout, not its transfer.
+    pub fn get_agent_operation_by_reference(
+        &self,
+        role: String,
+        reference: String,
+    ) -> Option<AgentOperation> {
+        #[cfg(feature = "bank")]
+        if let Some(payout) = self.get_bank_payout_by_reference(role.clone(), reference.clone()) {
+            return Some(AgentOperation::Bank(payout));
+        }
+        let op_id = *self.references.get(&ReferenceKey { role, reference })?;
+        self.get_agent_operation(op_id)
+    }
+
     /// Whether `member` may have `request` executed in `role` now. Nothing is reserved.
     pub fn check(&self, role: String, member: AccountId, request: AgentRequest) -> AgentCheck {
         match request {
@@ -218,5 +298,29 @@ mod tests {
             None,
         );
         vault.release_unconfirmed([7; 32]);
+    }
+
+    #[test]
+    fn an_unknown_operation_or_reference_is_nothing() {
+        testing_env!(VMContextBuilder::new().build());
+        let vault = Vault::new(
+            "acme".into(),
+            "owner.testnet".parse().unwrap(),
+            "mpc.testnet".parse().unwrap(),
+            1,
+            1,
+            1_000_000_000,
+            10,
+            100,
+            vec!["council.testnet".parse().unwrap()],
+            None,
+            None,
+        );
+        assert!(vault.get_agent_operation([7; 32]).is_none());
+        assert!(
+            vault
+                .get_agent_operation_by_reference("ops".into(), "inv-1".into())
+                .is_none()
+        );
     }
 }

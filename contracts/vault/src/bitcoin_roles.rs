@@ -140,23 +140,13 @@ impl Vault {
         permissions_of(&role)
     }
 
-    pub fn get_bitcoin_operation(&self, op_id: OperationId) -> Option<BitcoinOperation> {
+    pub(crate) fn get_bitcoin_operation(&self, op_id: OperationId) -> Option<BitcoinOperation> {
         operation(&op_id)
     }
 
     /// The agent's payment a Bitcoin transaction belongs to; nothing for the owners' own.
     pub fn get_bitcoin_operation_by_sequence(&self, sequence: u64) -> Option<BitcoinOperation> {
         of_sequence(sequence)
-    }
-
-    pub fn get_bitcoin_operation_by_reference(
-        &self,
-        role: String,
-        reference: String,
-    ) -> Option<BitcoinOperation> {
-        self.references
-            .get(&ReferenceKey { role, reference })
-            .and_then(operation)
     }
 
     /// Dry run: would `execute_bitcoin` accept this from `member`?
@@ -464,7 +454,11 @@ mod tests {
         assert_eq!(tx.expires_at_ns.0, 10 + HOLD_TTL_NS);
         assert_eq!(balance(&v), 200_000 - 102_000);
         let op = v
-            .get_bitcoin_operation_by_reference("btc".into(), "inv-1".into())
+            .get_agent_operation_by_reference("btc".into(), "inv-1".into())
+            .and_then(|op| match op {
+                crate::agent::AgentOperation::Bitcoin(op) => Some(op),
+                _ => None,
+            })
             .unwrap();
         assert_eq!((op.sequence, op.consumption.amount.0), (1, 102_000));
         assert_eq!(v.get_bitcoin_operation(op.op_id).unwrap().member, AGENT);
@@ -618,7 +612,11 @@ mod tests {
             crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
         ));
         let op = v
-            .get_bitcoin_operation_by_reference("btc".into(), "inv-1".into())
+            .get_agent_operation_by_reference("btc".into(), "inv-1".into())
+            .and_then(|op| match op {
+                crate::agent::AgentOperation::Bitcoin(op) => Some(op),
+                _ => None,
+            })
             .unwrap();
         let hold = v.get_held_operation(op.op_id).unwrap();
         assert_eq!(
@@ -655,7 +653,11 @@ mod tests {
             crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
         ));
         let op = v
-            .get_bitcoin_operation_by_reference("btc".into(), "inv-1".into())
+            .get_agent_operation_by_reference("btc".into(), "inv-1".into())
+            .and_then(|op| match op {
+                crate::agent::AgentOperation::Bitcoin(op) => Some(op),
+                _ => None,
+            })
             .unwrap();
         // Held: it has no end yet, so it is not forgotten however old.
         context("anyone.testnet", 10 + 2 * PURGE_AFTER_NS);
@@ -687,7 +689,11 @@ mod tests {
             crate::agent::AgentRequest::Bitcoin(payment("inv-1")),
         ));
         let op = v
-            .get_bitcoin_operation_by_reference("btc".into(), "inv-1".into())
+            .get_agent_operation_by_reference("btc".into(), "inv-1".into())
+            .and_then(|op| match op {
+                crate::agent::AgentOperation::Bitcoin(op) => Some(op),
+                _ => None,
+            })
             .unwrap();
         let end = 10 + HOLD_TTL_NS + PURGE_AFTER_NS;
         context("anyone.testnet", end - 1);

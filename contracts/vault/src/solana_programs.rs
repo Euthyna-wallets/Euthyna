@@ -453,7 +453,7 @@ impl Vault {
         permissions_of(&role)
     }
 
-    pub fn get_solana_program_operation(
+    pub(crate) fn get_solana_program_operation(
         &self,
         op_id: OperationId,
     ) -> Option<SolanaProgramOperation> {

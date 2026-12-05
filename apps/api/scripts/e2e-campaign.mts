@@ -441,7 +441,7 @@ Object.assign(steps, {
       const logged = outcome.receipts_outcome.flatMap((receipt) => receipt.outcome.logs).map((log) => /^OMNIROLES_TYPED_DATA_OPERATION:([0-9a-f]{64})$/.exec(log)?.[1]).find(Boolean);
       check(logged, "no operation logged");
       const opId = Array.from(Buffer.from(logged, "hex"));
-      const signed = await until("signature", () => view<{ signature: { r: number[]; s: number[]; v: number } | null }>("get_typed_data_operation", { op_id: opId }), (now) => Boolean(now.signature), 180);
+      const signed = await until("signature", () => view<{ TypedData: { signature: { r: number[]; s: number[]; v: number } | null } }>("get_agent_operation", { op_id: opId }).then((found) => found.TypedData), (now) => Boolean(now.signature), 180);
       const sig = signed.signature!;
       const hex = `0x${Buffer.from([...sig.r, ...sig.s, sig.v]).toString("hex")}` as `0x${string}`;
       const signer = await recoverTypedDataAddress({ ...typed, signature: hex } as never);
@@ -555,7 +555,7 @@ Object.assign(steps, {
         const response = await fetch(NEAR_RPC, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: { request_type: "call_function", finality: "optimistic", account_id: state.vault, method_name: method, args_base64: Buffer.from(JSON.stringify(args)).toString("base64") } }) });
         return JSON.parse(Buffer.from(((await response.json()) as { result: { result: number[] } }).result.result).toString()) as T;
       };
-      const signed = await until("signature after the delay", () => view<{ signature: { r: number[]; s: number[]; v: number } | null }>("get_typed_data_operation", { op_id: opId }), (op) => Boolean(op.signature), 420);
+      const signed = await until("signature after the delay", () => view<{ TypedData: { signature: { r: number[]; s: number[]; v: number } | null } }>("get_agent_operation", { op_id: opId }).then((found) => found.TypedData), (op) => Boolean(op.signature), 420);
       const sig = signed.signature!;
       const signer = await recoverTypedDataAddress({ ...typed, signature: `0x${Buffer.from([...sig.r, ...sig.s, sig.v]).toString("hex")}` } as never);
       const seconds = Math.round((Date.now() - started) / 1000);

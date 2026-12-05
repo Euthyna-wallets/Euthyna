@@ -740,7 +740,10 @@ impl Vault {
         app_data_of(&role)
     }
 
-    pub fn get_typed_data_operation(&self, op_id: OperationId) -> Option<TypedDataOperation> {
+    pub(crate) fn get_typed_data_operation(
+        &self,
+        op_id: OperationId,
+    ) -> Option<TypedDataOperation> {
         read(&key(KEY_OPERATION, &op_id))
     }
 

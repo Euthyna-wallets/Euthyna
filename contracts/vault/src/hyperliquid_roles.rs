@@ -312,7 +312,10 @@ impl Vault {
         permission_of(&role)
     }
 
-    pub fn get_hyperliquid_operation(&self, op_id: OperationId) -> Option<HyperliquidOperation> {
+    pub(crate) fn get_hyperliquid_operation(
+        &self,
+        op_id: OperationId,
+    ) -> Option<HyperliquidOperation> {
         read(&key(KEY_OPERATION, &op_id))
     }
 

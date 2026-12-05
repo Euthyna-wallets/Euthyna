@@ -548,7 +548,7 @@ export class OwnerActions {
     const live = await this.chain.view<Array<{ op_id: number[] }>>(vault, "get_live_typed_data", { member }, "optimistic").catch(() => []);
     const chains = new Set<number>();
     for (const item of live) {
-      const op = await this.chain.view<{ intent: Record<string, { chain_id?: number }> } | null>(vault, "get_typed_data_operation", { op_id: item.op_id }, "optimistic").catch(() => null);
+      const op = (await this.chain.view<{ TypedData?: { intent: Record<string, { chain_id?: number }> } } | null>(vault, "get_agent_operation", { op_id: item.op_id }, "optimistic").catch(() => null))?.TypedData;
       const chainId = op ? Object.values(op.intent)[0]?.chain_id : undefined;
       if (chainId) chains.add(chainId);
     }
