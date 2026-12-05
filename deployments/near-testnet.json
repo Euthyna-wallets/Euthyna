@@ -423,6 +423,18 @@
     "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), every feature, ABI not embedded (contracts/res/vault_abi.json)",
     "changes": ["SetEvmSettlement and get_evm_settlement: how the vault settles on an EVM chain is a rule of its owners, then a built-in table", "built-in: Abstract and HyperEVM added, Finalized on Polygon Amoy", "chains and protocols are build features (all on)", "views dao_queue and evm_address_from_public_key removed"]
   },
+  "vault_v22": {
+    "observed_at": "2026-12-05T04:30:00Z",
+    "nomos": "euthyna-accounts.testnet",
+    "version_code_hash": "ExM8onEMEDyqEZySYvANTS9RiNVbEopv2SE4U4yLeXG2",
+    "version": 22,
+    "wasm_size": 1214547,
+    "sha256_hex": "cf55a40b930a70b00a5befaf63d8cf7caa210afa5a509f306e3449305631a7d7",
+    "source_commit": "7fbfa7cc205372c5867dc8e7a1bf658a321fed80",
+    "publish_tx": "BSBCS4oR1PdYZgPud8NkoJx9xAZsamtnX9zkN5iQR6bN",
+    "built_with": "build-reproducible.sh in sourcescan/cargo-near:0.23.0-rust-1.100.0 (pinned digest), every feature, ABI not embedded (contracts/res/vault_abi.json)",
+    "changes": ["agents: execute(role, request) and check(role, member, request) replace the per-chain execute_*/check_* methods, sign_typed_data and request_bank_payout", "release_unconfirmed covers every chain; settle_solana settles transfers and program calls", "178 exports (197)"]
+  },
   "attester_registry": {
     "observed_at": "2026-12-03T08:00:00Z",
     "account": "euthyna-attester.testnet",
